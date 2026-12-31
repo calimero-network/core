@@ -119,7 +119,9 @@ async fn cluster() -> Cluster {
         election_max_ms: 600,
         snapshot_every: 1_000,
         snapshot_scale_bytes: None,
+        log_budget: Default::default(),
         memory: Default::default(),
+        ordered_tags: &[],
     };
     let net = Arc::new(Net::default());
     let (mut dirs, mut engines, mut replicas) = (Vec::new(), BTreeMap::new(), Vec::new());

@@ -6,8 +6,8 @@ import json
 import time
 
 from rv2 import items
-from upgrade_deep import (DeepCase, anyone, check, decisions, eq, fixture, install, kv_wasm, ops, people, person,
-                          refused, same_decisions)
+from upgrade_deep import (DeepCase, anyone, check, decisions, eq, fixture, install, join, kv_wasm, new_org, ops,
+                          people, person, refused, same_decisions, signed_ops)
 from upgrade_deep import not_covered, until
 from upgrade_path import case
 
@@ -158,8 +158,11 @@ class Activity(DeepCase):
         # only moves that entry's time).
         ann.cli("account", "api-key", "create", "--label", "on-new", "--dev-passkey", str(ann.passkey))
         ann.sign_in(w.members()[0])
-        after = items(ann.get("auth/activity"), "activity")
-        eq([e["kind"] for e in after[:2]], ["signIn", "approval"], "the newest activity on the new release")
+        # Read where she signed in: a write is read at once on the node it went through, and her home
+        # node may not have applied the sign-in's root half yet (reads.mdx, the read-index lease).
+        after = items(ann.get("auth/activity", node=w.members()[0]), "activity")
+        # Entries of one second are listed by digest, not arrival (`report::newest_first_page`).
+        eq(sorted(e["kind"] for e in after[:2]), ["approval", "signIn"], "the newest activity on the new release")
         eq(len(after), len(before) + 2, "activity entries after an approval and a sign-in on the new release")
 
 
@@ -364,7 +367,143 @@ class UpgradeKeys(DeepCase):
         eq(uma.result(s["app"], "get", {"key": "k"}), "kept", "data across the key's upgrade")
 
 
+@case
+class PackageKeys(DeepCase):
+    name = "package-keys"
+    since = "1.0.19"
+    area = "Keys"
+    seeds = "a package key (an API key held to one package in one organization), made on two packages' instances"
+    verifies = ("the key still reaches its package's instance and nothing else, and its listed limits; on the new "
+                "release it creates an instance of its package and none of the other's")
+
+    def populate(self, w):
+        ava = person(w, "ava")
+        org = new_org(ava, "Package Keys")
+        p, v = install(ava, w, "kv-u-1.0.0.mpk")
+        app = ava.raw("post", "apps", {"name": "chat", "package": p, "version": v, "org": org})["appId"]
+        other = ava.deploy(kv_wasm(w, self.since), "docs", org=org)
+        for a in (app, other):
+            ava.call(a, "set", {"key": "k", "value": "kept"})
+        # The rolled cluster logs the version that brings `packageKeys` within seconds.
+        key = until("a package key is made",
+                    lambda: ava.raw("post", "auth/apikeys", {"label": "app", "package": p, "org": org}), 60)
+        s = {"org": org, "package": p, "version": v, "app": app, "other": other, "key": key["key"],
+             "id": key["keyId"]}
+        s["decisions"] = self._decide(w, s)
+        return s
+
+    def _decide(self, w, s):
+        ava = person(w, "ava")
+        return decisions({
+            "reads its app": lambda: ava.view(s["app"], "get", {"key": "k"}, key=s["key"]),
+            "reads another": lambda: ava.view(s["other"], "get", {"key": "k"}, key=s["key"]),
+            "writes another": lambda: ava.call(s["other"], "set", {"key": "k", "value": "x"}, key=s["key"]),
+        })
+
+    def check(self, w, s):
+        same_decisions(self._decide(w, s), s["decisions"], "the package key")
+        eq(s["decisions"], {"reads its app": "ok", "reads another": "FORBIDDEN", "writes another": "FORBIDDEN"},
+           "what the package key reaches")
+        listed = next(k for k in items(person(w, "ava").get("auth/apikeys"), "keys") if k["keyId"] == s["id"])
+        eq((listed["package"], listed["org"]), (s["package"], s["org"]), "the package key's limits")
+
+    def exercise(self, w, s):
+        ava = person(w, "ava")
+        made = ava.http("POST", "apps", {"name": "by key", "package": s["package"], "version": s["version"]},
+                        key=s["key"])
+        eq(ava.get(f"apps/{made['appId']}")["org"], s["org"], "the organization of an instance the package key made")
+        refused("FORBIDDEN", lambda: ava.http("POST", "apps", {"name": "x", "package": "com.example.other"},
+                                              key=s["key"]), "the package key making another app")
+
+
+@case
+class JointAccounts(DeepCase):
+    name = "joint-accounts"
+    area = "Accounts"
+    since = "1.0.3"
+    seeds = ("a joint account of three members that acts with two of them (`CreateJointAccount`, accepted by each), "
+             "made while the operator's setting is on; an organization and two apps handed to it; one approval waiting "
+             "on each app (`ApproveJointAction`)")
+    verifies = ("the account's name, members and threshold; each waiting action with who approved it, as every node "
+                "lists them; the apps' owner and data; on the new release a second member's approval carries one "
+                "action out, once, and the operator alone restores no app that has its data (`jointRestores`)")
+
+    def populate(self, w):
+        jill, jack, june = people(w, "jill", "jack", "june")
+        org = new_org(jill, "Joint Org")
+        apps = [jill.deploy(kv_wasm(w, self.since), name, org=org) for name in ("room", "hall")]
+        for app in apps:
+            jill.call(app, "set", {"key": "k", "value": "kept"})
+        # The rolled cluster logs the version that brings `jointAccounts` within seconds.
+        until("the operator allows joint accounts",
+              lambda: signed_ops(w, "POST", "ops/joint-accounts", {"allowed": True}), 60)
+        members = [p.id for p in (jill, jack, june)]
+        joint = until("a joint account is made",
+                      lambda: jill.raw("post", "joint-accounts",
+                                       {"name": "Three", "members": members, "threshold": 2}), 60)["accountId"]
+        for p in (jack, june):
+            p.raw("post", f"joint-accounts/{joint}/accept", {})
+        join(jill, org, jack, june)
+        # Nobody may change alone who reaches the apps, or the handover is refused.
+        for account in (*members, None):
+            jill.raw("post", f"orgs/{org}/capabilities",
+                     {"capabilities": 0, **({"account": account} if account else {})})
+        jill.raw("post", f"orgs/{org}/members", {"account": joint, "role": "owner"})
+        for app in apps:
+            jill.raw("post", f"apps/{app}/transfer", {"to": joint})
+        s = {"joint": joint, "members": members, "apps": apps, "owners": {app: joint for app in apps}, "waiting": {}}
+        for app, first in zip(apps, (jill, jack)):
+            self._half(s, first, app)
+        return s
+
+    def _transfer(self, s, who, app):
+        return who.raw("post", f"apps/{app}/transfer", {"to": s["members"][0], "jointAccount": s["joint"]})
+
+    def _half(self, s, who, app):
+        """The app's transfer to the first member, approved by `who` alone."""
+        refused("JOINT_APPROVALS_NEEDED", lambda: self._transfer(s, who, app), "one of two members acts alone")
+        s["waiting"][app] = [who.id]
+
+    def check(self, w, s):
+        june = person(w, "june")
+        for n in w.members():
+            listed = {a["accountId"]: a for a in june.get("joint-accounts", node=n)["items"]}
+            joint = listed.get(s["joint"]) or {}
+            eq((joint.get("name"), joint.get("threshold")), ("Three", 2), f"the joint account on node {n}")
+            eq({m["accountId"]: m["accepted"] for m in joint["members"]}, {m: True for m in s["members"]},
+               f"its members on node {n}")
+            eq({a["subject"]: a["approvedBy"] for a in joint["actions"]}, s["waiting"],
+               f"the approvals that wait, on node {n}")
+        for app, owner in s["owners"].items():
+            eq(june.get(f"apps/{app}")["owner"], owner, "the app's owner")
+            eq(june.result(app, "get", {"key": "k"}), "kept", "the app's data")
+
+    def exercise(self, w, s):
+        jill, jack, june = people(w, "jill", "jack", "june")
+        room = s["apps"][0]
+        self._transfer(s, june, room)
+        s["owners"][room] = jill.id
+        del s["waiting"][room]
+        # Handed back, the approvals that carried it out count no more.
+        jill.raw("post", f"apps/{room}/transfer", {"to": s["joint"]})
+        s["owners"][room] = s["joint"]
+        self._half(s, jack, room)
+        for app in s["apps"]:
+            refused("REJECTED", lambda app=app: signed_ops(w, "POST", f"ops/apps/{app}/restore", {}),
+                    "the operator restores an app that has its data")
+        self.check(w, s)
+
+
 # What no case in this file seeds yet, and why (the matrix lists it as not covered).
+
+not_covered("Accounts", "The operator's restore of a joint account's app in a cluster founded again (`jointRestores`, "
+            "`AppRecord::unrestored`)",
+            "it needs the whole cluster gone and founded again from its backups, and a founder refuses to start while a "
+            "node of the old one answers, so no case can do it beside the others. The refusal for an app that has its data "
+            "is `joint-accounts`'s. `the_apps_of_a_joint_account_come_back_after_a_founding_and_only_then` "
+            "(`joint_accounts.rs`) covers the restore, and "
+            "`below_its_version_the_operator_restores_no_app_of_a_joint_account` (`system/tests/joint.rs`) the state a "
+            "cluster below that version left, on one build")
 
 not_covered("Keys", "An API key made with follow-ups (`POST /auth/apikeys { then }`): confirm calls approved by the "
             "key's one passkey prompt",
@@ -393,7 +532,7 @@ not_covered("Accounts", "Finishing a sign-up with a cluster sign-up invite (`reg
 not_covered("Accounts", ("Consent-page approvals (`/consent/requests`: release, upgrade and outbound approvals; the "
                          "organization kinds `createOrg`, `createInvite`, `acceptInvite`, `leaveOrg`, `removeMember`, "
                          "`setMemberRole`, `setMemberTeams`, `removeMemberTeams`, `revokeInvite`, `renameOrg`, "
-                         "`deleteOrg`, `setCapabilities`, `setAllApps`, `setEgress`) and the page's verifier link"),
+                         "`deleteOrg`, `addApps`, `setCapabilities`, `setAllApps`, `setEgress`) and the page's verifier link"),
             "a consent request is approved in a browser on the node's consent page; the cluster tests "
             "in `consent_page/` cover every kind on one build. What an approval writes is the same log entry as "
             "the API's route, which the organization and team cases cover; a `createOrg` asked from an app's "
@@ -427,6 +566,12 @@ not_covered("Accounts", "Signing up or in on the node's account page (`POST /acc
             "`the_account_page_offers_a_recovery_code_and_a_second_passkey_after_sign_up` (`consent_page/account_page.rs`) "
             "cover it on one build")
 
+not_covered("Accounts", "A session that opens its publisher's other apps without the passkey (`opens` on `login/begin` and "
+            "`/account/requests`, `POST /account/requests/{request}/open`, `RefreshRecord::opens`, `OpenAppSession`)",
+            "both sessions are bound to browsers' P-256 holder keys, which the suite's standard-library Python cannot make. "
+            "`one_approval_opens_the_publishers_other_apps` (`consent_page/account_page.rs`) and "
+            "`a_session_opens_only_the_apps_its_passkey_approved` (control-plane) cover it on one build")
+
 not_covered("Accounts", "The account screens on the node (`GET /account`, `POST /account/manage/*`): passkeys, the "
             "recovery code, organizations and apps, and an instance's export, each change approved with a passkey there",
             "the screens' sign-in is held in one node's memory for minutes and writes nothing; each change writes the "
@@ -434,3 +579,15 @@ not_covered("Accounts", "The account screens on the node (`GET /account`, `POST 
             "row), whose stored shapes the `account-sessions` and export cases cover. "
             "`the_account_screens_change_what_is_the_persons_with_a_passkey` (`consent_page/account_page.rs`) covers it "
             "on one build")
+
+not_covered("Accounts", "An upgrade or an export a joint account's members approve (`jointAccount` on `/upgrade` and "
+            "`/export`, `SpendJointExport`)",
+            "their approvals wait and are used up as the transfer's are, which the `joint-accounts` case seeds. "
+            "`a_waiting_approval_survives_restarts_and_new_leaders` (`joint_accounts.rs`) and "
+            "`a_joint_account_exports_once_to_the_member_its_members_name` (`component_files/xcall_bytes.rs`) cover them "
+            "on one build")
+
+not_covered("Accounts", "Forgetting an expired sign-in (`expiredSignIns`)",
+            "a refresh token lives at least 7 days, which no run waits for. "
+            "`an_exchange_forgets_expired_sign_ins_only_from_the_cluster_version_on` (control-plane) covers a token stored "
+            "before the version, and `every_node_forgets_an_expired_sign_in` (`refresh.rs`) a cluster that raises it")

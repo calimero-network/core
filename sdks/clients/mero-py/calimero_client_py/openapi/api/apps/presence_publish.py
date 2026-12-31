@@ -53,6 +53,16 @@ def _parse_response(
 
         return response_401
 
+    if response.status_code == 403:
+        response_403 = Error.from_dict(response.json())
+
+        return response_403
+
+    if response.status_code == 409:
+        response_409 = Error.from_dict(response.json())
+
+        return response_409
+
     if response.status_code == 413:
         response_413 = Error.from_dict(response.json())
 
@@ -67,6 +77,11 @@ def _parse_response(
         response_421 = Error.from_dict(response.json())
 
         return response_421
+
+    if response.status_code == 429:
+        response_429 = Error.from_dict(response.json())
+
+        return response_429
 
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
@@ -94,7 +109,11 @@ def sync_detailed(
     """Publish presence
 
      The caller's presence state (hex), in sequence; not logged. A `null` (or absent) `state` retracts
-    it.
+    it. A member's `to` (at most 16 visitor keys, 64 lowercase hex) addresses the entry to those
+    visitors too, once the cluster version brings `visitorPresence` (`409 FEATURE_NOT_ACTIVE` before). A
+    visitor through one of the instance's public links publishes as `(visitor:<key>, link:<link>)`,
+    where the release declares `visitors.presence`: members see it, no visitor does, and it addresses no
+    one (`400 BAD_REQUEST` with `to`).
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -131,7 +150,11 @@ def sync(
     """Publish presence
 
      The caller's presence state (hex), in sequence; not logged. A `null` (or absent) `state` retracts
-    it.
+    it. A member's `to` (at most 16 visitor keys, 64 lowercase hex) addresses the entry to those
+    visitors too, once the cluster version brings `visitorPresence` (`409 FEATURE_NOT_ACTIVE` before). A
+    visitor through one of the instance's public links publishes as `(visitor:<key>, link:<link>)`,
+    where the release declares `visitors.presence`: members see it, no visitor does, and it addresses no
+    one (`400 BAD_REQUEST` with `to`).
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -163,7 +186,11 @@ async def asyncio_detailed(
     """Publish presence
 
      The caller's presence state (hex), in sequence; not logged. A `null` (or absent) `state` retracts
-    it.
+    it. A member's `to` (at most 16 visitor keys, 64 lowercase hex) addresses the entry to those
+    visitors too, once the cluster version brings `visitorPresence` (`409 FEATURE_NOT_ACTIVE` before). A
+    visitor through one of the instance's public links publishes as `(visitor:<key>, link:<link>)`,
+    where the release declares `visitors.presence`: members see it, no visitor does, and it addresses no
+    one (`400 BAD_REQUEST` with `to`).
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -198,7 +225,11 @@ async def asyncio(
     """Publish presence
 
      The caller's presence state (hex), in sequence; not logged. A `null` (or absent) `state` retracts
-    it.
+    it. A member's `to` (at most 16 visitor keys, 64 lowercase hex) addresses the entry to those
+    visitors too, once the cluster version brings `visitorPresence` (`409 FEATURE_NOT_ACTIVE` before). A
+    visitor through one of the instance's public links publishes as `(visitor:<key>, link:<link>)`,
+    where the release declares `visitors.presence`: members see it, no visitor does, and it addresses no
+    one (`400 BAD_REQUEST` with `to`).
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 

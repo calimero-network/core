@@ -3,6 +3,7 @@
 
 use super::*;
 
+use calimero_client::testing::once;
 use calimero_client::{Request, StreamedView};
 use calimero_node::node::ViewRequest;
 use reqwest::Method;
@@ -173,6 +174,44 @@ async fn a_segment_missing_on_the_serving_node_is_fetched_from_a_peer() {
     assert_eq!(out, stream(3 * MIB, 11));
 }
 
+/// The only node that stores a segment serves it once its install of a snapshot ends. It answers
+/// `503` when that takes longer than a request may wait, never that it has no such bytes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_that_installs_a_snapshot_serves_its_segments_after() {
+    let f = start_with(Cluster::start_with(3, more_time).await).await;
+    let (id, index) = f.kept_body(3 * MIB, 12).await;
+    for i in 0..3 {
+        f.node_applied(i, index).await;
+    }
+    let segment = f.segments_of(&id)[0].clone();
+    let (reader, holder) = (f.leader(), (f.leader() + 1) % 3);
+    for i in (0..3).filter(|i| *i != holder) {
+        f.node(i).engine.delete_segment(&segment).unwrap();
+    }
+    let g = f.node(holder).hosted(&f.app).unwrap();
+    let installing = g.hold_state();
+    f.node(holder).set_request_wait(Duration::from_millis(200));
+    let named = serde_json::to_vec(&json!({ "hash": id })).unwrap();
+    let path = format!("internal/segment/{segment}");
+    for (method, path, body) in [
+        (Method::POST, "internal/blob/get", named),
+        (Method::GET, path.as_str(), Vec::new()),
+    ] {
+        let status = as_node(&f, reader, holder, method, path, body).await;
+        assert_eq!(status, 503, "{path}");
+    }
+    f.node(holder).set_request_wait(Duration::from_secs(20));
+    let ends = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        drop(installing);
+    };
+    let parts = json!([whole(&id)]);
+    let read = streamed(&f.clients[reader], &f.app, parts, None);
+    let ((got, out), ()) = tokio::join!(read, ends);
+    got.unwrap();
+    assert_eq!(out, stream(3 * MIB, 12));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_segment_no_node_can_supply_cuts_the_stream_after_the_authentic_prefix() {
     let f = start_with(Cluster::start_with(3, more_time).await).await;
@@ -203,12 +242,12 @@ async fn a_segment_no_node_can_supply_cuts_the_stream_after_the_authentic_prefix
 async fn min_index_ahead_of_the_node_is_not_caught_up_and_one_it_has_applied_streams() {
     let f = start().await;
     let (id, index) = f.kept_body(5000, 31).await;
-    let (got, out) = streamed(
+    let (got, out) = once(streamed(
         &f.clients[1],
         &f.app,
         json!([whole(&id)]),
         Some(index + 1_000),
-    )
+    ))
     .await;
     is_error(&got.unwrap_err(), 503, "NOT_CAUGHT_UP");
     assert!(out.is_empty());
@@ -768,6 +807,7 @@ async fn callers_without_an_account_share_two_streams_per_app_whatever_their_key
             Some("Streams"),
             None,
             Some(60),
+            None,
             Some(&mut *f.passkey.lock().await),
         )
         .await

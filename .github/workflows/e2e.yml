@@ -153,11 +153,13 @@ jobs:
           # them; the nightly, a release cut and a `ci:e2e` PR run them whatever changed.
           if [ "$EVENT" = push ]; then clients=false; fi
           if [ "$e2e" = true ] && [ "$sdk_clients" = true ]; then clients=true; fi
-          # The consent page's browser tests run on every PR that reaches the page or the node behind
-          # it (its code, its tests, this workflow), labelled or not: nothing else drives the page.
+          # The browser tests (the consent page, and app pages framed by other websites) run on every
+          # PR that reaches the pages or the node behind them (the consent page's code, the frontend
+          # host and the embed-sites routes, the tests, this workflow), labelled or not: nothing else
+          # puts the pages in a browser.
           consent_page=false
           if [ "$EVENT" = merge_group ]; then :
-          elif [ "$all" = true ] || [ "$node_closure" = true ] || grep -qE '^(crates/node/src/consent_page(/|\.rs$)|crates/node/tests/consent-page/)' <<<"$files"; then
+          elif [ "$all" = true ] || [ "$node_closure" = true ] || grep -qE '^(crates/node/src/consent_page(/|\.rs$)|crates/node/src/app_host\.rs$|crates/node/src/api/embed_sites\.rs$|crates/node/tests/consent-page/)' <<<"$files"; then
             consent_page=true
           fi
           echo "e2e=$e2e" >> "$GITHUB_OUTPUT"
@@ -177,7 +179,7 @@ jobs:
   result:
     name: E2E result
     if: ${{ !cancelled() }}
-    needs: [plan, build-release, build-scenarios, scenarios, process-suite, compute-e2e, clients, clients-swift, consent-page, release-image, release-fixtures, release-scenarios, release-process-suite, flamegraph, upgrade-range-plan, upgrade-range]
+    needs: [plan, build-release, build-scenarios, scenarios, process-suite, slow-disk, rebuild, older_restores, footprint, compute-e2e, clients, clients-swift, consent-page, release-image, release-fixtures, release-scenarios, release-process-suite, flamegraph, upgrade-range-plan, upgrade-range]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -288,7 +290,8 @@ jobs:
     needs: plan
     if: needs.plan.outputs.e2e == 'true' || needs.plan.outputs.consent_page == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # The nightly's fat LTO build takes 50 to 60 minutes; the others about 30.
+    timeout-minutes: ${{ (github.event_name == 'schedule' || inputs.nightly) && 90 || 60 }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -483,6 +486,47 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # Nightly: a leader whose disk is as slow as a Cloud node's keeps its lead while large files
+  # are written (crates/log/tests/flooded_disk.rs).
+  slow-disk:
+    name: leader on a slow disk
+    if: github.event_name == 'schedule' || inputs.nightly
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      DISK_MIB: "240"
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust CI
+        uses: ./.github/actions/setup-rust-ci
+        with:
+          shared-key: ci-checks
+          rust-cache: false
+
+      # Optimized: a debug build seals files slower than the volume takes them.
+      - name: Build the test
+        run: |
+          mkdir -p target/flooded-disk
+          bin=$(cargo test --locked --release -p calimero-log --test flooded_disk --no-run --message-format=json \
+            | jq -r 'select(.reason == "compiler-artifact" and .target.name == "flooded_disk" and .executable != null) | .executable')
+          cp "$bin" target/flooded-disk/flooded_disk
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+
+      - name: Mount the slow volume
+        run: sudo scripts/capped-volume.sh /slow "$DISK_MIB" 3600
+
+      - name: A leader keeps its lead
+        env:
+          DISK: /slow
+          OTHER_DISK: /dev/shm
+        run: target/flooded-disk/flooded_disk --ignored --nocapture
+
   # Nightly: where one node's CPU goes during the kv-store soak.
   flamegraph:
     name: merod flamegraph (kv-store soak)
@@ -566,6 +610,69 @@ jobs:
           path: target/flamegraph
           if-no-files-found: ignore
           retention-days: 30
+
+  # Nightly: a cluster lost whole, founded again only from what the released upload program
+  # had put in a bucket (crates/node/tests/fault/rebuild.py).
+  rebuild:
+    name: rebuild from the uploads (merod processes)
+    needs: [plan, build-release]
+    if: needs.plan.outputs.node == 'true' && (github.event_name == 'schedule' || inputs.nightly)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps: &nightly-fault-steps
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Download merod, meroctl, the tools and the fixtures
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: e2e-release
+          path: .
+
+      # An artifact keeps no file modes.
+      - name: Make the tools executable
+        run: chmod +x target/release/merod target/release/meroctl
+
+      - name: Run it
+        run: python3 -I "crates/node/tests/fault/$GITHUB_JOB.py"
+
+      # A run that passes leaves no directory.
+      - name: Upload the nodes' logs and the uploads
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ github.job }}
+          path: |
+            target/${{ github.job }}/**/*.log
+            target/${{ github.job }}/uploads
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Nightly: minutes that the nodes deleted, restored on the running cluster from what the real program
+  # brought back (crates/node/tests/fault/older_restores.py).
+  older_restores:
+    name: older restores from the uploads (merod processes)
+    needs: [plan, build-release]
+    if: needs.plan.outputs.node == 'true' && (github.event_name == 'schedule' || inputs.nightly)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps: *nightly-fault-steps
+
+  # Nightly: bytes on disk, in the bucket and in memory per live byte
+  # (crates/node/tests/fault/footprint.py).
+  footprint:
+    name: disk, bucket and memory per live byte
+    needs: [plan, build-release]
+    if: needs.plan.outputs.node == 'true' && (github.event_name == 'schedule' || inputs.nightly)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps: *nightly-fault-steps
 
   # Compute actions on real processes (three replicas, two job nodes), which merobox cannot start.
   compute-e2e:
@@ -1035,8 +1142,9 @@ jobs:
           MERO_KV_MPK: ${{ github.workspace }}/dist/com.calimero.kv-store-1.0.0.mpk
         run: scripts/cluster-test.sh --no-daemon
 
-  # The consent page in Chromium with a virtual WebAuthn authenticator, on three merod processes;
-  # runs on any change that reaches the page, `ci:e2e` label or not.
+  # The consent page in Chromium with a virtual WebAuthn authenticator, and app pages framed by
+  # other websites, on three merod processes; runs on any change that reaches those pages,
+  # `ci:e2e` label or not.
   consent-page:
     name: consent page in a browser
     needs: [plan, build-release]
@@ -1129,7 +1237,11 @@ jobs:
           shared-key: release
           save-if: ${{ github.event_name == 'schedule' }}
 
+      # As `build-release`: the nightly builds the release profile, which its cache is for.
       - name: Build merod for macOS
+        env:
+          CARGO_PROFILE_RELEASE_LTO: ${{ (github.event_name == 'schedule' || inputs.nightly) && 'fat' || 'false' }}
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ (github.event_name == 'schedule' || inputs.nightly) && '1' || '16' }}
         run: cargo build -p merod --release --target aarch64-apple-darwin
 
       - name: Download the kv fixture

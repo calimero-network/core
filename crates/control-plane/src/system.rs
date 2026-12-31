@@ -23,14 +23,19 @@ pub mod account_log;
 mod accounts;
 mod approvals;
 mod apps;
+pub mod backup_limits;
 mod byte_caps;
 pub mod cluster_version;
 pub mod codes;
 mod compute;
 pub mod connection_caps;
 mod deployments;
+mod differences;
 pub mod effects;
 mod fleet;
+mod founding_rows;
+mod id_lengths;
+pub mod joint;
 mod orgs;
 mod packages;
 mod prejudge;
@@ -52,9 +57,10 @@ pub use approvals::{
     egress_args, managed_package_args, ApprovedReleases, Deadlines, EgressSet, ManagedPackages,
     OutboundApproved, VersionDeadline,
 };
-pub use apps::Apps;
+pub use apps::{Apps, CHANGED_WHILE_MOVING, MOVE_ENDED, MOVE_REPLACED, MOVE_WAITS};
 pub use byte_caps::ByteCaps;
 pub use compute::Compute;
+pub use deployments::holds_secret_values;
 pub use deployments::DeploymentTables;
 pub use deployments::{
     check_deployment_sign_up, check_operator_secret, deployment_sign_up_args,
@@ -72,20 +78,28 @@ pub use deployments::{
 pub use deployments::{
     instance_cap_args, InstanceCap, InstanceCapSet, InstanceReservation, INSTANCE_RESERVATION_SECS,
 };
+pub use differences::{
+    difference_args, DifferenceRecord, Sighting, DIFFERENCE_CHANGED, MAX_DIFFERING_NODES,
+    MAX_SIGHTINGS, STILL_IN_GROUP,
+};
 pub use fleet::{Fleet, PriceTable};
 pub use orgs::tenant_marks_lag;
 pub use orgs::Orgs;
 pub use orgs::{
     InviteRedeemed, OrgCreated, OrgDeleted, OrgRenamed, OrgSettingsSet, TeamCreated, TeamDeleted,
+    AN_APP_MOVES,
 };
 pub use packages::Packages;
-pub use packages::{PublisherBound, Uninstalled};
+pub use packages::{
+    AppNames, PublisherBound, Uninstalled, HANDOVER_NEEDS_APPROVE_RELEASES, HOST_LABEL_CHARS,
+    MAX_APP_NAMES,
+};
 pub use prejudge::{prejudge, refused_without_role};
 pub use recovery::Recovery;
 pub use recovery::{RecoveryFinished, RecoveryStarted};
 pub use sessions::{
-    RefreshRows, RevokedAtRows, Rotated, RotatedRows, Sessions, SessionsRevoked,
-    MAX_ROTATED_PER_SESSION, REVOKED_SESSION_KEEP_SECS,
+    moved_mark, RefreshRows, RevokedAtRows, Rotated, RotatedRows, Sessions, SessionsRevoked,
+    MAX_ROTATED_PER_SESSION, REFRESH_EXCHANGED, REVOKED_SESSION_KEEP_SECS,
 };
 
 /// What `ScopeApps` answers: the organization's mode after, and each package's app team.
@@ -182,6 +196,24 @@ pub struct Quotas {
     /// Connections one node takes past them, for its peers and the operator.
     #[serde(skip_serializing_if = "is_default_reserved_connections")]
     pub max_reserved_connections_per_node: u32,
+    /// Days a node keeps every backup it wrote (`backup_limits`).
+    #[serde(skip_serializing_if = "backup_limits::is_default_kept_days")]
+    pub backup_kept_days: u32,
+    /// Days it keeps those of an app that was deleted.
+    #[serde(skip_serializing_if = "backup_limits::is_default_deleted_app_kept_days")]
+    pub deleted_app_backup_kept_days: u32,
+    /// Hours it keeps files brought back for a restore, and states built for one.
+    #[serde(skip_serializing_if = "backup_limits::is_default_restore_files_kept_hours")]
+    pub restore_files_kept_hours: u32,
+    /// Hours the build of a state for a restore may take.
+    #[serde(skip_serializing_if = "backup_limits::is_default_restore_build_hours")]
+    pub max_restore_build_hours: u32,
+    /// Bytes of one app's log a node keeps until a backup has them.
+    #[serde(skip_serializing_if = "backup_limits::is_default_log_bytes_per_app")]
+    pub backup_log_bytes_per_app: u64,
+    /// Of all apps' logs together; a share of its disk limits it too.
+    #[serde(skip_serializing_if = "backup_limits::is_default_log_bytes_per_node")]
+    pub backup_log_bytes_per_node: u64,
 }
 
 impl Quotas {
@@ -192,6 +224,12 @@ impl Quotas {
         v["maxRefExportStreamsPerNode"] = json!(self.max_ref_export_streams_per_node);
         v["maxClientConnectionsPerNode"] = json!(self.max_client_connections_per_node);
         v["maxReservedConnectionsPerNode"] = json!(self.max_reserved_connections_per_node);
+        v["backupKeptDays"] = json!(self.backup_kept_days);
+        v["deletedAppBackupKeptDays"] = json!(self.deleted_app_backup_kept_days);
+        v["restoreFilesKeptHours"] = json!(self.restore_files_kept_hours);
+        v["maxRestoreBuildHours"] = json!(self.max_restore_build_hours);
+        v["backupLogBytesPerApp"] = json!(self.backup_log_bytes_per_app);
+        v["backupLogBytesPerNode"] = json!(self.backup_log_bytes_per_node);
         v
     }
 
@@ -260,6 +298,7 @@ mod decimal_u64_option {
 
 /// One payer's limits in place of the cluster's; a field left out keeps the cluster's.
 /// `max_orgs`, read for an `account:{id}` payer, replaces `maxOrgsPerAccount`.
+/// `uncompressed_backups` is no limit: it is read for the organization an app is in, whoever pays.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct OrgQuotas {
@@ -271,6 +310,23 @@ pub struct OrgQuotas {
     pub max_file_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_orgs: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uncompressed_backups: Option<bool>,
+}
+
+/// Which write of a replica move a `SetReplicas` is
+/// ([Replica moves](https://calimero-network.github.io/core/protocol/replication/#replica-moves)).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MoveStep {
+    /// Records the old and new nodes together and the move ([`AppRecord::moving`]), on the record
+    /// its writer read; spends the signature, which only this move can use from then on.
+    Begin {
+        org: OrgId, // a move to another organization can carry an older epoch there
+        epoch: u64, // [`AppRecord::replicas_epoch`]
+    },
+    /// Records the target; refused once another move or a restore took this one's place.
+    Finish,
 }
 
 /// The runs, fuel and file bytes `payer` may hold: its override, else the cluster's.
@@ -401,6 +457,12 @@ impl Default for Quotas {
             max_client_connections_per_node: connection_caps::DEFAULT_CLIENT_CONNECTIONS_PER_NODE,
             max_reserved_connections_per_node:
                 connection_caps::DEFAULT_RESERVED_CONNECTIONS_PER_NODE,
+            backup_kept_days: backup_limits::DEFAULT_BACKUP_KEPT_DAYS,
+            deleted_app_backup_kept_days: backup_limits::DEFAULT_DELETED_APP_BACKUP_KEPT_DAYS,
+            restore_files_kept_hours: backup_limits::DEFAULT_RESTORE_FILES_KEPT_HOURS,
+            max_restore_build_hours: backup_limits::DEFAULT_MAX_RESTORE_BUILD_HOURS,
+            backup_log_bytes_per_app: backup_limits::DEFAULT_BACKUP_LOG_BYTES_PER_APP,
+            backup_log_bytes_per_node: backup_limits::DEFAULT_BACKUP_LOG_BYTES_PER_NODE,
         }
     }
 }
@@ -440,11 +502,20 @@ pub const UPGRADE_CLASS_MISMATCH: Rejection = Rejection::new(
     RejectionKind::UpgradeClassMismatch,
     "UPGRADE_CLASS_MISMATCH: the update's class does not match the releases the log holds",
 );
+/// The refusal of an operator's statement past its expiry ([`SystemState::operator_time`]).
+pub const OPERATOR_STATEMENT_EXPIRED: &str =
+    "the operator's statement has expired: ask for it again and sign that one";
 /// The apply error for a first approval where one approval applies the update: no second
 /// approver in the app's policy, or a green update.
 pub const ONE_APPROVAL: Rejection = Rejection::new(
     RejectionKind::OneApproval,
     "ONE_APPROVAL: this update needs one approval: upgrade the app (POST /apps/{app}/upgrade)",
+);
+/// The apply error for a new joint account while the operator has not turned them on
+/// ([`SystemCmd::SetJointAccounts`]).
+pub const JOINT_ACCOUNTS_OFF: Rejection = Rejection::new(
+    RejectionKind::JointAccountsOff,
+    "JOINT_ACCOUNTS_OFF: joint accounts are off on this cluster: its operator turns them on (POST /ops/joint-accounts)",
 );
 /// The apply error for a first approval of an update another owner or admin approved
 /// first: that one waits for its second, which is an upgrade.
@@ -453,6 +524,9 @@ pub const APPROVAL_PENDING: Rejection =
 /// Who an update that applied on its own names as its actor (`UpgradeApp::auto`): its
 /// app's update policy, never an account (no account id has this shape).
 pub const AUTO_UPDATE: &str = "policy:auto-update";
+/// The `code` of a failure noted for an update on its own whose app runs the release already, with
+/// no undo left to record it with; its `group` is the app's then.
+pub const NO_UNDO_LEFT: &str = "NO_UNDO_LEFT";
 /// The apply error for an update proposed to apply on its own that the app's policy does
 /// not let through: no `noDestinations` policy, a class other than green, a unit with a
 /// destination before or after, an older release, a unit's member alone, or another
@@ -486,10 +560,21 @@ pub const UNDO_STALE: Rejection = Rejection::new(
     RejectionKind::UndoStale,
     "UNDO_STALE: the app no longer runs the release its last upgrade moved it to",
 );
+/// The apply error for an upgrade that ran on, or took its restore point of, a group the app is
+/// no longer in, or one a restore still fills: an undo or a restore gave it that one meanwhile.
+pub const UPGRADED_GROUP_GONE: Rejection = Rejection::new(
+    RejectionKind::UpgradedGroupGone,
+    "an undo or a restore moved the app to a new group while it was upgraded: nothing was recorded",
+);
 /// The apply error for an undo whose apps or new groups are not those its instance's
 /// restore points name (the instance and the members its unit's upgrade moved).
 pub const UNDO_NOT_AS_NAMED: Rejection =
     Rejection::new(RejectionKind::UndoNotAsNamed, "UNDO_NOT_AS_NAMED: an undo reverts the instance and the members its upgrade moved, each seeded by the node that holds its restore point");
+/// The apply error for a restore or an undo whose app is in another group than its seed read.
+pub const APP_GROUP_CHANGED: Rejection = Rejection::new(
+    RejectionKind::AppGroupChanged,
+    "APP_GROUP_CHANGED: the app was restored or undone meanwhile, so nothing was changed; try again",
+);
 /// The apply error for an undo to a release that is no longer installed (a bundle another
 /// release ships may remain, but the release itself and its frontend are gone).
 pub const UNDO_RELEASE_GONE: Rejection = Rejection::new(
@@ -758,6 +843,13 @@ pub struct PackageVersion {
     /// (`frontend.connect`), so every node's update check counts them; left out when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frontend_connect: Vec<String>,
+    /// The pages of its served frontend other websites may frame, from its signed manifest
+    /// (`frontend.embed`), so every node's update check counts them; left out when empty.
+    /// An older node drops it, so an install carrying any is
+    /// [`Feature::EmbedPages`](cluster_version::Feature::EmbedPages)
+    /// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frontend_embed: Vec<String>,
     /// Its signed manifest declares `bytes.egress`: its views may stream bytes to callers
     /// outside the owner and the organization's members, once the owner turns that on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -792,6 +884,38 @@ pub struct PackageVersion {
 }
 
 impl PackageVersion {
+    /// Its metadata as [`PackageRecord::tenant_view`] keeps it.
+    pub(crate) fn tenant_metadata(&self) -> Value {
+        let name = self.metadata.get("name");
+        name.map_or(Value::Null, |name| json!({ "name": name }))
+    }
+
+    /// Take in the same `release` installed again: who installed it, for which organizations,
+    /// and what this record had not kept yet.
+    pub(crate) fn install_again(&mut self, release: Self) {
+        if !self.installed_by_any(&release.installed_by) {
+            let _new = self.installers.insert(release.installed_by);
+        }
+        for (name, u) in release.uses {
+            let kept = self.uses.entry(name).or_insert_with(|| u.clone());
+            if kept.methods.is_none() {
+                kept.methods = u.methods;
+            }
+        }
+        if self.instance_org.is_none() && release.instance_org.is_some() {
+            self.instance_org = release.instance_org;
+        }
+        if self.guests.is_none() && release.guests.is_some() {
+            self.guests = release.guests;
+        }
+        // The registry serving it to anyone makes it public; nothing makes it private again,
+        // and a private install leaves a record from before as it is.
+        if release.visibility == Some(Visibility::Public) {
+            self.visibility = release.visibility;
+        }
+        self.orgs.extend(release.orgs);
+    }
+
     /// Service name -> the bundle an app of this release runs: the app component, or the
     /// compute component when that is all the release has.
     #[must_use]
@@ -858,6 +982,31 @@ impl PackageVersion {
 }
 
 impl PackageRecord {
+    /// A package `owner` installs the first release of, signed by `signer_id`: none recorded yet.
+    pub(crate) fn new(name: String, signer_id: String, owner: AccountId) -> Self {
+        Self {
+            name,
+            signer_id,
+            previous_signers: Vec::new(),
+            governing_org: None,
+            handovers: 0,
+            version_signers: BTreeMap::new(),
+            owner,
+            versions: BTreeMap::new(),
+        }
+    }
+
+    /// What an organization's group keeps of it: each release's display metadata but its name (a
+    /// new app team takes it) stays in root, which serves it.
+    #[must_use]
+    pub fn tenant_view(&self) -> Self {
+        let mut view = self.clone();
+        for v in view.versions.values_mut() {
+            v.metadata = v.tenant_metadata();
+        }
+        view
+    }
+
     /// Whether a handover left its mark: a count, earlier keys or per-version signers.
     #[must_use]
     pub fn has_handover_state(&self) -> bool {
@@ -865,6 +1014,22 @@ impl PackageRecord {
             || !self.previous_signers.is_empty()
             || !self.version_signers.is_empty()
             || self.governing_org.is_some()
+    }
+
+    /// Hand it to the signing key `to`: every release here keeps the key that signed it.
+    pub(crate) fn hand_over(&mut self, to: String) {
+        self.handovers = self.generation() + 1;
+        let from = std::mem::replace(&mut self.signer_id, to);
+        for version in self.versions.keys() {
+            let _kept = self
+                .version_signers
+                .entry(version.clone())
+                .or_insert_with(|| from.clone());
+        }
+        self.previous_signers.push(from);
+        if self.previous_signers.len() > packages::MAX_PREVIOUS_SIGNERS {
+            let _oldest = self.previous_signers.remove(0);
+        }
     }
 
     /// The generation the next handover signs: never below the keys kept, never lowered.
@@ -950,6 +1115,17 @@ pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
+/// When a cluster was founded again, and from a backup of when, as anyone may read it in `/health`
+/// ([A cluster founded again](https://calimero-network.github.io/core/operate/security/#a-cluster-founded-again)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundedAgain {
+    /// Unix seconds, by the founder's clock.
+    pub at: u64,
+    /// When the system backup or recovery file was written, Unix seconds; its state may be older.
+    pub backup_at: u64,
+}
+
 /// Make `s`, a system state restored from a backup, that of the cluster
 /// founded again on `founders` (`node::restore`, `--restore-from`): the
 /// founders are the replica nodes now and every other replica node of the
@@ -957,9 +1133,20 @@ pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
 /// app keeps the founders among its replicas and is filled up to `replicas`
 /// from them, and every app waits for its own backup
 /// ([`crate::types::PendingRestore::AWAITING_BACKUP`]): its group is hosted
-/// nowhere until the operator restores it. Accounts, organizations, teams,
-/// packages, governance and the operator key are kept as they were.
-pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize) {
+/// nowhere until the operator restores it. `founding_id`, newly drawn, tells its logs from those of
+/// the cluster backed up, and `founded` says when this is. No session comes back: everyone signs in
+/// again. Accounts, organizations, teams, packages, governance and the operator key are kept as
+/// they were.
+pub fn refound(
+    s: &mut SystemState,
+    founders: &[NodeRecord],
+    replicas: usize,
+    founding_id: String,
+    founded: FoundedAgain,
+) {
+    *s.founding_id = Some(founding_id);
+    *s.founded_again = Some(founded);
+    s.sessions = sessions::Sessions::default();
     let new: BTreeSet<u64> = founders.iter().map(|n| n.id).collect();
     let gone: Vec<u64> = s
         .replica_nodes()
@@ -973,13 +1160,22 @@ pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize) {
     }
     for node in founders {
         let _was = s.fleet.removed_nodes.remove(&node.id);
+        let _undrained = s.fleet.draining_nodes.remove(&node.id);
         *s.fleet.node_epoch.entry(node.id).or_default() += 1;
         let _prev = s.fleet.nodes.insert(node.id, node.clone());
     }
     // The new fleet forms the tenant and session groups afresh (each tenant is
-    // seeded from root's mirror, `SeedTenant`); root's record that the old
-    // fleet formed them would keep it from founding any.
+    // seeded from root's mirror, `SeedTenant`), on voters of its own; root's record that the
+    // old fleet formed them would keep it from founding any.
     s.formed_groups.clear();
+    s.founding.clear();
+    s.group_voters.clear();
+    // Each tenant is seeded with this record: a stand-in would become the metadata itself.
+    for org in s.orgs.records.values_mut() {
+        if tenant_sync::is_stand_in(&org.metadata) {
+            org.metadata = Value::Null;
+        }
+    }
     let fleet: Vec<u64> = s.replica_nodes().map(|n| n.id).collect();
     let want = replicas.min(fleet.len()).max(1);
     for app in s.apps.records.values_mut() {
@@ -992,16 +1188,15 @@ pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize) {
                 app.replicas.push(*id);
             }
         }
+        app.moving = None;
         app.restore = Some(crate::types::PendingRestore::AWAITING_BACKUP);
     }
 }
 
-/// Fold a session group's sessions into root's state `root`, for a system
-/// backup or recovery file that holds the cluster's sessions whole: a cluster
-/// founded again from it starts with empty session groups, and each session
-/// moves back into its group on its first refresh (`PutSession`). A session the
-/// group holds replaces root's copy (root keeps the one a sign-up opened, whose
-/// token the group may have exchanged since), and one it revoked stays revoked.
+/// Folds a session group's sessions into root's state `root`, as releases before 1.0.0-rc.50 did
+/// when they founded a cluster again: in such a cluster each moves back into its group on its first
+/// refresh (`MoveSession`). Tests only.
+#[cfg(any(test, feature = "testing"))]
 pub fn fold_sessions(root: &mut SystemState, group: &SystemState) {
     root.sessions.fold(&group.sessions);
     root.used_proofs.extend(group.used_proofs.iter());
@@ -1145,6 +1340,11 @@ pub struct SystemState {
     /// forgotten yet. Left out when 0.
     #[serde(default, skip_serializing_if = "rows::skip::zero")]
     pub proofs_forgotten_through: Tracked<u64>,
+    /// The latest time an operator's decision applied in this group was taken at (Unix seconds,
+    /// never past the expiry it was signed with): a statement that expired before it is refused.
+    /// Left out when 0.
+    #[serde(default, skip_serializing_if = "rows::skip::zero")]
+    pub operator_time: Tracked<u64>,
     /// The active cluster version ([`cluster_version`]): the newest core
     /// release every node supports, logged at genesis
     /// ([`cluster_version::GENESIS_CLUSTER_VERSION`]) and raised by the system
@@ -1152,6 +1352,16 @@ pub struct SystemState {
     /// Left out when `None`, so state from before reads and writes as it did.
     #[serde(default, skip_serializing_if = "rows::skip::none")]
     pub cluster_version: Tracked<Option<String>>,
+    /// What tells this founding of the cluster from its others, drawn as it was founded again
+    /// from a backup or recovery files ([`refound`]); `None` in a cluster never founded again.
+    /// Read from [`cluster_version::Feature::ProvenHistory`] on. Left out when `None`, so state
+    /// from before reads and writes as it did.
+    #[serde(default, skip_serializing_if = "rows::skip::none")]
+    pub founding_id: Tracked<Option<String>>,
+    /// The last time the cluster was founded again ([`refound`]); `None` in one never founded again,
+    /// or by a release that did not note it. Left out when `None`, as [`Self::founding_id`].
+    #[serde(default, skip_serializing_if = "rows::skip::none")]
+    pub founded_again: Tracked<Option<FoundedAgain>>,
     /// The deployments area's tables ([`DeploymentTables`]): deployers, the cluster owner, deployments, their secrets and the operator's secrets. Flattened: the state reads and writes
     /// as it did when they were its own.
     #[serde(flatten)]
@@ -1299,7 +1509,10 @@ macro_rules! small_fields {
             root_through,
             governance,
             proofs_forgotten_through,
-            cluster_version
+            operator_time,
+            cluster_version,
+            founding_id,
+            founded_again
         )
     };
 }
@@ -1724,13 +1937,20 @@ pub struct OrgSettings {
     /// ([`crate::types::Org::allow_public_links`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_public_links: Option<bool>,
+    /// Whether other websites may frame its instances' marked pages
+    /// ([`crate::types::Org::allow_embedding`]); an older node cannot decode it, so it is
+    /// [`Feature::EmbedSites`](cluster_version::Feature::EmbedSites).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_embedding: Option<bool>,
 }
 
 impl OrgSettings {
     /// Whether it changes nothing.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.allow_guests.is_none() && self.allow_public_links.is_none()
+        self.allow_guests.is_none()
+            && self.allow_public_links.is_none()
+            && self.allow_embedding.is_none()
     }
 }
 
@@ -1745,20 +1965,36 @@ pub const MAX_PUBLIC_LINK_LABEL_CHARS: usize = 64;
 pub const MAX_PUBLIC_LINK_RATE: u32 = 600;
 /// A public link's `ratePerMinute` when its request names none.
 pub const DEFAULT_PUBLIC_LINK_RATE: u32 = 60;
+/// The largest `maxBodyBytes` a public link may set: a call's byte body is one segment of
+/// 16 MiB at most
+/// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+pub const MAX_PUBLIC_LINK_BODY_BYTES: u64 = 16 << 20;
 /// A refusal: the instance's organization turned public links off.
 pub const PUBLIC_LINKS_OFF: &str = "the instance's organization does not allow public links";
 /// A refusal: a public link gone, revoked or never made.
 pub const PUBLIC_LINK_GONE: &str = "this public link was revoked or never existed";
 
-/// The arguments a public link's consent states: its key and terms.
+/// The arguments a public link's consent states: its key and terms, `maxBodyBytes` only when
+/// the link takes bodies, so a link without them states what it always did.
 #[must_use]
 pub fn public_link_args(link_key: &str, link: &crate::types::PublicLink) -> Value {
-    json!({
+    let mut args = json!({
         "linkKey": link_key,
         "label": link.label,
         "expiresAt": link.expires_at,
         "ratePerMinute": link.rate_per_minute,
-    })
+    });
+    if link.max_body_bytes > 0 {
+        args["maxBodyBytes"] = link.max_body_bytes.into();
+    }
+    args
+}
+
+/// The arguments the consent of a public link's new body allowance states
+/// (`<app> / __set_public_link_bodies`).
+#[must_use]
+pub fn public_link_bodies_args(link_key: &str, max_body_bytes: u64) -> Value {
+    json!({ "linkKey": link_key, "maxBodyBytes": max_body_bytes })
 }
 
 /// The arguments an instance invite's consent states: its key and terms, and its scope when
@@ -2583,6 +2819,13 @@ impl SystemState {
             .filter(|n| n.role == NodeRole::Replica)
     }
 
+    /// The replica nodes that are not being drained for their removal.
+    pub fn staying_nodes(&self) -> impl Iterator<Item = u64> + '_ {
+        self.replica_nodes()
+            .map(|n| n.id)
+            .filter(|id| !self.fleet.draining_nodes.contains(id))
+    }
+
     /// The replica node `id`, if it is one.
     #[must_use]
     pub fn replica_node(&self, id: &u64) -> Option<&NodeRecord> {
@@ -2917,13 +3160,18 @@ impl SystemState {
         depth
     }
 
-    /// The instance whose unit `app_id` is a member of: the app whose `links` name it.
+    /// The instance whose unit `app_id` is a member of: the app whose `links` name it. For an
+    /// app a joint account owns, only one it owns too in the same organization: a unit shares
+    /// its guest list, and anyone may make an app that names another.
     #[must_use]
     pub fn unit_parent(&self, app_id: &str) -> Option<&str> {
+        let joint = (self.apps.records.get(app_id)).filter(|app| self.is_joint(&app.owner));
+        let theirs =
+            |a: &AppRecord| joint.is_none_or(|app| a.owner == app.owner && a.org == app.org);
         self.apps
             .records
             .values()
-            .find(|a| a.app_id != app_id && a.links.values().any(|l| l == app_id))
+            .find(|a| a.app_id != app_id && a.links.values().any(|l| l == app_id) && theirs(a))
             .map(|a| a.app_id.as_str())
     }
 
@@ -2959,6 +3207,12 @@ impl SystemState {
     fn remove_app(&mut self, app_id: &str) {
         self.set_app_file_bytes(app_id, 0);
         let _gone = self.apps.records.remove(app_id);
+        // Root would hand an app deleted here to where it went once, not delete it.
+        if self.cluster_brings(cluster_version::Feature::WaitingMoves) {
+            let _note = self.apps.moved_out.remove(app_id);
+        }
+        self.apps.differences.retain(|_, r| r.app != app_id);
+        let _left = self.apps.earlier_groups.remove(app_id);
         self.forget_app_origins(app_id);
         self.forget_operator_grants(&Grantee::App(app_id.to_owned()));
         // A grant from or to the app goes with it. The accounts and apps that name it are
@@ -3560,7 +3814,8 @@ impl SystemState {
     /// caller resolved from their own shards (their tenant groups) and passed in
     /// — over this (root) state. Release visibility reads an organization's
     /// membership, which lives in its tenant group once the control plane is
-    /// sharded, so the node fans those organizations out and passes them here
+    /// sharded, so the node fans those organizations out and passes them here.
+    /// Who acts for an organization is judged by [`Self::org_judged`] instead
     /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     fn org_for<'a>(&'a self, org: &str, extra: &'a BTreeMap<OrgId, Org>) -> Option<&'a Org> {
         extra.get(org).or_else(|| self.orgs.records.get(org))
@@ -3848,6 +4103,13 @@ impl SystemState {
             .or_else(|| self.sole_release_of(&app.bundle))
     }
 
+    /// Whether `app` runs a release of `package` ([`Self::running_release`]).
+    #[must_use]
+    pub fn runs_package(&self, app: &AppRecord, package: &str) -> bool {
+        self.running_release(app)
+            .is_some_and(|r| r.package == package)
+    }
+
     /// The compute component `bundle` alone names: the one every release `who` sees ships with it,
     /// none if none does, an error if they differ.
     pub fn compute_of(&self, bundle: &str, who: &str) -> Result<Option<String>, &'static str> {
@@ -3926,9 +4188,7 @@ impl SystemState {
         app: &AppRecord,
         (package, signer): (&str, &str),
     ) -> Option<&crate::types::OutboundApproval> {
-        if self.governance().outbound == Authority::Operator
-            || self.operator_manages(package, signer)
-        {
+        if self.operator_approves_outbound(package, signer) {
             return self.approvals.operator_outbound.get(signer);
         }
         self.orgs
@@ -3936,6 +4196,13 @@ impl SystemState {
             .get(&app.org)?
             .outbound_approvals
             .get(signer)
+    }
+
+    /// Whether the operator's approval, not an organization's, lets apps of `package` signed by
+    /// `signer` call out.
+    #[must_use]
+    pub fn operator_approves_outbound(&self, package: &str, signer: &str) -> bool {
+        self.governance().outbound == Authority::Operator || self.operator_manages(package, signer)
     }
 
     /// Whether the operator manages `package` signed by `signer`
@@ -4136,8 +4403,8 @@ impl SystemState {
     /// the run's version or a newer one.
     ///
     /// # Errors
-    /// Why it may not: [`NOT_IN_RUN`], [`RUN_MOVED_APP`],
-    /// [`RUN_OTHER_PACKAGE`] or [`RUN_OLDER_RELEASE`].
+    /// Why it may not: [`NOT_IN_RUN`], [`RUN_MOVED_APP`], [`RUN_OTHER_PACKAGE`],
+    /// [`RUN_OLDER_RELEASE`] or, where nothing else is against it, [`RUN_UNDONE`].
     pub fn run_may_move(
         &self,
         r: &crate::types::UpgradeRun,
@@ -4156,7 +4423,24 @@ impl SystemState {
         if compare_versions(version, &at.version) == std::cmp::Ordering::Less {
             return Err(RUN_OLDER_RELEASE);
         }
+        // Last: an entry whose code runs already passes it alone.
+        if self.undone_since(Some(&r.run_id), app) {
+            return Err(RUN_UNDONE);
+        }
         Ok(())
+    }
+
+    /// Whether an undo took `app` back since run `run` began, or in the same second: the run then
+    /// moves it no more. Only from `Feature::WholeUndos` on.
+    #[must_use]
+    pub fn undone_since(&self, run: Option<&str>, app: &AppRecord) -> bool {
+        let undo = app.last_upgrade.as_ref().and_then(|u| u.last_undo());
+        let (Some(undo), Some(run)) = (undo, run) else {
+            return false;
+        };
+        let mut orgs = self.orgs.records.values();
+        self.cluster_brings(cluster_version::Feature::WholeUndos)
+            && (orgs.find_map(|o| o.upgrade_runs.get(run))).is_some_and(|r| undo.at >= r.started_at)
     }
 
     /// The rules this cluster was deployed with.
@@ -4195,7 +4479,7 @@ impl SystemState {
         }
         self.deployments.deployers.iter().any(|(key, g)| {
             g.live(now)
-                && matches!(Deployer::from_key(key), Some(Deployer::Org(o)) if self.manages_apps(self.org_for(&o, extra), account, None))
+                && matches!(Deployer::from_key(key), Some(Deployer::Org(o)) if self.manages_apps(self.org_judged(&o, extra.get(&o)), account, None))
         })
     }
 
@@ -4292,7 +4576,7 @@ impl SystemState {
     ) -> bool {
         match owner {
             Deployer::Account(a) => a == account,
-            Deployer::Org(o) => self.manages_apps(self.org_for(o, extra), account, None),
+            Deployer::Org(o) => self.manages_apps(self.org_judged(o, extra.get(o)), account, None),
         }
     }
 
@@ -4367,7 +4651,7 @@ impl SystemState {
     ) -> bool {
         match owner {
             Deployer::Account(a) => a == actor,
-            Deployer::Org(o) => self.is_org_admin(self.org_for(o, extra), actor),
+            Deployer::Org(o) => self.is_org_admin(self.org_judged(o, extra.get(o)), actor),
         }
     }
 
@@ -4491,6 +4775,10 @@ impl SystemState {
             .records
             .get(&inv.org)
             .ok_or("no such organization")?;
+        // The handover left no invite, so one here came from elsewhere, and nobody alone adds people.
+        if self.joint_owns(Some(o)) {
+            return Err(INVITE_CREATOR_LACKS);
+        }
         // A creator removed (or unknown), demoted below the invite's role, or no
         // longer seeing a team it names gives nothing, so a removed admin's
         // invite does not bring them back as one.
@@ -5013,17 +5301,55 @@ impl SystemState {
             .or_else(|| self.lineage_shipping(lineage, &app.bundle, app.compute_bundle.as_deref()))
     }
 
-    /// What the operator signs for a restore of `app_id`: the backup, and for a pinned instance
-    /// the bundle and compute part it will run too, judged where it applies.
+    /// The organization the operator's statement about `app_id` names, from
+    /// [`cluster_version::Feature::OperatorStatements`] on: the one the app is in, which keeps
+    /// what was used there, so none is good again where the app moves to.
+    #[must_use]
+    pub fn statement_org(&self, app_id: &str) -> Option<&str> {
+        if !self.cluster_brings(cluster_version::Feature::OperatorStatements) {
+            return None;
+        }
+        self.apps.records.get(app_id).map(|a| a.org.as_str())
+    }
+
+    /// `args` of the operator's statement about `app_id`, with the organization where one names it
+    /// ([`Self::statement_org`]).
+    #[must_use]
+    pub fn app_statement(&self, app_id: &str, mut args: Value) -> Value {
+        if let Some(org) = self.statement_org(app_id) {
+            args["org"] = json!(org);
+        }
+        args
+    }
+
+    /// What the operator signs for a restore of `app_id` out of `group` onto `replicas`: all of
+    /// it. Below [`cluster_version::Feature::OperatorStatements`] the backup, for a pinned
+    /// instance the bundle and compute part it will run too, judged where it applies, and that
+    /// the backup's secret values are used, only where they are.
     #[must_use]
     pub fn restore_args(
         &self,
         app_id: &str,
         source: &crate::types::RestoreSource,
-        bundle: &str,
-        compute: Option<&str>,
+        (bundle, compute): (&str, Option<&str>),
+        (group, replicas): (u64, &[u64]),
+        use_backup_secrets: bool,
     ) -> Value {
-        if self
+        if self.cluster_brings(cluster_version::Feature::OperatorStatements) {
+            return json!({
+                "org": self.statement_org(app_id),
+                "backup": source.name,
+                "sha256": source.sha256,
+                "index": source.index,
+                "unproven": source.is_unproven(),
+                "group": group,
+                "replicas": replicas,
+                "bundle": bundle,
+                "computeBundle": compute,
+                "useBackupSecrets": use_backup_secrets,
+            });
+        }
+        let mut args = if self
             .apps
             .records
             .get(app_id)
@@ -5033,7 +5359,11 @@ impl SystemState {
                 "computeBundle": compute })
         } else {
             json!({ "backup": source.name, "sha256": source.sha256 })
+        };
+        if use_backup_secrets {
+            args["useBackupSecrets"] = json!(true);
         }
+        args
     }
 
     /// Whether `lineage`'s package is installed here, signed by its signer.
@@ -5174,6 +5504,19 @@ impl SystemState {
             .is_some_and(|v| compare_versions(v, feature.since()) != std::cmp::Ordering::Less)
     }
 
+    /// Whether a member whose row on an open team is read-only may not make it a member's.
+    #[must_use]
+    pub fn readers_stay(&self) -> bool {
+        self.cluster_brings(cluster_version::Feature::WaitingMoves)
+    }
+
+    /// Whether `group` is a session group, or the tenant group of an organization that exists.
+    #[must_use]
+    pub(crate) fn is_family_group(&self, group: u64) -> bool {
+        shard::is_session_group(group)
+            || (shard::is_tenant_group(group) && self.tenant_groups.values().any(|g| *g == group))
+    }
+
     /// Whether `app` takes guests: the release it runs allows them (`guests: allowed` in
     /// its signed manifest, recorded on the release; a release recorded without it, a raw
     /// bundle, or none, does not) and its organization does not turn them off
@@ -5247,27 +5590,6 @@ impl SystemState {
             .records
             .values()
             .find_map(|a| a.access.link(link_key).map(|l| (a, l)))
-    }
-
-    /// The public link under `link_key`, with its instance, while it admits visitors at
-    /// `now`: its instance holds it, it has not expired and the instance's organization
-    /// allows them
-    /// ([`crate::types::Org::allow_public_links`]).
-    #[must_use]
-    pub fn public_link_admits(
-        &self,
-        link_key: &str,
-        now: u64,
-    ) -> Option<(&AppRecord, &crate::types::LinkGrant)> {
-        let (app, link) = self.public_link(link_key)?;
-        if link.expires_at.is_some_and(|at| at <= now) {
-            return None;
-        }
-        self.orgs
-            .records
-            .get(&app.org)
-            .is_some_and(|o| o.allow_public_links)
-            .then_some((app, link))
     }
 
     /// Whether `actor` may change `app`'s grants (who it names, its invites): whoever may
@@ -5391,11 +5713,18 @@ impl SystemState {
     /// a backup opens every app's state, as new code reads it), and an account
     /// its own.
     #[must_use]
-    pub fn may_set_backup_key(&self, holder: &BackupHolder, actor: &str) -> bool {
+    pub fn may_set_backup_key(
+        &self,
+        holder: &BackupHolder,
+        actor: &str,
+        standing: Option<&Org>,
+    ) -> bool {
         let by_operator = self.governance().app_upgrades == Authority::Operator;
         match holder {
             BackupHolder::Operator => by_operator && actor == OPERATOR,
-            BackupHolder::Org(org) => !by_operator && self.approves_upgrades(org, actor),
+            BackupHolder::Org(org) => {
+                !by_operator && self.approves_upgrades_at(self.org_judged(org, standing), actor)
+            }
             BackupHolder::Account(account) => {
                 !by_operator && actor == account && self.accounts.records.contains_key(account)
             }
@@ -5489,6 +5818,18 @@ impl SystemState {
         Ok(scope)
     }
 
+    /// Whether `key`'s own limits admit `app`: its list of apps, its package (that of the
+    /// release the app runs) and its organization. Its account's access is judged apart.
+    #[must_use]
+    pub fn key_admits(&self, key: &ApiKeyRecord, app: &AppRecord) -> bool {
+        key.apps.as_ref().is_none_or(|a| a.contains(&app.app_id))
+            && key.org.as_ref().is_none_or(|o| *o == app.org)
+            && key
+                .package
+                .as_ref()
+                .is_none_or(|p| self.runs_package(app, p))
+    }
+
     /// Whether `record` may be made with upgrade scope `scope`: nothing
     /// else scoped, an app its account may upgrade now, running a release
     /// of the package, whose pinned signer the scope names.
@@ -5560,16 +5901,37 @@ impl SystemState {
     /// group at propose) when it is this organization's, else this state's own
     /// copy, when no standing is carried. A standing of another
     /// organization is never used, nor any standing on the organization's own tenant
-    /// group, whose record is newer than one read at propose.
+    /// group, whose record is newer than one read at propose, nor, once the cluster version
+    /// brings `CarriedStandings`, one of an organization a joint account owns here.
     /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>)
     #[must_use]
     pub fn org_judged<'a>(&'a self, org: &str, standing: Option<&'a Org>) -> Option<&'a Org> {
-        if self.own_org.as_deref() == Some(org) {
-            return self.orgs.records.get(org);
+        let own = self.orgs.records.get(org);
+        if self.own_org.as_deref() == Some(org)
+            || (self.cluster_brings(cluster_version::Feature::CarriedStandings)
+                && self.joint_owns(own))
+        {
+            return own;
         }
-        standing
-            .filter(|o| o.org_id == org)
-            .or_else(|| self.orgs.records.get(org))
+        standing.filter(|o| o.org_id == org).or(own)
+    }
+
+    /// Whether `standing` is of an organization deleted since it was read. Apart from
+    /// [`Self::org_judged`], whose answer older entries replay on.
+    pub(crate) fn outlived(&self, org: &str, standing: Option<&Org>) -> bool {
+        standing.is_some() && !self.orgs.records.contains_key(org)
+    }
+
+    /// Organization `org` as a command that carries a copy of it (`carried`, read from its tenant
+    /// group at propose) is judged: the copy, except that where this state holds the record and a
+    /// joint account owns it, only that record says who acts there.
+    #[must_use]
+    pub fn org_carried<'a>(&'a self, org: &str, carried: Option<&'a Org>) -> Option<&'a Org> {
+        let own = self.orgs.records.get(org);
+        if self.joint_owns(own) {
+            return own;
+        }
+        carried.or(own)
     }
 
     /// Whether `actor` manages the apps an instance with `access` is: on each team it admits
@@ -5718,6 +6080,7 @@ fn set_team_row(
     role: TeamRole,
     capabilities: Option<u32>,
     actor: &str,
+    readers_stay: bool, // `SystemState::readers_stay`
 ) -> Result<(), Rejection> {
     use crate::types::caps;
 
@@ -5728,7 +6091,11 @@ fn set_team_row(
     let joins_self = actor == account
         && role == TeamRole::Member
         && t.join == TeamJoin::Everyone
-        && o.in_team(actor, team);
+        && if readers_stay {
+            o.writes_team(actor, team)
+        } else {
+            o.in_team(actor, team)
+        };
     let manages = o.manages_team(actor, team)
         || (role != TeamRole::Lead && o.may(actor, Some(team), caps::MANAGE_MEMBERS));
     if !joins_self && !manages {
@@ -5810,12 +6177,21 @@ pub fn judge_team_rows(
     account: &str,
     rows: &[TeamRow],
     actor: &str,
+    readers_stay: bool, // `SystemState::readers_stay`
 ) -> Result<(), Rejection> {
     check_team_batch(rows.iter().map(|r| r.team.as_str()))?;
     let mut next = o.clone();
     for row in rows {
         let role = row.role.unwrap_or(TeamRole::Member);
-        set_team_row(&mut next, &row.team, account, role, row.capabilities, actor)?;
+        set_team_row(
+            &mut next,
+            &row.team,
+            account,
+            role,
+            row.capabilities,
+            actor,
+            readers_stay,
+        )?;
     }
     Ok(())
 }
@@ -6031,10 +6407,31 @@ impl SystemState {
     /// whose release is not known yet, which may not.
     #[must_use]
     pub fn release_may_hold(&self, app: &AppRecord, release: Option<&str>) -> bool {
-        match self.approved_releases(app) {
-            None => true,
-            Some(set) => release.is_some_and(|r| set.contains(r)),
-        }
+        self.release_may_hold_in(app, release, self.orgs.records.get(&app.org))
+    }
+
+    /// [`Self::release_may_hold`] with the app's organization `org` as its shard holds it. A
+    /// publisher that approves for it and is another organization is read here.
+    #[must_use]
+    pub fn release_may_hold_in(
+        &self,
+        app: &AppRecord,
+        release: Option<&str>,
+        org: Option<&Org>,
+    ) -> bool {
+        let publisher = self.publisher_of(self.governing_release(app));
+        let governance = self.governance().releases;
+        let approver = match publisher {
+            Some(p) if governance == Authority::Owner => p,
+            _ => &app.org,
+        };
+        let approved = if governance != Authority::Operator && *approver == app.org {
+            org.map(|o| &o.approved_releases)
+                .filter(|set| !set.is_empty())
+        } else {
+            self.approved_for(approver)
+        };
+        approved.is_none_or(|set| release.is_some_and(|r| set.contains(r)))
     }
 
     /// Whether a node on `release` may be given the cluster key, which opens
@@ -6074,10 +6471,19 @@ impl SystemState {
     }
 
     /// Forget revocations no token can outlive, exchanged refresh tokens past their expiry
-    /// ([`Sessions::prune`]) and, once proofs expire, the expired proofs.
+    /// ([`Sessions::prune`]), some expired live ones and, once proofs expire, the expired proofs.
     pub(super) fn prune_sessions(&mut self, now: u64) {
         self.sessions.prune(now);
+        self.forget_expired_sign_ins(now);
         self.forget_expired_proofs(now);
+    }
+
+    /// Forget some expired live tokens ([`Sessions::forget_expired`]), once the cluster version
+    /// brings it.
+    fn forget_expired_sign_ins(&mut self, now: u64) {
+        if self.cluster_brings(cluster_version::Feature::ExpiredSignIns) {
+            self.sessions.forget_expired(now);
+        }
     }
 
     /// Forget the proofs whose session expired by `now` (an entry's own time):
@@ -6283,6 +6689,21 @@ impl SystemState {
             (Audience::OrgAdmins { org: id }, Some(a)) => {
                 org(id).is_some_and(|o| o.role(a).is_some_and(|r| r >= OrgRole::Admin))
             }
+            // Visitors only: no account is one.
+            (Audience::Visitors { .. }, Some(_)) => false,
+        }
+    }
+
+    /// Whether the public link visitor with `key` hears an event sent to `audience`, whose run a
+    /// visitor with key `emitter` ran (if one did): one addressed to its key, or a `caller` event
+    /// of its own run. A visitor never hears `all` or any account's audience
+    /// ([Events addressed to visitors](https://calimero-network.github.io/core/protocol/reads/#events-addressed-to-visitors)).
+    #[must_use]
+    pub fn visitor_hears(audience: &Audience, emitter: Option<&str>, key: &str) -> bool {
+        match audience {
+            Audience::Visitors { keys } => keys.iter().any(|k| k == key),
+            Audience::Caller => emitter == Some(key),
+            _ => false,
         }
     }
 
@@ -6412,8 +6833,15 @@ fn scope_subject(scope: &ReleaseScope, _actor: &str) -> String {
 /// The proof is missing, does not verify, was used before, or states
 /// another change.
 pub fn authorize(s: &SystemState, cmd: &SystemCmd) -> Result<Option<String>, Rejection> {
-    let proofs = Proofs { s };
-    match cmd.area() {
+    authorize_at(s, cmd).map(|(used, _)| used)
+}
+
+/// [`authorize`], with when the operator's decision was taken
+/// ([`SystemState::operator_time`]); 0 for a command that spends no operator statement.
+fn authorize_at(s: &SystemState, cmd: &SystemCmd) -> Result<(Option<String>, u64), Rejection> {
+    let proofs = Proofs::over(s);
+    joint::refuse_unsigned(s, cmd)?;
+    let used = match cmd.area() {
         Area::Fleet => fleet::authorize(&proofs, cmd),
         Area::Packages => packages::authorize(&proofs, cmd),
         Area::Apps => apps::authorize(&proofs, cmd),
@@ -6426,35 +6854,74 @@ pub fn authorize(s: &SystemState, cmd: &SystemCmd) -> Result<Option<String>, Rej
         Area::SignUp => sign_up::authorize(&proofs, cmd),
         Area::Orgs => orgs::authorize(&proofs, cmd),
         Area::Updates => updates::authorize(&proofs, cmd),
-    }
+    }?;
+    Ok((used, proofs.taken_at.get()))
 }
 
 /// The checks a command's proof is judged with ([`authorize`]), over the
 /// state it applies to.
 struct Proofs<'a> {
     s: &'a SystemState,
+    /// When the operator's statement judged here was taken ([`Self::fresh_operator`]).
+    taken_at: std::cell::Cell<u64>,
 }
 
-impl Proofs<'_> {
-    /// `actor`'s passkey consent, verified under a passkey the account has.
+impl<'a> Proofs<'a> {
+    const fn over(s: &'a SystemState) -> Self {
+        Self {
+            s,
+            taken_at: std::cell::Cell::new(0),
+        }
+    }
+
+    /// `actor`'s passkey consent, verified under a passkey the account has; a joint account's
+    /// is its members' ([`joint::verify`]).
     fn consent_of(
         &self,
         actor: &str,
         consent: &Value,
     ) -> Result<(crate::proof::Statement, String), &'static str> {
-        let credentials = self
+        let account = self
             .s
             .accounts
             .records
             .get(actor)
-            .map(|a| a.passkeys)
             .ok_or("unknown account")?;
-        crate::proof::verify_consent(consent, &credentials)
+        if let Some(rule) = &account.joint {
+            return joint::verify(self.s, actor, rule, consent);
+        }
+        crate::proof::verify_consent(consent, &account.passkeys)
     }
 
-    /// The operator's signature, under the key recorded at genesis.
-    fn operator(&self, proof: &Value) -> Result<(crate::proof::Statement, String), &'static str> {
-        crate::proof::verify_operator(proof, self.s.fleet.operator_key.as_ref())
+    /// The operator's signature, under the key recorded at genesis, of any age and nonce: a move
+    /// under way goes on with the one it spent.
+    fn operator(
+        &self,
+        proof: &Value,
+    ) -> Result<(crate::proof::OperatorProof, String), &'static str> {
+        crate::proof::verify_operator(proof, self.s.fleet.operator_key.as_ref(), false)
+    }
+
+    /// The operator's signature, neither used before nor expired by the group's own time
+    /// ([`SystemState::operator_time`]).
+    fn fresh_operator(
+        &self,
+        proof: &Value,
+    ) -> Result<(crate::proof::Statement, String), &'static str> {
+        let (proof, used) = self.operator(proof)?;
+        if self
+            .s
+            .cluster_brings(cluster_version::Feature::OperatorStatements)
+        {
+            let expires = proof.statement.expires_at()?;
+            if proof.at.max(*self.s.operator_time) > expires {
+                return Err(OPERATOR_STATEMENT_EXPIRED);
+            }
+            // `at` is not signed, so the time it moves is bounded by the expiry, which is.
+            let signed = expires.saturating_sub(crate::proof::OPERATOR_STATEMENT_SECS);
+            self.taken_at.set(proof.at.min(signed));
+        }
+        self.fresh((proof.statement, used))
     }
 
     /// A proof not used before.
@@ -6492,7 +6959,7 @@ impl Proofs<'_> {
         method: &str,
         accepts: &dyn Fn(&Value) -> bool,
     ) -> Result<Option<String>, Rejection> {
-        let (statement, used) = self.fresh(self.operator(proof)?)?;
+        let (statement, used) = self.fresh_operator(proof)?;
         self.states(&statement, "cluster", method, accepts)?;
         Ok(Some(used))
     }
@@ -6507,7 +6974,7 @@ impl Proofs<'_> {
         consent: Option<&Value>,
     ) -> Result<(crate::proof::Statement, String), &'static str> {
         match (self.s.deployers_owner(), proof, consent) {
-            (None, Some(proof), None) if actor == OPERATOR => self.fresh(self.operator(proof)?),
+            (None, Some(proof), None) if actor == OPERATOR => self.fresh_operator(proof),
             (None, ..) => Err("the operator grants this cluster's deployers, with its signature"),
             (Some(_), None, Some(consent)) => self.fresh(self.consent_of(actor, consent)?),
             (Some(_), ..) => Err("this cluster's owner grants its deployers, with a passkey"),
@@ -6522,7 +6989,7 @@ impl Proofs<'_> {
         consent: Option<&Value>,
     ) -> Result<(crate::proof::Statement, String), &'static str> {
         match (self.s.deployers_owner(), proof, consent) {
-            (None, Some(proof), None) if actor == OPERATOR => self.fresh(self.operator(proof)?),
+            (None, Some(proof), None) if actor == OPERATOR => self.fresh_operator(proof),
             (None, ..) => Err("the operator runs this cluster's sign-up, with its signature"),
             (Some(_), None, Some(consent)) => self.fresh(self.consent_of(actor, consent)?),
             (Some(_), ..) => Err("this cluster's owner runs its sign-up, with a passkey"),
@@ -6576,16 +7043,20 @@ impl SystemCmd {
             Self::SetUpgradePolicy { .. } => Area::Updates,
             Self::ApproveUpgrade { .. } => Area::Updates,
             Self::UndoUpgrade { .. } => Area::Updates,
-            Self::TransferApp { .. } => Area::Apps,
+            Self::TransferApp { .. } | Self::SpendJointExport { .. } => Area::Apps,
             Self::MoveApp { .. } => Area::Apps,
-            Self::ReleaseApp { .. } => Area::Apps,
+            Self::ReleaseApp { .. } | Self::KeepApp { .. } | Self::LandApp { .. } => Area::Apps,
             Self::SetDelegation { .. } => Area::Apps,
             Self::LinkApp { .. } => Area::Apps,
+            Self::SetEmbedSites { .. } => Area::Apps,
             Self::DeleteApp { .. } => Area::Apps,
             Self::ChargeFileBytes { .. } => Area::Compute,
             Self::AcquireRun { .. } => Area::Compute,
             Self::ReleaseRun { .. } => Area::Compute,
             Self::SetReplicas { .. } => Area::Apps,
+            Self::ReportDifference { .. }
+            | Self::NoteAgreement { .. }
+            | Self::DecideDifference { .. } => Area::Apps,
             Self::RestoreApp { .. } => Area::Apps,
             Self::FinishRestore { .. } => Area::Apps,
             Self::SetAccess { .. } => Area::Apps,
@@ -6594,7 +7065,9 @@ impl SystemCmd {
             Self::RemovePasskey { .. } => Area::Accounts,
             Self::RevokeAllSessions { .. } => Area::Sessions,
             Self::RefreshReused { .. } => Area::Sessions,
-            Self::PutSession { .. } | Self::RevokeShardSessions { .. } => Area::Sessions,
+            Self::PutSession { .. }
+            | Self::MoveSession { .. }
+            | Self::RevokeShardSessions { .. } => Area::Sessions,
             Self::NoteSignIn { .. } => Area::Accounts,
             Self::SetSignCount { .. } => Area::Accounts,
             Self::CreateApiKey { .. } => Area::Accounts,
@@ -6605,22 +7078,30 @@ impl SystemCmd {
             Self::CancelAccountRecovery { .. } => Area::Recovery,
             Self::FinishAccountRecovery { .. } => Area::Recovery,
             Self::CancelAccountChange { .. } | Self::FinishAccountChange { .. } => Area::Accounts,
+            Self::CreateJointAccount { .. }
+            | Self::AcceptJointAccount { .. }
+            | Self::ApproveJointAction { .. }
+            | Self::WithdrawJointApproval { .. } => Area::Accounts,
             Self::SetBackupKey { .. } => Area::Recovery,
             Self::ImportHolder { .. } => Area::Recovery,
             Self::CreateRefresh { .. } => Area::Sessions,
             Self::UseRefresh { .. } => Area::Sessions,
+            Self::OpenAppSession { .. } => Area::Sessions,
             Self::RevokeSession { .. } => Area::Sessions,
             Self::SetQuotas { .. } => Area::Fleet,
             Self::SetOrgQuotas { .. } => Area::Fleet,
             Self::SetPools { .. } => Area::Fleet,
             Self::SetPriceTable { .. } => Area::Fleet,
+            Self::SetJointAccounts { .. } => Area::Fleet,
             Self::CreateOrg { .. } => Area::Orgs,
             Self::RenameOrg { .. } => Area::Orgs,
             Self::Genesis { .. } => Area::Fleet,
             Self::SetClusterVersion { .. } => Area::Fleet,
             Self::SetOperatorRelease { .. } => Area::Approvals,
             Self::SetReleaseApproval { .. } => Area::Approvals,
-            Self::BindPublisher { .. } | Self::HandOverPackage { .. } => Area::Packages,
+            Self::BindPublisher { .. }
+            | Self::HandOverPackage { .. }
+            | Self::SetAppNames { .. } => Area::Packages,
             Self::SetReleaseDeadline { .. } => Area::Approvals,
             Self::GrantDeployer { .. } => Area::Deployments,
             Self::RevokeDeployer { .. } => Area::Deployments,
@@ -6690,6 +7171,7 @@ impl SystemCmd {
             Self::RedeemAppInvite { .. } => Area::Apps,
             Self::CreatePublicLink { .. } => Area::Apps,
             Self::RevokePublicLink { .. } => Area::Apps,
+            Self::SetPublicLinkBodies { .. } => Area::Apps,
             Self::ScopeApps { .. } => Area::Orgs,
             Self::SetRecoveryKey { .. } => Area::Recovery,
             Self::StartRecovery { .. } => Area::Recovery,
@@ -6749,8 +7231,10 @@ impl SystemCmd {
         match self {
             Self::CreateRefresh { record, .. }
             | Self::UseRefresh { record, .. }
+            | Self::OpenAppSession { record, .. }
             | Self::PutSession { record, .. } => Some(shard::session_shard(&record.session)),
             Self::RevokeSession { session, .. }
+            | Self::MoveSession { session, .. }
             | Self::RefreshReused {
                 session: Some(session),
                 ..
@@ -6870,6 +7354,12 @@ impl SystemCmd {
                 source: Some(_),
                 ..
             } => Scope::Org(to_org.clone()),
+            // By the source it names: root may name the target already.
+            Self::ReleaseApp {
+                judged: Some(judged),
+                ..
+            } => Scope::Org(judged.app.org.clone()),
+            Self::KeepApp { org, .. } | Self::LandApp { org, .. } => Scope::Org(org.clone()),
             Self::ReleaseApp { app_id, .. } => Scope::OfApp(app_id.clone()),
             // An instance's invites and links live with the instance.
             Self::CreateAppInvite { invite, .. } => Scope::OfApp(invite.app.clone()),
@@ -6881,6 +7371,7 @@ impl SystemCmd {
             | Self::ApproveUpgrade { app_id, .. }
             | Self::UndoUpgrade { app_id, .. }
             | Self::TransferApp { app_id, .. }
+            | Self::SpendJointExport { app_id, .. }
             | Self::MoveApp { app_id, .. }
             | Self::DeleteApp { app_id, .. }
             | Self::SetReplicas { app_id, .. }
@@ -6888,10 +7379,12 @@ impl SystemCmd {
             | Self::FinishRestore { app_id, .. }
             | Self::SetAccess { app_id, .. }
             | Self::LinkApp { app_id, .. }
+            | Self::SetEmbedSites { app_id, .. }
             | Self::SetAppMetadata { app_id, .. }
             | Self::UpgradeFailed { app_id, .. }
             | Self::RevokeAppInvite { app_id, .. }
             | Self::RevokePublicLink { app_id, .. }
+            | Self::SetPublicLinkBodies { app_id, .. }
             | Self::ChargeFileBytes { app_id, .. } => Scope::OfApp(app_id.clone()),
             // Fleet, packages, compute queue, cluster governance, sign-up,
             // account identity + recovery, and the session/invite commands whose
@@ -6928,6 +7421,14 @@ pub fn api_key_args(
     // Likewise a pipeline scope, which only a key made on 1.0.0-rc.45 or earlier carries.
     if let (Some(pipelines), Some(obj)) = (&record.legacy_pipelines, args.as_object_mut()) {
         let _prev = obj.insert("pipelines".to_owned(), json!(pipelines));
+    }
+    // Likewise a package key's package and organization.
+    if let Some(obj) = args.as_object_mut() {
+        for (name, limit) in [("package", &record.package), ("org", &record.org)] {
+            if let Some(limit) = limit {
+                let _prev = obj.insert(name.to_owned(), json!(limit));
+            }
+        }
     }
     // Likewise `then`, stated only by a key made with follow-up calls.
     if let Some(obj) = args.as_object_mut().filter(|_| !then.is_empty()) {
@@ -6985,6 +7486,10 @@ pub fn sign_in_args(
     // Likewise the step-ups the same passkey approves with it.
     if !then.is_empty() {
         args["then"] = json!(then);
+    }
+    // And the packages the session may open.
+    if !record.opens.is_empty() {
+        args["opens"] = json!(record.opens);
     }
     args
 }
@@ -7098,6 +7603,8 @@ pub const NOT_AN_UPGRADE_APPROVER: &str =
 pub const NOT_IN_RUN: &str = "the upgrade is not one its run names";
 /// An `UpgradeApp { run }` for an app the run already moved or failed.
 pub const RUN_MOVED_APP: &str = "the run has upgraded this app already";
+/// An `UpgradeApp { run }` for an app an undo took back since the run began.
+pub const RUN_UNDONE: &str = "an undo took the app back since the run began";
 /// An `UpgradeApp { run }` for an app that no longer runs the run's package.
 pub const RUN_OTHER_PACKAGE: &str = "the app no longer runs the run's package";
 /// An `UpgradeApp { run }` that would move an app to an older release.
@@ -7179,6 +7686,46 @@ pub struct MovePayer {
     pub compute: BTreeMap<AppId, BTreeMap<String, RunSlot>>,
 }
 
+/// What the target judged a move of an app to another organization on: the source lets go only
+/// of this ([`SystemCmd::ReleaseApp`]).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JudgedMove {
+    pub app: AppRecord,                     // as the source held it
+    pub reached: Vec<(AccountId, OrgRole)>, // who is brought along, at their role in the source
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub read_only: BTreeSet<AccountId>, // who of them only reads it
+    pub owner_reached: bool,                // whether its owner reached it
+    pub nonce: String,                      // the move's id
+}
+
+/// Where an app that left an organization went ([`SystemCmd::ReleaseApp`]).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum MovedOut {
+    To(OrgId),                       // to a target that held it already
+    By { to: OrgId, nonce: String }, // to one where the move `nonce` waited
+}
+
+impl MovedOut {
+    #[must_use]
+    pub fn to(&self) -> &OrgId {
+        match self {
+            Self::To(to) | Self::By { to, .. } => to,
+        }
+    }
+}
+
+/// A move into this organization its source has not let go of, or that did not land yet: no app,
+/// member or team of the organization, and no reader's to see.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitingMove {
+    pub to: OrgId, // this organization
+    pub judged: JudgedMove,
+    pub actor: AccountId,
+}
+
 /// What a person consents to when setting an update policy
 /// (`org:<org> / __set_upgrade_policy`): the app it is for (`null`: the organization's)
 /// and the policy (`null`: dropped).
@@ -7217,6 +7764,66 @@ pub fn link_app_args(name: &str, target: Option<&str>) -> Value {
     json!({ "name": name, "target": target })
 }
 
+/// What the consent of an instance's new embed sites states (`<app> / __set_embed_sites`):
+/// the whole list, in the order given.
+#[must_use]
+pub fn embed_sites_args(sites: &[String]) -> Value {
+    json!({ "sites": sites })
+}
+
+/// The most websites an instance's owner may name to frame its marked pages; a wildcard
+/// site (`https://*.example.com`) counts as one
+/// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
+pub const MAX_EMBED_SITES: usize = 16;
+
+/// Why `sites` cannot be an instance's embed sites, or `None` when they can: more than
+/// [`MAX_EMBED_SITES`], one that is not an origin as `frontend.connect` writes one
+/// (`https://` and a DNS name of two labels or more, the leftmost optionally `*`, no port,
+/// path or upper case: [`calimero_bundle::is_connect_origin`], so `*` alone is refused), or
+/// one listed twice. The API answers the refusal's code; apply refuses the same.
+#[must_use]
+pub fn embed_sites_refusal(sites: &[String]) -> Option<EmbedSitesRefusal> {
+    if sites.len() > MAX_EMBED_SITES {
+        return Some(EmbedSitesRefusal::TooMany);
+    }
+    let mut seen = BTreeSet::new();
+    sites
+        .iter()
+        .find(|site| !calimero_bundle::is_connect_origin(site) || !seen.insert(site.as_str()))
+        .map(|site| EmbedSitesRefusal::Bad(site.clone()))
+}
+
+/// What [`embed_sites_refusal`] refuses.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EmbedSitesRefusal {
+    /// More than [`MAX_EMBED_SITES`].
+    TooMany,
+    /// This site is not an origin `https://` and a DNS name, or is listed twice.
+    Bad(String),
+}
+
+impl EmbedSitesRefusal {
+    /// The API's code for it.
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::TooMany => "TOO_MANY_EMBED_SITES",
+            Self::Bad(_) => "BAD_EMBED_SITE",
+        }
+    }
+
+    /// What it tells the person.
+    #[must_use]
+    pub fn message(&self) -> String {
+        match self {
+            Self::TooMany => format!("an instance names at most {MAX_EMBED_SITES} websites that may frame its pages"),
+            Self::Bad(site) => format!(
+                "{site} is not a website that may frame a page: name each once, as https:// and a DNS name (its leftmost label may be *), with no port or path"
+            ),
+        }
+    }
+}
+
 /// The most apps one instance has attached (as a release names at most this many references).
 pub const MAX_ATTACHED: usize = calimero_bundle::MAX_USES;
 
@@ -7251,6 +7858,11 @@ pub enum SystemCmd {
     /// Out of the directory; refused while an app keeps a replica on it.
     RemoveNode {
         id: u64,
+        /// [`Fleet::version`] as the leader read it when it found no node struck earlier among
+        /// the system group's voters: refused once the fleet changed since. `None` below
+        /// [`cluster_version::Feature::RepeatedRemovals`], and for a node struck already.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fleet_version: Option<u64>,
         /// The operator's signature over it ([`crate::proof`]).
         #[serde(default)]
         proof: Value,
@@ -7262,6 +7874,11 @@ pub enum SystemCmd {
     /// ([placement design](https://github.com/calimero-network/core/blob/master/docs/design/system-group-placement.md)).
     DrainNode {
         id: u64,
+        /// Drained while apps still keep replicas on it (`POST /ops/nodes/{id}/drain`), so they
+        /// can be moved onto the nodes that stay, however few
+        /// ([`cluster_version::Feature::DrainBeforeMoves`]).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        before_moves: bool,
         /// The operator's signature for the removal (`cluster / __remove_node / { id }`),
         /// judged but not spent: the `RemoveNode` that ends the removal spends it.
         #[serde(default)]
@@ -7369,6 +7986,12 @@ pub enum SystemCmd {
         /// after it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         restore_point: Option<crate::types::TakenRestorePoint>,
+        /// The app's group that runs `bundle` now: refused once the app is in another one
+        /// ([`UPGRADED_GROUP_GONE`]). Only from [`cluster_version::Feature::WholeUndos`] on. A node
+        /// that does not know yet that it is active leaves it out, and its entry is recorded though
+        /// the app's present group may not run `bundle`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<u64>,
     },
     /// Set the update policy of an organization (`app` absent) or of one of its apps, or
     /// drop it (`policy` absent: an app then follows its organization's, an organization
@@ -7442,6 +8065,14 @@ pub enum SystemCmd {
         actor: AccountId,
         /// When (Unix seconds), from the proposing node's clock.
         at: u64,
+        /// The actor chose the restore points' secret values over the apps' present ones
+        /// ([`SystemState::undo_args`] says so).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        use_backup_secrets: bool,
+        /// The group each app leaves, refused where it is in another one by then. Only from
+        /// `Feature::PresentSecrets` on.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        left: BTreeMap<AppId, crate::types::LeftGroup>,
         #[serde(default)]
         consent: Value,
         /// The actor's standing in the organization (`Org::standing_of`),
@@ -7512,6 +8143,10 @@ pub enum SystemCmd {
         /// of the target's apps.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         payer: Option<Box<MovePayer>>,
+        /// The move is judged here and waits ([`WaitingMove`]) until [`Self::LandApp`]; answers
+        /// the [`JudgedMove`]. Always from [`cluster_version::Feature::WaitingMoves`] on.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        waits: bool,
     },
     /// The second half of a `MoveApp`: the source
     /// organization's tenant group lets app `app_id` go to `to_org`, once the
@@ -7528,6 +8163,27 @@ pub enum SystemCmd {
         consent: Value,
         #[serde(default)]
         bring_members: bool,
+        /// What the target judged: refused unless the app's record is this one still and
+        /// exactly those named reach it, at that role. Absent where the target took the app already.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        judged: Option<Box<JudgedMove>>,
+    },
+    /// Settles a move out of `org` that its own request did not end: where the app is still
+    /// here its record changes, so no release judged before applies after. Answers `released`,
+    /// whether `org` let it go by the move `nonce`. Written by the node, on `org`'s tenant group.
+    KeepApp {
+        org: OrgId,
+        app_id: AppId,
+        nonce: String,
+    },
+    /// Ends the move `nonce` waiting in `org`: the app, its people and its team rows arrive
+    /// where the source `released` it, else nothing of it stays. The source has let go, so
+    /// nothing is judged again. Written by the node, on `org`'s tenant group.
+    LandApp {
+        org: OrgId,
+        app_id: AppId,
+        nonce: String,
+        released: bool,
     },
     DeleteApp {
         app_id: AppId,
@@ -7567,10 +8223,70 @@ pub enum SystemCmd {
     },
     /// The operator moves an app (`<app> / __set_replicas / { replicas }`,
     /// the sorted target): one signature covers the move's two writes
-    /// ([`authorize`]).
+    /// ([`MoveStep`], [`authorize`]).
     SetReplicas {
         app_id: AppId,
         replicas: Vec<u64>,
+        /// Which of the move's writes this is; `None` below [`cluster_version::Feature::ReplicaMoveSteps`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step: Option<MoveStep>,
+        /// The operator's signature over it ([`crate::proof`]).
+        #[serde(default)]
+        proof: Value,
+    },
+    /// Node `by` reports that replicas of an app had different states at one log index
+    /// ([`DifferenceRecord`]). Taken from a peer only where that is `by`.
+    ReportDifference {
+        app_id: AppId,
+        /// The app's group they are in, also one it left since.
+        group: u64,
+        index: u64,
+        /// `calimero_log::DIGEST_VERSION` of the digests.
+        version: u32,
+        /// Each node's state digest there, hex.
+        digests: BTreeMap<u64, String>,
+        /// More differences than these were seen and could not be kept until reported.
+        #[serde(default)]
+        more: bool,
+        /// [`SystemState::founding_id`] of the logs it was seen in.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        founding: Option<String>,
+        /// [`Sighting::agreed`], as far as the reporter knows.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        agreed: BTreeMap<u64, u64>,
+        /// The node that writes it to the log, where its own digest is as the report says: a node
+        /// that takes it from a peer sets it anew.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirmed: Option<u64>,
+        by: u64,
+        at: u64,
+    },
+    /// Node `by`, which leads `group`, had the same state at `index` as `nodes`: a later difference
+    /// of one that differed before is a new one ([`DifferenceRecord::agree`]).
+    NoteAgreement {
+        group: u64,
+        index: u64,
+        nodes: BTreeSet<u64>,
+        by: u64,
+    },
+    /// The operator decides on what one sighting of a difference shows, or without `right` that no
+    /// replica of a group the app left was right, or signs off that a record was `full`
+    /// (`<app> / __digest_difference / { group, index, seen, right }`, [`difference_args`]).
+    /// It changes no replica.
+    DecideDifference {
+        app_id: AppId,
+        group: u64,
+        /// The sighting's log index; none for the whole record.
+        index: Option<u64>,
+        /// [`Sighting::seen`], or [`DifferenceRecord::seen`] for the whole record.
+        seen: String,
+        /// The digest (hex) of the state that was right.
+        right: Option<String>,
+        /// The record `seen` is of, where only the node that found it has it: root refuses a report
+        /// on a group it does not know the app ran on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        record: Option<Box<DifferenceRecord>>,
+        at: u64,
         /// The operator's signature over it ([`crate::proof`]).
         #[serde(default)]
         proof: Value,
@@ -7587,6 +8303,14 @@ pub enum SystemCmd {
         #[serde(default)]
         compute_bundle: Option<String>,
         source: crate::types::RestoreSource,
+        /// The operator chose the backup's secret values over the app's present ones
+        /// ([`SystemState::restore_args`] says so).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        use_backup_secrets: bool,
+        /// The group the app leaves, refused where it is in another one by then. Only from
+        /// `Feature::PresentSecrets` on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        left: Option<crate::types::LeftGroup>,
         /// The operator's signature over it ([`crate::proof`]).
         #[serde(default)]
         proof: Value,
@@ -7596,6 +8320,9 @@ pub enum SystemCmd {
     FinishRestore {
         app_id: AppId,
         group: u64,
+        /// The seed read the app's secret values again once the restore was logged.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        secrets_confirmed: bool,
     },
     /// Replace an app's grants ([`Access`], as `grants`).
     SetAccess {
@@ -7693,12 +8420,18 @@ pub enum SystemCmd {
     PutSession {
         hash: String,
         record: RefreshRecord,
-        /// The token was exchanged already (root holds it among its exchanged
-        /// tokens, after a cluster was founded again from its backups): it goes
-        /// to the group's exchanged tokens, so a copy presented again is a
-        /// reuse there (`RefreshReused`), as it was before the backup.
+        /// It goes to the group's exchanged tokens: with it the group remembers a session root
+        /// still holds a copy of, for as long as that copy lasts.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         exchanged: bool,
+    },
+    /// Node-written: `session`, which root alone holds after a founding from backups, moves into
+    /// its group whole, `tokens` being every live one of root's copy. Changes nothing where the
+    /// group holds anything of it already, its end included, and answers whether it moved
+    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    MoveSession {
+        session: String,
+        tokens: Vec<(String, RefreshRecord)>,
     },
     /// Node-written after a sign-in's `CreateRefresh` applied on its session
     /// group: its account's half on root — the passkey's last sign-in and the
@@ -7810,6 +8543,60 @@ pub enum SystemCmd {
         change: AccountChange,
         at: u64,
     },
+    /// Make joint account `account`, held by `members` together, `threshold` of whom approve
+    /// what it does. `actor`, one of them, accepts by making it (`account:<actor> /
+    /// __create_joint_account /` [`joint::create_args`]); it holds and does nothing until the
+    /// others accept too. `account` is made from the rule ([`crate::types::JointRule::id`]).
+    CreateJointAccount {
+        account: AccountId,
+        /// [`crate::types::JointRule::salt`].
+        salt: String,
+        name: String,
+        members: BTreeSet<AccountId>,
+        threshold: u32,
+        actor: AccountId,
+        at: u64,
+        consent: Value,
+    },
+    /// Member `actor` accepts joint account `account` (`account:<joint> /
+    /// __accept_joint_account /` [`joint::accept_args`]).
+    AcceptJointAccount {
+        account: AccountId,
+        actor: AccountId,
+        consent: Value,
+    },
+    /// Member `actor` approves `action` for joint account `account` until `expires_at`, judged
+    /// at `at` (`account:<joint> / __approve_joint_action /` [`joint::approve_args`]). The first
+    /// approval proposes it. The action itself is its own command, carrying the approvals
+    /// ([`crate::types::JointConsent`]).
+    ApproveJointAction {
+        account: AccountId,
+        action: crate::proof::Statement,
+        expires_at: u64,
+        actor: AccountId,
+        at: u64,
+        consent: Value,
+    },
+    /// Member `actor` takes back their approval of `action` (`account:<joint> /
+    /// __withdraw_joint_approval /` [`joint::withdraw_args`]); without any left it is forgotten.
+    /// Approvals a node already copied into a command still count there.
+    WithdrawJointApproval {
+        account: AccountId,
+        action: crate::proof::Statement,
+        actor: AccountId,
+        consent: Value,
+    },
+    /// Joint account `actor`'s approved export of `app_id` to its member `to`: the whole app, or
+    /// file `reference` (`<app> / __export` or `__export_ref /` [`joint::export_args`]). It
+    /// changes nothing but that its approvals are used; the node streams only once it applied.
+    SpendJointExport {
+        app_id: AppId,
+        to: AccountId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reference: Option<String>,
+        actor: AccountId,
+        consent: Value,
+    },
     /// Finish a recovery once its delay passed, judged at `at`: add the
     /// passkey the start logged, end every session the account had, revoke
     /// its API keys (`revoke_api_keys`), and open `refresh`. `consent` is
@@ -7855,6 +8642,9 @@ pub enum SystemCmd {
         actor: AccountId,
         at: u64,
         proof: Value,
+        /// The actor's standing at propose ([`SystemState::org_judged`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        standing: Option<Box<crate::types::Org>>,
     },
     /// A sign-in's refresh token: carries the sign-in's assertion, whose
     /// challenge states [`sign_in_args`] (`session / __sign_in`).
@@ -7876,6 +8666,18 @@ pub enum SystemCmd {
         record: RefreshRecord,
         now: u64,
         #[serde(default)]
+        signature: String,
+    },
+    /// A session's holder opens another app of its publisher in the same browser: a token of its
+    /// own, `hash`, in the same session, bound to that app and its holder key. Judged by the
+    /// packages the session's passkey approved ([`RefreshRecord::opens`]) and signed with the
+    /// key of `from`, the session's live token ([`crate::proof::open_app_message`]).
+    /// Spec: [Sessions that open other apps](https://calimero-network.github.io/core/protocol/identities/#sessions-that-open-other-apps)
+    OpenAppSession {
+        from: String,
+        hash: String,
+        record: RefreshRecord,
+        now: u64,
         signature: String,
     },
     RevokeSession {
@@ -7938,6 +8740,14 @@ pub enum SystemCmd {
         #[serde(default)]
         proof: Value,
     },
+    /// The operator turns the making of joint accounts on or off (`cluster /
+    /// __set_joint_accounts / { allowed }`); those already made are unaffected.
+    SetJointAccounts {
+        allowed: bool,
+        /// The operator's signature over it ([`crate::proof`]).
+        #[serde(default)]
+        proof: Value,
+    },
     CreateOrg {
         org_id: OrgId,
         name: String,
@@ -7978,7 +8788,7 @@ pub enum SystemCmd {
         #[serde(default)]
         consent: Value,
     },
-    /// The cluster's rules, from the first leader's configuration. Accepted
+    /// The cluster's rules, from the founder's configuration. Accepted
     /// once, before anyone has an account: after that they are fixed, so an
     /// operator cannot change who upgrades the apps once people rely on it.
     Genesis {
@@ -8051,6 +8861,9 @@ pub enum SystemCmd {
         actor: AccountId,
         #[serde(default)]
         consent: Value,
+        /// The actor's standing at propose ([`SystemState::org_judged`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        standing: Option<Box<crate::types::Org>>,
     },
     /// A package's current signing key hands it to `to`: releases signed by `to` are accepted
     /// from then on, the old key's no longer, and the package's pinned instances follow. The
@@ -8067,6 +8880,9 @@ pub enum SystemCmd {
         /// its private half.
         to_proof: PublisherProof,
         actor: AccountId,
+        /// The actor's standing at propose ([`SystemState::org_judged`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        standing: Option<Box<crate::types::Org>>,
     },
     /// The operator sets (`Some`, Unix seconds) or lifts (`None`) the
     /// deadline after which a scope that has not approved `version` (or a
@@ -8277,6 +9093,9 @@ pub enum SystemCmd {
         at: u64,
         #[serde(default)]
         consent: Value,
+        /// The actor's standing at propose ([`SystemState::org_judged`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        standing: Option<Box<crate::types::Org>>,
     },
     /// Remove a registered origin (`package:{package} / __remove_origin /
     /// { origin }`): the sessions opened there end with it.
@@ -8286,6 +9105,9 @@ pub enum SystemCmd {
         actor: AccountId,
         #[serde(default)]
         consent: Value,
+        /// The actor's standing at propose ([`SystemState::org_judged`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        standing: Option<Box<crate::types::Org>>,
     },
     /// Register `origin` for app instance `app_id` (`{app_id} / __add_origin /
     /// { origin, rpId }`, the passkey `consent` of a manager of the instance):
@@ -8300,6 +9122,9 @@ pub enum SystemCmd {
         at: u64,
         #[serde(default)]
         consent: Value,
+        /// The actor's standing at propose ([`SystemState::org_judged`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        standing: Option<Box<crate::types::Org>>,
     },
     /// Remove an instance's origin (`{app_id} / __remove_origin / { origin }`).
     RemoveAppOrigin {
@@ -8308,6 +9133,9 @@ pub enum SystemCmd {
         actor: AccountId,
         #[serde(default)]
         consent: Value,
+        /// The actor's standing at propose ([`SystemState::org_judged`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        standing: Option<Box<crate::types::Org>>,
     },
     /// A manager of `deployment` offers it to `to`, another owner
     /// (`deployment:{id} / __offer_deployment / { to }`); one offer waits at a time.
@@ -8566,6 +9394,16 @@ pub enum SystemCmd {
         #[serde(default)]
         proof: Value,
     },
+    /// The operator sets every name packages are served at under the apps domain
+    /// ([`Packages::app_names`], name -> package), signed over `cluster / __app_names /
+    /// { names }`: the whole map, so a name left out is gone.
+    ///
+    /// Spec: [Named hosts](https://calimero-network.github.io/core/protocol/packages/#named-hosts)
+    SetAppNames {
+        names: BTreeMap<String, String>,
+        #[serde(default)]
+        proof: Value,
+    },
     /// Turn egress off (`egress: false`) or back on for every app of an organization, or
     /// with `app` for that instance alone ([`crate::types::Org::egress_off`],
     /// [`crate::types::AppRecord::egress_off`]): the organization's owner or an admin, with
@@ -8616,8 +9454,8 @@ pub enum SystemCmd {
     SeedTenant {
         org: Box<crate::types::Org>,
         members: Vec<crate::types::Account>,
-        /// Where the tenant's own app group ids start
-        /// (`shard::tenant_app_groups`): its `next_group` counts up from here.
+        /// Where the tenant's `next_group` counts up from
+        /// ([`Apps::highest_group_of`]).
         #[serde(default, skip_serializing_if = "is_zero")]
         app_groups_from: u64,
         /// The organization's apps root holds when the tenant forms (an
@@ -8625,17 +9463,25 @@ pub enum SystemCmd {
         /// authoritative for them from here on.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         apps: Vec<crate::types::AppRecord>,
+        /// Of those, the ones root was handed by a move and has no report of yet
+        /// ([`Apps::moved_in`]).
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        moved_in: BTreeMap<AppId, String>,
     },
     /// Node-written, never from a client, once: what a cluster founded again
-    /// from its backups puts back into an organization's tenant group after
+    /// from its backups puts back into an organization's tenant group before
     /// seeding it from root's mirror (`SeedTenant`), which holds neither: its
-    /// pending invites and the proofs it had used, as the tenant's own backup
-    /// held them (`Node::refound`). Trusted at the same attestation boundary as
-    /// the seed; idempotent (an invite already there is kept).
+    /// pending invites, the proofs it had used and its operator time, as the tenant's own backup
+    /// held them (`Node::refound`), in as many entries as they take. Trusted at
+    /// the same attestation boundary as the seed; idempotent (an invite already
+    /// there is kept). Refused once the group holds the organization, from
+    /// [`cluster_version::Feature::OperatorStatements`] on.
     RestoreTenant {
         org: OrgId,
         invites: Vec<(String, Invite)>,
         used_proofs: Vec<String>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        operator_time: u64, // [`SystemState::operator_time`]
     },
     /// Node-written, never from a client: brings an organization's tenant group
     /// (or a session group) to the cluster version its root group logged.
@@ -8758,6 +9604,21 @@ pub enum SystemCmd {
         app_id: AppId,
         name: String,
         target: Option<AppId>,
+        actor: AccountId,
+        #[serde(default)]
+        consent: Value,
+    },
+    /// Name the websites that may frame the pages the instance's release marks, replacing
+    /// the ones named before (`AppRecord::embed_sites`; empty: none, nothing frames it): its
+    /// owner or an admin of its organization, with passkey consent
+    /// (`<app> / __set_embed_sites / { sites }`, [`embed_sites_args`]). At most
+    /// [`MAX_EMBED_SITES`], each an origin as `frontend.connect` writes one, none twice
+    /// ([`embed_sites_refusal`]). An older node cannot decode it:
+    /// [`Feature::EmbedSites`](cluster_version::Feature::EmbedSites)
+    /// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
+    SetEmbedSites {
+        app_id: AppId,
+        sites: Vec<String>,
         actor: AccountId,
         #[serde(default)]
         consent: Value,
@@ -9090,6 +9951,18 @@ pub enum SystemCmd {
         #[serde(default)]
         consent: Value,
     },
+    /// Set the largest byte body a public link's visitor may send (`maxBodyBytes`, 0: none):
+    /// whoever may change the instance's access, with passkey consent over
+    /// [`public_link_bodies_args`] (`<app> / __set_public_link_bodies`)
+    /// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+    SetPublicLinkBodies {
+        app_id: AppId,
+        link_key: String,
+        max_body_bytes: u64,
+        actor: AccountId,
+        #[serde(default)]
+        consent: Value,
+    },
     /// Redeem an instance invite: `account` joins the instance's guest list. Carries the
     /// token key's signature over the redemption (`proof::sign_invite_redeem`), so a node
     /// that only saw the log cannot redeem one. One already listed spends no use.
@@ -9270,6 +10143,8 @@ pub struct SystemMachine {
     /// The accounts root's entries changed ([`account_log`]), for `Node::sync_tenant`. Local
     /// to this process, as `registries_epoch`.
     accounts_log: account_log::AccountLog,
+    /// What an organization's backup holds of its state ([`founding_rows`]).
+    founding: founding_rows::FoundingRows,
     /// Unit tests only: a machine made with `default()` applies every shard's
     /// commands, so one machine exercises every area's rules; one made with
     /// [`Self::new`] checks its role as a node's does.
@@ -9300,6 +10175,7 @@ impl SystemMachine {
         };
         Self {
             cluster,
+            founding: founding_rows::FoundingRows::of(state.own_org.as_deref()),
             state,
             role,
             registries_epoch: next_registries_epoch(),
@@ -9482,7 +10358,7 @@ impl SystemMachine {
         {
             return Err("this command reached the wrong system shard".into());
         }
-        let used = authorize(&self.state, &cmd)?;
+        let (used, taken_at) = authorize_at(&self.state, &cmd)?;
         if let Some(stall) = self.new_work_refusal(&cmd) {
             return Err(stall.rejection());
         }
@@ -9504,6 +10380,9 @@ impl SystemMachine {
         let out = self.run_authorized(cmd)?;
         if let Some(used) = used {
             let _new = self.state.used_proofs.insert(used, expiry);
+        }
+        if taken_at > *self.state.operator_time {
+            *self.state.operator_time = taken_at;
         }
         if let Some((account, entries)) = approval {
             for entry in entries {
@@ -9563,12 +10442,15 @@ impl SystemMachine {
         if !keeps_registries(&cmd) {
             self.registries_epoch = next_registries_epoch();
         }
+        // A landing takes nothing away, also where it makes the package's app team.
+        let lands = matches!(cmd, SystemCmd::LandApp { .. });
+        let held = (!lands).then(|| self.state.held_by_who_moves_in());
         let m = &mut Apply {
             state: &mut self.state,
             role: &self.role,
             cluster: &self.cluster,
         };
-        match cmd.area() {
+        let applied = match cmd.area() {
             Area::Fleet => fleet::apply(m, cmd),
             Area::Packages => packages::apply(m, cmd),
             Area::Apps => apps::apply(m, cmd),
@@ -9581,7 +10463,9 @@ impl SystemMachine {
             Area::SignUp => sign_up::apply(m, cmd),
             Area::Orgs => orgs::apply(m, cmd),
             Area::Updates => updates::apply(m, cmd),
-        }
+        };
+        self.state.leave_waiting_moves(&held.unwrap_or_default());
+        applied
     }
 }
 
@@ -9756,7 +10640,8 @@ impl SystemMachine {
         if self.state.own_org.is_none() {
             self.accounts_log.note(touched);
         }
-        self.state.flush(tx);
+        let state = &mut self.state;
+        self.founding.note(index, tx, |tx| state.flush(tx));
         if let Some(store) = self.state.store() {
             store.applying(false);
         }
@@ -9785,6 +10670,7 @@ impl SystemMachine {
         self.routing.forget();
         self.registries_epoch = next_registries_epoch();
         self.accounts_log = account_log::AccountLog::default();
+        self.founding = founding_rows::FoundingRows::of(self.state.own_org.as_deref());
         Ok(())
     }
 

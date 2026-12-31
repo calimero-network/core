@@ -39,8 +39,9 @@ With `minIndex` (the `index` a call answered), a stale view waits up to 2
 seconds for the replica to apply that entry and answers `503 NOT_CAUGHT_UP`
 otherwise: read-your-writes without going through the leader.
 
-A node that holds no replica of the app forwards a view to one that does, with
-the same 5-second bound as calls.
+A node that holds no replica of the app, or whose replica is still getting its
+copy or a newer one, forwards a view to one that has it, with the same bounds as calls
+([Forwards are bounded](/protocol/write-path/#forwards-are-bounded)).
 
 Who may run a view is judged on fresh system state: the node that takes the
 request makes one read-index round on the system group, so a revocation
@@ -48,6 +49,7 @@ committed through any node before the view holds. A call is judged the same
 way and also costs one round: the app's leader reuses the entry node's index
 rather than asking again ([One round per
 request](/protocol/system-group/#one-round-per-request) gives the argument).
+The replica that runs it judges the caller on its organization no older than the entry node held it, and answers `503 NOT_CAUGHT_UP` when it cannot catch up within 2 seconds.
 
 The answer is `{ index, result, receipt }`: the applied index the view ran at,
 the result, and a [receipt](/protocol/tee-attestation/#receipts).
@@ -223,11 +225,16 @@ not exist.
 
 The stream's caller is judged as an event stream's is. On every applied system
 entry that may end someone's access (anything but a token refresh, a sign count
-and the like), the node checks the caller again on its own system state; one it
-no longer admits loses every watch at once with `access-lost`. Before each
-batch of frames, the caller and each view's gate are judged again on fresh
-state. A session that ends, a key that is revoked, or a member who leaves stops
-getting answers at once.
+and the like), the node checks the caller again on its own copies. A caller they
+no longer admit is judged on fresh state, and loses every watch with
+`access-lost` if that does not admit them either. Before each
+batch of runs, the caller and each view's gate are judged again on fresh
+state, the organization's own group included, and the caller once more after a
+run, before its frame is sent; views that finish while one such check is under
+way share the next. While the node cannot confirm that
+group, the watch sends nothing and tries again at its next interval. A
+session that ends, a key that is revoked, or a member who leaves stops getting
+answers at once.
 
 ### What protects the node
 
@@ -250,21 +257,67 @@ Every limit is in [Limits](/protocol/limits/#node-limits).
 
 A run may emit events (`env::emit(event, audience)`). They are part of the
 outcome, so they are committed with the entry and applied on every replica:
-each replica appends them to the app's event ring (`EVENT_RING`, the last
-10 000 events) with their audience and the account that caused them.
+each replica appends them to the app's event ring with their audience and the
+account that caused them.
+The ring keeps the last 10 000 events (`EVENT_RING`) and 8 MiB of them
+(`EVENT_RING_BYTES`, their stored size), whichever is reached first:
+
+- The newest event always stays, even one larger than the whole byte limit.
+- The byte limit is soft while a node key's idempotency record points at events
+  ([Idempotency](/protocol/write-path/#idempotency)): they stay until it expires,
+  about 10 minutes later, so its retry answers all of them. A burst of keyless
+  writes can hold more than 8 MiB for that long, up to the 10 000 events, which
+  is a hard limit. The next entry after the records expire drops them, so an app
+  that goes idle keeps them until its next write.
+- The limit is in the app's state, set by the log: once the cluster version
+  brings `eventByteBudget`, the leader puts the number in the app's next call or
+  tick entry (`eventBudget`), and every replica keeps it beside the ring's byte
+  total and trims by it. The ring of an app from before is counted from the
+  newest event back until the limit is passed, and what is older goes.
+- One entry counts, looks through or drops at most about 64 KiB
+  (`EVENT_TRIM_SHARE` of the limit), besides dropping as much as it added. An old
+  ring of 52 MB so shrinks over about 800 writes, instead of slowing a few, and
+  over up to twice as many while the idempotency records of an older release,
+  which hold copies of its events, have not expired.
 
 `GET /apps/{app}/events?from=N` is a server-sent event stream: first the
 ring's events from entry `N` on, then live ones as entries apply. Each event
 is an SSE event named by its kind, with its data as JSON and the id
 `index:seq`, so a client that reconnects passes the last index it saw
-and misses nothing the ring still holds. A node that hosts no replica proxies
-the stream from one. Inside the sealed channel the stream is sealed frame by
+and misses nothing the ring still holds. An open stream reads on in the ring from
+its own place, so it also gets the events its replica received in a snapshot, and
+those of a burst it was too slow for, each once and in order. When the ring dropped an event of
+entry `N` or later that the stream had yet to send, the stream says `event: events-reset`,
+`data: {}` and no id, as its first event or between two (an app's own events always have one): the client reads its
+state again with a view, then goes on with the events that follow. A client that
+starts at `0` gets it on every app whose ring has dropped anything. For events
+dropped before the byte limit was on, the ring does not know their entries, so a
+client that starts at the oldest kept event's entry gets it too. It goes to every
+caller who reaches the app, whatever the dropped events' audience: it shows that
+there were events, and nothing about them.
+
+A restore of the app or an undone upgrade starts a new log, whose indexes begin
+again near 1 and whose ring holds none of the backup's events: the node that seeds
+the new group leaves them out. An `N` past every entry gets what the app does after
+the stream opened: the node asks the app's leader for its newest entry, and answers
+`503` when none answers. `2^53 - 1` or more asks for just that, live events only.
+A lower one is an index of another log, so the stream begins with `events-reset`.
+An index a client saved before the restore that the new log has reached since looks
+like one of the new log: no node can tell, and the stream goes on from there with no
+`events-reset`. The node ends every open stream when an app is restored, so a
+client whose stream ended reads its state again with a view when it opens the next
+one, and takes an event with a lower index than the last one it saw as the sign of a
+new log. An app restored by a release before this one keeps the backup's events in
+its ring until newer ones push them out.
+
+A node that
+hosts no replica proxies the stream from one. Inside the sealed channel the stream is sealed frame by
 frame like any other response.
 
 - A subscriber receives an event only while it reaches the app and is in the
-  event's **audience** (`SystemState::receives`), judged on the system state as
-  it stands when the event goes out, so a member removed from a team stops
-  receiving that team's events at once. Every audience but `all` needs an
+  event's **audience** (`SystemState::hears`), judged on the system state and the
+  organization's own group as they stand when the event goes out, so a member removed from a
+  team stops receiving that team's events at once. Every audience but `all` needs an
   account, so a subscriber who is not signed in receives only `all` events:
 
   | Audience | Who receives |
@@ -275,6 +328,7 @@ frame like any other response.
   | `team(id)` | The members of that team of the app's organization |
   | `org-members(org)` | The members, admins and owner of the app's organization (not its guests) |
   | `org-admins(org)` | The admins and owner of the app's organization |
+  | `visitors([..])` | The listed public link visitors, by key (at most 1000); no account. See [Events addressed to visitors](#events-addressed-to-visitors) |
 
   A call's answer carries the events its caller is in the audience of, under
   the same rule.
@@ -287,6 +341,39 @@ frame like any other response.
   of them the node answers `429 RATE_LIMITED`, the message naming which.
 - Events are not the place for secrets: they are returned in call answers and
   stored in the ring.
+
+### Events addressed to visitors
+
+A visitor of one of the instance's [public links](/protocol/organizations/#public-links)
+holds no account, so no account audience reaches it. An app addresses it by its key
+instead: `env::emit(event, Audience::Visitors(keys))` (WIT `events.emit-to-visitors`,
+`calimero:app` 1.1.1) names up to 1000 visitor keys (64 lowercase hex each), and
+`Audience::Caller` from a run a visitor made means that visitor: the leader records the
+visitor's key on the event (`EventOut::visitor`, kept as `EventRecord::visitor`).
+
+- **Opt-in.** A visitor opens `GET /apps/{app}/events` only where the release the
+  instance runs declares it in its signed manifest
+  (`[package.metadata.calimero.visitors] events = true`, signed as
+  `visitors: { events: true }`); otherwise `403 VISITOR_ONLY`, as on any route but a
+  public method.
+- **What a visitor hears.** Only events addressed to its key and the `caller` events
+  of its own calls. It never hears `all` or any account's audience, and no account
+  hears a `visitors` event. A visitor's call answer carries the same events.
+- **Admission.** The stream is gated as method `*events`: the link must admit visitors
+  to this instance (`401` otherwise), and opening takes one token of the link's rate
+  (`429 TOO_MANY_VISITS`). The link is judged again with every batch of events, so a
+  revoked, expired or switched-off link ends the stream before its next event goes out.
+  With `?watch=true` the stream carries only the visitor's own watches.
+- **Limits.** A visitor's streams count toward the share of callers without an account,
+  and within it at most 256 per link and 4 per visitor on a node (the visitor shares of
+  [presence](/protocol/presence/#visitors)).
+- **Mixed clusters.** A `visitors` audience, and a visitor's key on a `caller` event,
+  are new shapes in an app's entries, which an older node cannot decode or would apply
+  otherwise. So a leader takes them only once the logged cluster version brings
+  `visitorEvents` (`Feature::VisitorEvents`): before, the host answers the app's emit
+  with the soft error `EMIT_VISITORS_NOT_ACTIVE`, records no key, and visitors' event
+  streams are refused `409 FEATURE_NOT_ACTIVE`. Both are fields of existing shapes, so
+  `ENTRY_FORMAT` is unchanged.
 
 ## Inspection
 
@@ -353,6 +440,9 @@ three per-group routes and `internal/read-index`), as `internal/app/index` does.
 together, and this node's own callers, take one confirmation.
 A node whose metrics say it does not lead answers from a round of its own before joining
 (`NotLeader` at once), so two nodes never wait on each other's rounds.
+A group a reached leader named no index for is asked outside the queue until it answers, one request
+at a time, so a group without a majority delays the groups sent with it once and not every round.
+A request that times out names no group, so none is set apart and the next one can wait as long.
 `Node::leader_index_counts` counts the requests, the groups they asked for, and the groups no index
 came back for.
 Regressions: `read_indexes::a_follower_asks_one_leader_about_several_groups_in_one_request`,
@@ -393,10 +483,14 @@ A leader that confirmed its leadership with a majority at time T serves strong r
 further round until T + lease: it reads at its own commit index (taken from its Raft core then, so
 every write committed before the read arrived is in it) once it applied that far.
 The lease is the shortest election timeout less a margin (a tenth of it, at least 50 ms), measured
-from before the round began on the leader's monotonic clock.
+from before the round began.
+On Linux it is timed on a clock that counts suspended time (`CLOCK_BOOTTIME`).
 It holds because openraft's followers refuse to vote while they heard from their leader within the
 longest election timeout (its leader lease), so no other leader can be elected before T + lease,
 and a leader cut off stops serving from its lease before a new one can commit anything.
+Voters asked to take a lead do not wait for that lease.
+So a leader ends its lease before it hands its lead on and takes none for the rest of that term
+(`LeaseSlot`), and only a leader that is still a voter takes one.
 It is dropped at once on a new term, on losing the lead or on a membership change.
 Two things it rests on, and how each is kept:
 
@@ -408,38 +502,51 @@ Two things it rests on, and how each is kept:
   the leader's times its lease, each follower's times its refusal to vote. A TDX guest whose clock
   source is the CPU's own counter (`tsc`) runs at a rate its host cannot change; one on a
   paravirtual clock (`kvm-clock`) runs at the host's. So `--app-read-lease auto` (the default) turns
-  leases on only while every registered node reports `tsc`
+  leases on only while every node that can vote in an app group (not a job node) reports `tsc`
   (`/sys/devices/system/clocksource/clocksource0/current_clocksource`, asked through
   `internal/clock` every minute; a node that does not answer counts as not `tsc`); `on` and `off`
-  decide for the operator. With one node on `kvm-clock`, no app group on any node leases, and once
+  decide for the operator. With one of them on `kvm-clock`, no app group on any node leases, and once
   it reports `tsc` every group does within the next ask
   (`strong_reads::one_node_off_tsc_keeps_every_app_group_from_a_read_lease_until_it_reports_tsc`,
-  each node's clock set by `testing::report_clock_source`).
+  each node's clock set by `testing::report_clock_source`). `calimero_read_lease_blocked` and a log
+  line name the nodes that keep it off ([What to watch](/operate/observability/#what-to-watch)).
 
-It turns on once the logged cluster version brings `appReadLease` (every node then answers
-`internal/clock`; `Node::app_read_lease_now`, applied as each app group starts and on every
-reconcile).
-Only app groups use it: the system family keeps a round per read (the access check's own
-`--sys-read-lease-ms` is a separate, unbounded trade-off).
+`Node::app_read_lease_now` decides it, applied as each app group starts and by `Node::tend_read_leases`, a loop of its own.
+On `auto`, each group's own voters count too, those of a node already removed from the fleet included: the leader compares them with the nodes that report `tsc` each time it takes or uses a lease (`ReadLease::Among`), so a new voter whose clock is not known ends the lease at once.
+
+An organization's group and the session groups take the lease on `auto` alone (`Node::family_read_lease_now`): `on` accepts the clocks for app data, not for who has access.
+The clocks of a group's own voters decide for that group, whatever the rest of the fleet reports.
+A request is then judged on the leader's newest committed index without a round to the voters, so a removal committed before the request arrived counts as it does with a round.
+The system group keeps a round per read (the access check's own `--sys-read-lease-ms` is a separate, unbounded trade-off).
+
+A lease is taken and used only while every voter's recent report says `tsc`; without one, each read takes a round.
+A report names the node that gave it, and counts only for that node as it is registered and reached now.
+It counts for at most 90 s from when it was asked for, also when the node restarts on another clock source without being registered again.
+Leases need this to hold throughout: no voter's clock runs twice as fast as the leader's.
+
 A follower's strong view still asks the leader for a read index, which a leader with a lease
 answers at once.
 Regressions (`crates/log/tests/lease.rs`): `a_cut_off_leader_serves_strong_reads_only_while_its_lease_holds`
 (and refuses at once with leases off), `a_deposed_leader_never_answers_with_a_value_a_new_leader_overwrote`
 (red with a lease ten times the election timeout: the old leader answered the overwritten value),
-`a_core_that_just_restarted_does_not_grant_a_vote_while_its_leader_lease_may_run`.
+`a_core_that_just_restarted_does_not_grant_a_vote_while_its_leader_lease_may_run`,
+`a_leader_that_handed_its_lead_on_answers_no_strong_read`,
+`a_round_begun_before_a_hand_over_gives_no_lease`,
+`a_hand_over_that_fails_leaves_no_lease_and_a_group_that_elects`, `a_leader_voted_out_takes_no_lease`.
 
 ### Access is judged fresh
 
-Every request carrying a credential, every gated request, an anonymous `GET /apps/{app}` and
-every client call's leader read the system state through `sys_fresh` (a read index), so a removal
-committed elsewhere holds before the next request; an event stream judges each event the same way
+Every request carrying a credential, every gated request and every client call's leader read the
+system state through `sys_fresh` (a read index), so a removal committed elsewhere holds before the
+next request; only a signed-in account reaches an app, so `GET /apps/{app}` without one answers
+`404`; an event stream judges each event the same way
 ([events](/protocol/execution/)).
 
 A node may run every newly-arrived request's own read-index round (requests waiting at the same
 moment share one, `ReadRounds`), so a removal, revocation or demotion is enforced the moment its
 write commits: `--sys-read-lease-ms 0`. By default `merod` gives it a **read-index lease** instead
 (`Config::sys_read_lease`, `--sys-read-lease-ms`, 50 ms, `node::DEFAULT_SYS_READ_LEASE`): within
-the lease a check serves access from the last confirmed index rather than running a round of its
+the lease, counted from the start of a round (on Linux, on a clock that counts suspended time), a check serves access from the last confirmed index rather than running a round of its
 own (`Node::sys_round`). The lease is the **maximum a revocation may lag on a replica that has not
 yet applied it** — a write committed during the lease is enforced once the lease lapses and a fresh
 round runs, or sooner once the write has replicated and applied to that node (a check reads the
@@ -451,11 +558,11 @@ The trade is one-sided. The lease is used only inside an access check (`Node::le
 credential (`api::credential`), the gate (`api::gate`), and the reach checks of
 `GET /apps/{app}` and the routes that admit as it does (`api::upgrades::readable_app`). A check
 that refuses, for any reason, is judged again from the start with every round its own before the
-refusal is answered, so nothing made through another node a moment ago (an API key, a session, a
+refusal is answered (all but `503`: this replica is behind already), so nothing made through another node a moment ago (an API key, a session, a
 passkey or origin, a grant or membership, a public link, a release approval) is refused for the
 lease, and an API key is remembered as unknown (`UnknownApiKeys`) only after a miss on a round of
 its own. Outside an access check every fresh read takes a round of its own (`node::access_lease`
-answers zero there), so code that looks again after a refresh (a passkey's origin, an
+answers zero there, and a credential judged on a leased round hands its index on to nothing), so code that looks again after a refresh (a passkey's origin, an
 organization made a moment ago, a session to revoke) never reads a leased state. Regressions:
 `under_a_lease_a_key_made_elsewhere_is_accepted_at_once`,
 `under_a_lease_a_grant_committed_elsewhere_is_honoured_at_once`,
@@ -466,8 +573,13 @@ revocation never lags longer than the cluster takes to notice a lost leader, and
 seconds but written in milliseconds is refused rather than taken.
 Regression: `an_access_check_lease_past_the_shortest_election_timeout_is_refused`.
 The owner, admin and read-only checks made after `gate` (`manages_app`, `may_handle_files`,
-`read_only_in`) read the app's record again from that state (`api::fresh_record`), never the one the
+`read_only_in`) read the app's record again from that state (`api::own_record`), never the one the
 handler read before the round, so a transfer or move committed elsewhere holds too.
+A session is judged at its session group's index too: a node that cannot catch up with that group answers `503`, never as a session that may have ended.
+It waits up to `read_wait` each for the group to open, for its index and to apply it, and the last round for the index may end later, within `FORWARD_TIMEOUT` (5 seconds); in an app's gate all of it ends within `Config::gate_wait`.
+The replica that runs a call, a view handed to it, an action or a timer reads the organization no older than the node the request entered, or than a round of its own where no request came in (`Node::caught_up_for`), and a change that carries a standing (`Node::standing`) never reads it from a copy that is behind: either answers `503` instead.
+A node that waits to apply an index of an organization's group stops waiting, and answers `503`, once root names it no holder of the organization (`Node::org_applied`): it is sent no more of that log.
+Regressions: `org_standing::*`.
 
 ### An organization a node holds no copy of
 
@@ -482,7 +594,13 @@ round begun after the request arrived (`Node::tenant_read_index`), so the answer
 `org_fresh` is on a node with a copy. The asking node finds the leader without a round trip:
 root names the group and its voters (`group_voters`), and the node keeps the leader that last
 answered (`node/org_read.rs`); a voter that does not lead answers `421 NOT_LEADER` naming the
-leader it knows. No answer judges as no organization, never from root's mirror. It costs the one
+leader it knows.
+While no node answers as the leader (the group is electing one, as a new organization's does at first), the asking node asks the nodes that may lead it one after another, at most five and at most `FORWARD_TIMEOUT` (5 seconds) each, then asks again until `read_wait` has passed since it began.
+So nodes that refuse at once cost up to `read_wait`, and each one that never answers up to 5 seconds.
+Then the request answers `503`; a route that hides what a stranger cannot see answers `404` to anyone this node does not know as a member.
+An upgrade run and the unbinding of a spent invite come back later instead.
+An organization's id is not a secret: an answer may tell that one exists, never who is in it.
+No answer judges as no organization, never from root's mirror. It costs the one
 round trip a follower's access check already pays
 ([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md)).
 Any other request naming such an organization (`{org}`) or one of its apps (`{app}`) is
@@ -490,14 +608,18 @@ passed whole to a node that holds it (`api/relay.rs`): the organization's leader
 the app's replicas. That node judges the caller and the request, and its answer streams back; a
 read (a `GET`, or a `POST` to `/apps/{app}/views`) tries the next holder when one does not answer, a write is sent once (it goes on to the next
 holder only past one it never reached: no channel, a refused connection, so it never ran there),
-and a relayed request that reaches another node without a copy is answered `503`. The operator's
+and a relayed request that reaches another node without a copy is refused `503` there.
+A refusal made before anything ran is marked `x-calimero-relayed`, and the relaying node then catches up with root, reads the holders again and asks one it has not asked, a write too: the app may have moved while the request was under way.
+The operator's
 routes (`/ops/*`) relay the same way, but each node checks its own ops token, so the node the
 operator reached judges the token and passes the request on without it, marked
 `x-calimero-relay-operator`: a node takes that mark only from an identified peer of its cluster
 (`relay::settle_vouch`), and a client's own never counts. A request with no valid token is refused
-where it arrived, never relayed. The one `/ops/` route naming an app that acts on the node it
-reached, a restore (`POST /ops/apps/{app}/restore`: this node's backup files, and this node seeds
-the restored state), is listed in `relay::OPS_ANSWERED_HERE` with why. A request that names its
+where it arrived, never relayed. The `/ops/` routes naming an app that act on the node they
+reached are listed in `relay::OPS_ANSWERED_HERE` with why: a restore (`POST /ops/apps/{app}/restore`:
+this node's backup files, and this node seeds the restored state), and a decision on a difference
+(`POST /ops/apps/{app}/digest-difference`: root's records are on every node, and one root does not
+take is only on the node that found it). A request that names its
 organization in the body is relayed from its handler (`relay::for_subject`): a consent request
 about an organization or one of its apps is held by a node that holds it (the request's id names
 that node, and its page is that node's), and `POST /apps` goes to one at once when the body names
@@ -505,7 +627,7 @@ the organization, or once the node chose it (the account's only or personal orga
 new one), with the organization it chose (`x-calimero-relay-org`, taken only from an identified
 peer). A sign-up with an organization invite keeps its passkey ceremony where it began and asks
 the organization's leader for the invite (`internal/org-read` with `invite`), as does unbinding a
-spent invite (with `members`). Moving an app (`POST /apps/{app}/move`) is relayed on the app and
+spent invite (with `members`), and an upgrade run reading an app's record (with `app`). Moving an app (`POST /apps/{app}/move`) is relayed on the app and
 names its target in the body: a node without a copy of the target asks its leader for the
 mover's standing there. An API key made with follow-ups (`POST /auth/apikeys { then }`) is
 judged as its first follow-up's app is, so it goes to a replica of that app. Every route that
@@ -532,6 +654,7 @@ stopped replica),
 `an_app_moves_through_its_replica_to_an_organization_the_replica_holds_no_copy_of`,
 `a_key_with_follow_ups_through_a_node_without_a_copy_is_made_on_a_replica` and
 `an_organization_is_held_by_its_voters_and_its_apps_replicas_only`.
+On a node without a copy, an organization made a moment ago can answer `404` until root's record of it reaches that node.
 
 The listings across an account's organizations name none, so they are answered on the node that receives them (`GET /apps`, `GET /auth/apps`, `GET /auth/me`, the updates page and private releases in `GET /packages`).
 `GET /apps` and `GET /auth/apps` read an organization from its tenant group on a node that holds a copy, and from root's mirror of it on a node that holds none.
@@ -587,3 +710,14 @@ view gives it up (`give_up_read_set`).
 
 A call (`/intents`) of a method the ABI declares `#[app::view]` runs as a strong view: it writes
 nothing.
+
+### Events to visitors
+
+`calimero_app_host::Audience::Visitors` and `HostCore::with_visitor_audience`, which
+`Node::run_component` sets from `Node::feature_logged(Feature::VisitorEvents)`; the same check
+puts the visitor's key on `caller` events (`component::EventOut::visitor`), which apply copies to
+`EventRecord::visitor`. `api::local_events` filters a visitor's stream with
+`SystemState::visitor_hears`; a stream relayed from a replica names the visitor in
+`internal/events?visitor=`. `api::EVENTS_GATE`, `public_links::visitor_events_gate`,
+`consent_page::declared_visitors` (the release's `visitors`), and `calls::stream_slot`
+(`EventStreams::take_visitor`).

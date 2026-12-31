@@ -23,12 +23,14 @@ class PublisherUpgradeBody:
     Attributes:
         version (str):
         migrate (Union[Unset, str]):
+        without_restore_point (Union[Unset, bool]):
         confirm (Union[Unset, Confirm]): A passkey assertion over the challenge a `412 CONFIRM_REQUIRED` named: the same
             request sent again with it approves exactly that request.
     """
 
     version: str
     migrate: Union[Unset, str] = UNSET
+    without_restore_point: Union[Unset, bool] = UNSET
     confirm: Union[Unset, "Confirm"] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
@@ -38,6 +40,8 @@ class PublisherUpgradeBody:
         version = self.version
 
         migrate = self.migrate
+
+        without_restore_point = self.without_restore_point
 
         confirm: Union[Unset, dict[str, Any]] = UNSET
         if not isinstance(self.confirm, Unset):
@@ -52,6 +56,8 @@ class PublisherUpgradeBody:
         )
         if migrate is not UNSET:
             field_dict["migrate"] = migrate
+        if without_restore_point is not UNSET:
+            field_dict["withoutRestorePoint"] = without_restore_point
         if confirm is not UNSET:
             field_dict["confirm"] = confirm
 
@@ -66,6 +72,8 @@ class PublisherUpgradeBody:
 
         migrate = d.pop("migrate", UNSET)
 
+        without_restore_point = d.pop("withoutRestorePoint", UNSET)
+
         _confirm = d.pop("confirm", UNSET)
         confirm: Union[Unset, Confirm]
         if isinstance(_confirm, Unset):
@@ -76,6 +84,7 @@ class PublisherUpgradeBody:
         publisher_upgrade_body = cls(
             version=version,
             migrate=migrate,
+            without_restore_point=without_restore_point,
             confirm=confirm,
         )
 

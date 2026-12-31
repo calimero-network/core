@@ -71,6 +71,8 @@ pub enum RejectionKind {
     OneApproval,
     /// `409 APPROVAL_PENDING`: [`super::APPROVAL_PENDING`].
     ApprovalPending,
+    /// `409 JOINT_ACCOUNTS_OFF`: [`super::JOINT_ACCOUNTS_OFF`].
+    JointAccountsOff,
     /// `409 AUTO_UPDATE_REFUSED`: [`super::AUTO_UPDATE_REFUSED`].
     AutoUpdateRefused,
     /// `409 HOLD_NOT_OVER`: [`super::HOLD_NOT_OVER`].
@@ -83,6 +85,10 @@ pub enum RejectionKind {
     UndoWindowPassed,
     /// `409 UNDO_STALE`: [`super::UNDO_STALE`].
     UndoStale,
+    /// `409 APP_GROUP_CHANGED`: [`super::APP_GROUP_CHANGED`].
+    AppGroupChanged,
+    /// `409 UPGRADED_GROUP_GONE`: [`super::UPGRADED_GROUP_GONE`].
+    UpgradedGroupGone,
     /// `409 UNDO_NOT_AS_NAMED`: [`super::UNDO_NOT_AS_NAMED`].
     UndoNotAsNamed,
     /// `409 UNDO_RELEASE_GONE`: [`super::UNDO_RELEASE_GONE`].
@@ -113,6 +119,14 @@ pub enum RejectionKind {
     ChangeNotReady,
     /// `403 PASSKEY_TOO_NEW`: [`super::PASSKEY_TOO_NEW`].
     PasskeyTooNew,
+    /// `409 FLEET_CHANGED`: a node's removal, checked on a fleet that changed since.
+    FleetChanged,
+    /// `409 REFRESH_EXCHANGED`: [`super::REFRESH_EXCHANGED`].
+    RefreshExchanged,
+    /// `409 DIFFERENCE_CHANGED`: [`super::DIFFERENCE_CHANGED`].
+    DifferenceChanged,
+    /// `409 STILL_IN_GROUP`: [`super::STILL_IN_GROUP`].
+    StillInGroup,
 }
 
 impl RejectionKind {
@@ -142,12 +156,16 @@ impl RejectionKind {
         Self::UpgradeClassMismatch,
         Self::OneApproval,
         Self::ApprovalPending,
+        Self::JointAccountsOff,
         Self::AutoUpdateRefused,
         Self::HoldNotOver,
         Self::RestorePointRequired,
         Self::NoRestorePoint,
         Self::UndoWindowPassed,
         Self::UndoStale,
+        Self::AppGroupChanged,
+        Self::UpgradedGroupGone,
+        Self::FleetChanged,
         Self::UndoNotAsNamed,
         Self::UndoReleaseGone,
         Self::RecoveryKeyRequired,
@@ -163,6 +181,9 @@ impl RejectionKind {
         Self::ChangePending,
         Self::ChangeNotReady,
         Self::PasskeyTooNew,
+        Self::RefreshExchanged,
+        Self::DifferenceChanged,
+        Self::StillInGroup,
     ];
 
     /// The code the API answers it with, and `apply`'s answer carries.
@@ -193,12 +214,16 @@ impl RejectionKind {
             Self::UpgradeClassMismatch => "UPGRADE_CLASS_MISMATCH",
             Self::OneApproval => "ONE_APPROVAL",
             Self::ApprovalPending => "APPROVAL_PENDING",
+            Self::JointAccountsOff => "JOINT_ACCOUNTS_OFF",
             Self::AutoUpdateRefused => "AUTO_UPDATE_REFUSED",
             Self::HoldNotOver => "HOLD_NOT_OVER",
             Self::RestorePointRequired => "RESTORE_POINT_REQUIRED",
             Self::NoRestorePoint => "NO_RESTORE_POINT",
             Self::UndoWindowPassed => "UNDO_WINDOW_PASSED",
             Self::UndoStale => "UNDO_STALE",
+            Self::AppGroupChanged => "APP_GROUP_CHANGED",
+            Self::UpgradedGroupGone => "UPGRADED_GROUP_GONE",
+            Self::FleetChanged => "FLEET_CHANGED",
             Self::UndoNotAsNamed => "UNDO_NOT_AS_NAMED",
             Self::UndoReleaseGone => "UNDO_RELEASE_GONE",
             Self::RecoveryKeyRequired => "RECOVERY_KEY_REQUIRED",
@@ -214,6 +239,9 @@ impl RejectionKind {
             Self::ChangePending => "CHANGE_PENDING",
             Self::ChangeNotReady => "CHANGE_NOT_READY",
             Self::PasskeyTooNew => "PASSKEY_TOO_NEW",
+            Self::RefreshExchanged => super::codes::REFRESH_EXCHANGED,
+            Self::DifferenceChanged => "DIFFERENCE_CHANGED",
+            Self::StillInGroup => "STILL_IN_GROUP",
         }
     }
 
@@ -244,12 +272,15 @@ impl RejectionKind {
             | Self::UpgradeClassMismatch
             | Self::OneApproval
             | Self::ApprovalPending
+            | Self::JointAccountsOff
             | Self::AutoUpdateRefused
             | Self::HoldNotOver
             | Self::RestorePointRequired
             | Self::NoRestorePoint
             | Self::UndoWindowPassed
             | Self::UndoStale
+            | Self::AppGroupChanged
+            | Self::UpgradedGroupGone
             | Self::UndoNotAsNamed
             | Self::UndoReleaseGone
             | Self::RecoveryKeyRequired
@@ -261,7 +292,11 @@ impl RejectionKind {
             | Self::LineageOlderRelease
             | Self::OperatorSecretVersion
             | Self::ChangePending
-            | Self::ChangeNotReady => 409,
+            | Self::ChangeNotReady
+            | Self::FleetChanged
+            | Self::RefreshExchanged
+            | Self::DifferenceChanged
+            | Self::StillInGroup => 409,
         }
     }
 
@@ -456,7 +491,7 @@ mod tests {
     /// `node::rejected` answered for it when it matched the message.
     #[test]
     fn each_named_refusal_keeps_its_status_and_code() {
-        let named: [(&Rejection, u16, &str); 38] = [
+        let named: [(&Rejection, u16, &str); 42] = [
             (&system::NOT_A_DEPLOYER, 403, "DEPLOY_NOT_GRANTED"),
             (&system::GUESTS_NOT_ALLOWED, 409, "GUESTS_NOT_ALLOWED"),
             (&system::CANNOT_GRANT_UNHELD, 403, "CANNOT_GRANT_UNHELD"),
@@ -490,6 +525,7 @@ mod tests {
             ),
             (&system::ONE_APPROVAL, 409, "ONE_APPROVAL"),
             (&system::APPROVAL_PENDING, 409, "APPROVAL_PENDING"),
+            (&system::JOINT_ACCOUNTS_OFF, 409, "JOINT_ACCOUNTS_OFF"),
             (&system::AUTO_UPDATE_REFUSED, 409, "AUTO_UPDATE_REFUSED"),
             (&system::HOLD_NOT_OVER, 409, "HOLD_NOT_OVER"),
             (
@@ -500,6 +536,8 @@ mod tests {
             (&system::NO_RESTORE_POINT, 409, "NO_RESTORE_POINT"),
             (&system::UNDO_WINDOW_PASSED, 409, "UNDO_WINDOW_PASSED"),
             (&system::UNDO_STALE, 409, "UNDO_STALE"),
+            (&system::APP_GROUP_CHANGED, 409, "APP_GROUP_CHANGED"),
+            (&system::UPGRADED_GROUP_GONE, 409, "UPGRADED_GROUP_GONE"),
             (&system::UNDO_NOT_AS_NAMED, 409, "UNDO_NOT_AS_NAMED"),
             (&system::UNDO_RELEASE_GONE, 409, "UNDO_RELEASE_GONE"),
             (&system::RECOVERY_KEY_REQUIRED, 409, "RECOVERY_KEY_REQUIRED"),
@@ -511,6 +549,7 @@ mod tests {
             (&system::OFFERS_NOT_USABLE, 409, "OFFERS_NOT_USABLE"),
             (&system::OUTSIDE_LINEAGE, 409, "OUTSIDE_LINEAGE"),
             (&system::LINEAGE_OLDER_RELEASE, 409, "LINEAGE_OLDER_RELEASE"),
+            (&system::REFRESH_EXCHANGED, 409, "REFRESH_EXCHANGED"),
         ];
         for (refused, status, code) in named {
             let api = refused.answered();

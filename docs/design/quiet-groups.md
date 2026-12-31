@@ -25,9 +25,9 @@ followers the group is quiet. From then on:
 - each follower turns the group's elections off (openraft's `runtime_config().elect(false)`),
   so its election timer, which no heartbeat resets now, never fires.
 
-Any message for the group wakes it on the node that sees it: the next write's append, a
-read-index confirm, a vote, a snapshot. The follower turns elections back on, and the
-leader's tick includes the group again.
+The next write's append, a vote or a snapshot wakes the group on the node that sees it: the
+follower turns elections back on, and the leader's tick includes the group again. An empty
+append from its leader, such as a read-index confirm, does not (see "A silent leader's write").
 
 ## Safety and liveness
 
@@ -46,7 +46,9 @@ when the old one dies, and must not elect one while it lives.
   that stopped, lost its leadership or grew its log is woken, and its followers are told
   (`Wake`), so they elect if it does not come back.
 - **A follower that restarts.** Its cores start with elections on and hear no heartbeat, so
-  each would campaign. `Alive` carries the sender's start time; a leader that sees a
+  each would campaign. `Alive` carries the sender's start time, and a leader knows a
+  follower's before it sends it a quiet notice (it asks with an `Alive` when it does not, and
+  the group stays awake until that is answered); a leader that sees a
   follower's start time change sends it the quiet notices again, within a tick, before an
   election timeout (1.2 s) passes. A group that campaigns anyway just wakes and elects:
   safe, at the cost of one election.
@@ -78,7 +80,9 @@ older than `election_timeout_max`. A quiet group's leader hears no acknowledgeme
 is silent, so a write (or a membership change) to a quiet group first runs one confirmation
 round (`Group::renew_quorum_if_lapsed`). A read-index confirm is an empty append from the
 leader, and it leaves a quiet follower quiet: waking it would let its election timer run
-while the leader still holds the group quiet.
+while the leader still holds the group quiet. It does not wait for the tick's heartbeat batch,
+since a quiet group has no heartbeat in it (`network::HeartbeatPacing`). A round that no majority
+answers within one heartbeat is asked again, up to `election_timeout_max` in all.
 
 ## Measured
 

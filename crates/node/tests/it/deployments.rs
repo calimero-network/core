@@ -32,7 +32,7 @@ fn mpk(package: &str, version: &str, wasm: &[u8], frontend: &[(&str, &[u8])]) ->
 }
 
 /// [`mpk`], also declaring `uses` (the manifest's JSON for it) in the signed manifest.
-fn mpk_using(
+pub(crate) fn mpk_using(
     package: &str,
     version: &str,
     wasm: &[u8],
@@ -66,6 +66,7 @@ fn mpk_using(
             entry: frontend[0].0.to_owned(),
             files: frontend.iter().map(|(p, b)| artifact(p, b)).collect(),
             connect: Vec::new(),
+            embed: Vec::new(),
         }),
         frontend_aliases: Vec::new(),
         upgrades: None,
@@ -73,6 +74,7 @@ fn mpk_using(
         guests: None,
         files: None,
         bytes: None,
+        visitors: None,
         lineage: None,
         outbound: Vec::new(),
         secrets: None,
@@ -2358,7 +2360,7 @@ async fn a_unit_from_a_deployment_moves_only_to_its_offer() {
     // asked for, and nothing moves, its member included.
     let e = carol
         .apps()
-        .upgrade_unit(&notes, "1.1.0", None)
+        .upgrade_unit(&notes, "1.1.0", None, None)
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("OUTSIDE_DEPLOYMENT"), "{e}");
@@ -2380,7 +2382,7 @@ async fn a_unit_from_a_deployment_moves_only_to_its_offer() {
     .unwrap();
     let run = carol
         .apps()
-        .upgrade_unit(&notes, "1.1.0", Some(&mut carol_pk))
+        .upgrade_unit(&notes, "1.1.0", None, Some(&mut carol_pk))
         .await
         .map(wire)
         .unwrap();
@@ -3230,6 +3232,86 @@ async fn a_sign_up_names_only_a_deployment_that_offers_its_pages_app() {
     assert_eq!((n[&labs], n[&other]), (1, 1), "{n:?}");
 }
 
+/// What a node behind the system log does not know it answers `503`, whether or not it exists.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_behind_the_system_log_refuses_nothing_as_unknown() {
+    let c = frontend_cluster().await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let (labs, labs_origin) =
+        site_deployment(&c, &alice, &mut alice_pk, "labs", "com.test.labs").await;
+    let (_other, other_origin) =
+        site_deployment(&c, &alice, &mut alice_pk, "other", "com.test.other").await;
+    let node = &c.nodes[2].as_ref().unwrap().node;
+    harness::poll::until(harness::poll::EVENTUALLY, "it knows both", || {
+        [&labs_origin, &other_origin]
+            .iter()
+            .all(|o| node.app_origin_package(o).is_some())
+    })
+    .await;
+    let port = url::Url::parse(&c.urls[2]).unwrap().port().unwrap();
+    let host = format!(
+        "{}.localhost",
+        calimero_node::app_host::label("com.test.labs")
+    );
+    let web = reqwest::Client::builder()
+        .resolve(&host, ([127, 0, 0, 1], port).into())
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let page = |path: String| {
+        let sent = web.get(format!("http://{host}:{port}{path}")).send();
+        async move { sent.await.unwrap().status().as_u16() }
+    };
+    let ops = c.client(2);
+    ops.use_api_key("ops-secret").await;
+    let anyone = c.client(2);
+    let nowhere = "https://nowhere.example";
+
+    let dir = &node.config.data_dir;
+    calimero_log::testing::hold_apply(dir, calimero_node::node::SYSTEM_GROUP);
+    let owner = json!({ "account": account_of(&alice).await });
+    let _unseen = deploy(&alice, &mut alice_pk, "unseen", owner).await;
+    let refused = tokio::join!(
+        sign_up_from(&c, 2, "a", nowhere, true, None, None),
+        sign_up_from(&c, 2, "b", nowhere, false, None, None),
+        sign_up_from(&c, 2, "c", &labs_origin, true, None, Some("unknown")),
+        sign_up_from(&c, 2, "d", &other_origin, true, None, Some(&labs)),
+        anyone.deployments().get("unknown"),
+        ops.ops().deployment("unknown"),
+        ops.ops().instance_cap_get("unknown"),
+        ops.ops().secret("unknown"),
+        ops.ops().secret_grants("unknown", None, None),
+        ops.ops().secret_usage("unknown", None, None),
+        ops.ops().package_get("com.test.unknown", None, None),
+        page("/d/unknown/".into()),
+        page("/app/unknown/".into()),
+        page(format!("/d/{labs}/")),
+    );
+    calimero_log::testing::release_apply(dir, calimero_node::node::SYSTEM_GROUP);
+    let status = |e: Option<calimero_client::Error>| match e {
+        Some(calimero_client::Error::Api { status, .. }) => status,
+        other => panic!("not refused by the node: {other:?}"),
+    };
+    let answered = [
+        ("an origin, at the begin", status(refused.0.err())),
+        ("an origin, at the finish", status(refused.1.err())),
+        ("a sign-up's deployment", status(refused.2.err())),
+        ("another page's deployment", status(refused.3.err())),
+        ("a deployment", status(refused.4.err())),
+        ("an operator's deployment", status(refused.5.err())),
+        ("an instance cap", status(refused.6.err())),
+        ("a secret", status(refused.7.err())),
+        ("a secret's grants", status(refused.8.err())),
+        ("a secret's usage", status(refused.9.err())),
+        ("a package", status(refused.10.err())),
+        ("a deployment's link", refused.11),
+        ("an instance's link", refused.12),
+    ];
+    let wrong: Vec<_> = answered.iter().filter(|(_, code)| *code != 503).collect();
+    assert!(wrong.is_empty(), "{wrong:?}");
+    assert_eq!(refused.13, 302, "what it knows is served");
+}
+
 /// Under the `deployments` policy a deployment with no sign-up set takes no one (`403 SIGN_UP_REFUSED`);
 /// once set `open`, it takes people.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -3420,4 +3502,118 @@ async fn an_install_past_a_deployments_cap_makes_nothing() {
     let read = set_cap(json!({})).await.unwrap();
     assert_eq!(read["cap"], json!({}), "{read}");
     assert_eq!(read["instances"], json!(2), "{read}");
+}
+
+/// Actions waiting for a customer's organization hold none of their developer's workers: an
+/// action of another customer's instance of the same deployment starts at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_stuck_organizations_actions_hold_up_no_other_customers() {
+    use calimero_node::node::{CallRequest, OrgIndex};
+
+    let c = Cluster::start(3).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let (carol, _carol_pk) = signed_up(&c, 1, "carol").await;
+    let _home = alice.orgs().create("alice org", None, None).await.unwrap();
+    let (alice_id, carol_id) = (account_of(&alice).await, account_of(&carol).await);
+    let up = alice
+        .packages()
+        .upload(release("com.test.notes", "1.0.0"), None);
+    let _package = up.await.unwrap();
+    let owner = json!({ "account": alice_id });
+    let d = deploy(&alice, &mut alice_pk, "alpha", owner).await;
+    let offered = offer(
+        &alice,
+        &mut alice_pk,
+        &d,
+        "notes",
+        "com.test.notes",
+        "1.0.0",
+    );
+    let _offered = offered.await.unwrap();
+    let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
+    let (stuck, well) = (org(&carol, "Stuck").await, org(&carol, "Well").await);
+    let made = |org| instance(&carol, &d, "com.test.notes", None, Some(org));
+    let (stuck_app, well_app) = (made(&stuck).await.unwrap(), made(&well).await.unwrap());
+    // One node leads both instances and neither root nor the stuck organization's group.
+    let at = harness::poll::found(harness::poll::EVENTUALLY, "both groups are led", || {
+        let leads = |of: &dyn Fn(usize) -> bool| (0..3).find(|i| of(*i));
+        let root = leads(&|i| node(i).system.status().is_leader)?;
+        let org = leads(&|i| node(i).leads_org(&stuck))?;
+        (0..3).find(|i| ![root, org].contains(i))
+    })
+    .await;
+    for app in [&stuck_app, &well_app] {
+        harness::poll::eventually(
+            harness::poll::EVENTUALLY,
+            "it leads the instance",
+            || async {
+                let now = c.app_leader(app).ok_or("no leader")?;
+                if now == at {
+                    return Ok(());
+                }
+                let group = node(now).hosted(app).ok_or("not hosted")?;
+                let asked = group.hand_lead_to(node(at).config.node_id).await;
+                Err(asked.map_or("not asked", |()| "asked"))
+            },
+        )
+        .await;
+    }
+    let leader = node(at);
+    let start = |app: &str, org: &str, key: String| CallRequest {
+        sys_index: Some(0),
+        org_index: Some(OrgIndex {
+            group: leader.sys(|s| s.tenant_groups[org]),
+            index: 0,
+        }),
+        ..CallRequest::new(
+            app.to_owned(),
+            "startRole".into(),
+            json!({ "key": key }),
+            calimero_node::types::Caller::Account {
+                account: carol_id.clone(),
+            },
+        )
+    };
+    let wrote = |app: String, key: String| {
+        let apps = carol.apps();
+        async move {
+            let args = Some(json!({ "key": key }));
+            let view = apps.view(&app, "enrichment", args, None, None).await;
+            view.is_ok_and(|v| v.result != Value::Null)
+        }
+    };
+    let group = leader.sys(|s| s.tenant_groups[&stuck]);
+    let dir = leader.config.data_dir.clone();
+    calimero_log::testing::hold_apply(&dir, group);
+    let held_at = leader.tenant_replica(&stuck).unwrap().applied();
+    let others = (0..3).filter(|i| *i != at);
+    let copies: Vec<_> = others
+        .filter_map(|i| node(i).tenant_replica(&stuck))
+        .collect();
+    let ahead = || copies.iter().any(|g| g.applied() > held_at);
+    // Its answer waits for the replica held here, so only its commit is waited for.
+    tokio::select! {
+        _ = carol.orgs().metadata(&stuck, json!({ "after": 1 })) => {}
+        () = harness::poll::until(harness::poll::EVENTUALLY, "the write commits", ahead) => {}
+    }
+    for n in 0..8 {
+        let req = start(&stuck_app, &stuck, format!("s{n}"));
+        let out = leader.call_component(&req).await.unwrap();
+        assert!(out.error.is_null(), "{:?}", out.error);
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let began = std::time::Instant::now();
+    for n in 0..10 {
+        let key = format!("w{n}");
+        let req = start(&well_app, &well, key.clone());
+        let out = leader.call_component(&req).await.unwrap();
+        assert!(out.error.is_null(), "{:?}", out.error);
+        while !wrote(well_app.clone(), key.clone()).await {
+            assert!(began.elapsed() < Duration::from_secs(60), "never ran");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    let took = began.elapsed();
+    calimero_log::testing::release_apply(&dir, group);
+    assert!(took < Duration::from_secs(4), "ten actions took {took:?}");
 }

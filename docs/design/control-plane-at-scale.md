@@ -115,9 +115,8 @@ Each node's reconcile, on the groups it leads, moves load toward an even spread:
   catch it up, swap the vote.
 - **Leaders.** If this node leads more groups than its share, hand one to a less-loaded voter
   (**leader transfer**). openraft 0.10 supports it since
-  [calimero-network/core#5691](https://github.com/calimero-network/core/pull/5691);
-  `calimero_log::Group::transfer_leader` is a stub waiting only for the transport to carry
-  openraft's transfer RPC.
+  [calimero-network/core#5691](https://github.com/calimero-network/core/pull/5691), and a node
+  that stops uses it (`calimero_log::Group::transfer_leader`).
 - **Pace.** At most `rebalanceMovesPerReconcile` moves per node per reconcile (default 2), so
   adding a node spreads load over minutes without a storm.
 - **Load** is a node's groups voted in, bytes held and entries applied a second, weighted. Each

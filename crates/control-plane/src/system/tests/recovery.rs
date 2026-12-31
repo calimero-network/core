@@ -2,6 +2,7 @@
 //! [`super::super::recovery`] area.
 
 use super::*;
+use crate::system::{JudgedMove, WaitingMove};
 
 /// A canonical recovery code and its public key.
 fn recovery_code() -> (String, String) {
@@ -546,7 +547,16 @@ fn an_import_judges_a_release_less_record_by_its_bundles_attribution() {
         assert!(e.message().contains("ship"), "{why}: {e}");
         assert!(!m.state.apps.records.contains_key("plain"), "{why}");
     };
-    let _ok = fresh().run_unproven(import(&slice)).unwrap();
+    // The unit a run moved it for is the old cluster's: its run does not come along.
+    let mut in_unit = slice.clone();
+    in_unit.apps.get_mut("plain").unwrap().moved_with = Some(crate::types::UnitMove {
+        instance: "i".into(),
+        package: "q".into(),
+        version: "1.0.0".into(),
+    });
+    let mut m = fresh();
+    let _ok = m.run_unproven(import(&in_unit)).unwrap();
+    assert_eq!(m.state.apps.records["plain"].moved_with, None);
 
     // Here the bundle is recorded from another release than the slice says.
     let mut m = fresh();
@@ -720,6 +730,23 @@ fn recovery_needs_the_owners_passkey_the_seed_and_the_delay() {
         },
     );
     grant_operator(&mut m, &[crate::system::Grantee::App("app".into())]);
+    // An app of hers on its way into the organization, with her and bob.
+    let mut app = m.state.apps.records["app"].clone();
+    app.app_id = "moving".into();
+    let waiting = WaitingMove {
+        to: "org".into(),
+        judged: JudgedMove {
+            app,
+            reached: ["alice", "bob"]
+                .map(|m| (m.to_owned(), OrgRole::Member))
+                .into(),
+            read_only: Default::default(),
+            owner_reached: true,
+            nonce: "m".into(),
+        },
+        actor: "alice".into(),
+    };
+    let _new = (m.state.apps.waiting_moves).insert("moving".into(), waiting);
     let done = m
         .run(finish(
             "carol",
@@ -747,6 +774,9 @@ fn recovery_needs_the_owners_passkey_the_seed_and_the_delay() {
         m.state.apps.records["app"].owner, "carol",
         "the org's apps moved with it"
     );
+    let judged = &m.state.apps.waiting_moves["moving"].judged;
+    assert_eq!(judged.reached, [("bob".to_owned(), OrgRole::Member)]);
+    assert_eq!(judged.app.owner, "carol", "as the organization's own apps");
     assert_eq!(m.state.origins_of_app("app").count(), 0);
     assert!(
         m.state.origin_registration(NOTES, Some("p"), "r").is_none(),
@@ -858,6 +888,7 @@ fn set_backup_key(holder: BackupHolder, public_key: &str, actor: &str, proof: Va
         actor: actor.into(),
         at: 5,
         proof,
+        standing: None,
     }
 }
 
@@ -1001,7 +1032,7 @@ fn where_the_operator_upgrades_apps_it_holds_the_backup_key() {
 /// An organization's slice comes in whole, admitted by the operator's
 /// signature over exactly its files, and only where nothing of it is here:
 /// its org, people (with their passkeys, which sign in as them) and apps, each
-/// app waiting in a new group for its file on the seed; its backup key is the
+/// app waiting in a new group for its file on the seed, with no move under way; its backup key is the
 /// one its files were sealed to.
 #[test]
 fn an_organizations_slice_is_imported_once_with_the_operators_signature() {
@@ -1011,6 +1042,8 @@ fn an_organizations_slice_is_imported_once_with_the_operators_signature() {
     let mut org_app = old.state.apps.records["app"].clone();
     org_app.app_id = "oa".into();
     org_app.org = "org".into();
+    org_app.replicas = vec![1, 2, 3, 4];
+    org_app.moving = Some("cut short".into());
     let _prev = old.state.apps.records.insert("oa".into(), org_app);
     let _prev = old.state.packages.bundles.insert(
         "b1".into(),
@@ -1073,7 +1106,7 @@ fn an_organizations_slice_is_imported_once_with_the_operators_signature() {
         import,
     );
     let app = &m.state.apps.records["oa"];
-    assert_eq!(app.replicas, [2, 1, 3]);
+    assert_eq!((&app.replicas[..], &app.moving), (&[2, 1, 3][..], &None));
     let restore = app.restore.as_ref().unwrap();
     assert_eq!(restore.seed, Some(2));
     assert_eq!(restore.source.as_ref().unwrap().index, 9);
@@ -1333,6 +1366,147 @@ fn an_import_with_handover_state_needs_the_feature_and_keeps_the_retired_count()
     let _ok = m.run_unproven(import).unwrap();
     assert_eq!(m.state.packages.records["p"].generation(), 7);
     assert!(!m.state.packages.retired_handovers.contains_key("p"));
+}
+
+/// A slice can carry what `embedPages` brings in three places: a release recording the pages
+/// other websites may frame, an app's last upgrade and an organization's pending approval
+/// carrying `embedAdded`. An older node drops the first and cannot decode the other two, so
+/// an import carrying any of them needs the feature; a slice with none needs nothing
+/// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
+#[test]
+fn an_import_carrying_framed_pages_needs_embed_pages() {
+    use super::{BackupHolder, HolderSlice, ImportedApp};
+    use crate::system::cluster_version::Feature;
+    let old = lineage_fixture();
+    let holder = BackupHolder::Org("org".into());
+    let slice = old.state.holder_slice(&holder);
+    let import = |slice: HolderSlice| SystemCmd::ImportHolder {
+        holder: holder.clone(),
+        slice: Box::new(slice),
+        slice_sha256: "cd".repeat(32),
+        public_key: "ef".repeat(32),
+        seed: 1,
+        apps: vec![ImportedApp {
+            app_id: "kv".into(),
+            replicas: vec![1],
+            source: crate::types::RestoreSource {
+                name: "app-kv.rbak".into(),
+                sha256: "ab".repeat(32),
+                index: 9,
+            },
+        }],
+        at: 7,
+        proof: Value::Null,
+    };
+    assert!(import(slice.clone()).features().is_empty());
+    let added = calimero_bundle::update::Reason::EmbedAdded {
+        member: None,
+        package: "p".into(),
+        patterns: vec!["widget/*".into()],
+    };
+    let mut release = slice.clone();
+    release
+        .packages
+        .get_mut("p")
+        .unwrap()
+        .versions
+        .values_mut()
+        .next()
+        .unwrap()
+        .frontend_embed = vec!["widget/*".into()];
+    let mut upgraded = slice.clone();
+    upgraded.apps.get_mut("kv").unwrap().last_upgrade = Some(crate::types::UpgradeRecord {
+        from: "b-1.0.0".into(),
+        to: "b-1.1.0".into(),
+        at: 5,
+        by: "alice".into(),
+        ok: true,
+        error: Value::Null,
+        run: None,
+        api_key: None,
+        from_release: None,
+        to_release: None,
+        class: Some(calimero_bundle::update::Class::Red),
+        reasons: vec![added.clone()],
+        approved_by: None,
+        auto: false,
+        undo: false,
+        after_undo: None,
+        use_backup_secrets: false,
+    });
+    let mut pending = slice;
+    let _prev = pending.org.as_mut().unwrap().pending_upgrades.insert(
+        "kv".into(),
+        crate::types::PendingApproval {
+            package: "p".into(),
+            version: "1.1.0".into(),
+            targets: BTreeMap::new(),
+            by: "alice".into(),
+            at: 5,
+            class: crate::types::UpgradeClass {
+                class: calimero_bundle::update::Class::Red,
+                reasons: vec![added],
+            },
+        },
+    );
+    for (what, slice) in [
+        ("a release", release),
+        ("a last upgrade", upgraded),
+        ("a pending approval", pending),
+    ] {
+        let cmd = import(slice);
+        assert_eq!(cmd.features(), vec![Feature::EmbedPages], "{what}");
+        assert!(
+            crate::system::cluster_version::check(Some("1.0.2"), &cmd.features()).is_err(),
+            "{what}"
+        );
+    }
+}
+
+/// A slice carries what `embedSites` brings in two places: an app whose owner named the
+/// websites that may frame its pages, and an organization that switched embedding off. An
+/// older node drops both, so it would frame nothing for the first and, worse, let the second's
+/// instances be framed again: an import carrying either needs the feature, and one whose
+/// apps name none in an organization that allows embedding needs nothing
+/// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
+#[test]
+fn an_import_carrying_embed_sites_needs_embed_sites() {
+    use super::{BackupHolder, HolderSlice, ImportedApp};
+    use crate::system::cluster_version::Feature;
+    let old = lineage_fixture();
+    let holder = BackupHolder::Org("org".into());
+    let slice = old.state.holder_slice(&holder);
+    let import = |slice: HolderSlice| SystemCmd::ImportHolder {
+        holder: holder.clone(),
+        slice: Box::new(slice),
+        slice_sha256: "cd".repeat(32),
+        public_key: "ef".repeat(32),
+        seed: 1,
+        apps: vec![ImportedApp {
+            app_id: "kv".into(),
+            replicas: vec![1],
+            source: crate::types::RestoreSource {
+                name: "app-kv.rbak".into(),
+                sha256: "ab".repeat(32),
+                index: 9,
+            },
+        }],
+        at: 7,
+        proof: Value::Null,
+    };
+    assert!(import(slice.clone()).features().is_empty());
+    let mut named = slice.clone();
+    named.apps.get_mut("kv").unwrap().embed_sites = vec!["https://shop.example.com".into()];
+    let mut off = slice;
+    off.org.as_mut().unwrap().allow_embedding = false;
+    for (what, slice) in [("an instance's websites", named), ("the switch off", off)] {
+        let cmd = import(slice);
+        assert_eq!(cmd.features(), vec![Feature::EmbedSites], "{what}");
+        assert!(
+            crate::system::cluster_version::check(Some("1.0.12"), &cmd.features()).is_err(),
+            "{what}"
+        );
+    }
 }
 
 /// An import keeps each passkey's site as its slice carries it, and names the accounts whose

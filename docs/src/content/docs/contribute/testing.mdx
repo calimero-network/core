@@ -73,6 +73,9 @@ The real-process fault tests start `merod` processes on ports 7600-7699 and need
 ```bash
 python3 -I crates/node/tests/fault/rooms_fault.py --iterations 200 --seed 1   # Rooms under leader kills
 python3 -I crates/node/tests/fault/compute_e2e.py                              # compute actions: 3 replicas, 2 job nodes
+python3 -I crates/node/tests/fault/rebuild.py                                  # a cluster lost whole, back from its uploads
+python3 -I crates/node/tests/fault/older_restores.py                           # minutes the nodes deleted, back from the uploads
+python3 -I crates/node/tests/fault/footprint.py                                # bytes on disk, uploaded and in memory per live byte
 ```
 
 [cargo-nextest](https://nexte.st/) runs the workspace faster
@@ -97,6 +100,15 @@ behaviour crosses the API: start the cluster, sign up, do the thing, assert on
 what the client sees. Name it for the behaviour
 (`teams_work_like_v1_subgroups`,
 `a_node_added_to_a_running_cluster_hosts_replicas`).
+
+### Records on disk
+
+With `CALIMERO_TEST_RECORDS_ON_DISK=1` the tests' nodes read apps' records from disk, as `merod run --records-on-disk` does ([Records on disk](/protocol/storage/#records-on-disk)).
+CI runs the app tests this way too (`App tests with records on disk` in `ci-checks.yml`), beside the run that keeps them in memory:
+
+```bash
+CALIMERO_TEST_RECORDS_ON_DISK=1 cargo test -p calimero-node --test it component
+```
 
 ### Nodes without a copy (sparse clusters)
 
@@ -129,8 +141,8 @@ a bug: it stays dense only with a link to the issue.
 
 ### Seeded faults (`calimero-log`)
 
-`crates/log/tests/sim.rs` runs one group on three engines over the in-memory
-transport and, for each seed, a plan of 30 steps drawn from it: writes,
+`crates/log/tests/sim.rs` runs two groups on three engines over the in-memory
+transport and, for each seed, a plan of 30 steps drawn from it: writes to both groups,
 crashes (half of them losing the writes not yet synced, as power loss would),
 restarts, a node partitioned off, messages dropped or delayed, and snapshot
 builds with log purges that make a lagging or restarted node install a
@@ -356,8 +368,13 @@ crashed, a frozen and a restarted node (`kv-failover`); a frozen leader under a
 10 s write budget (`frozen-leader`); organizations, scoped API keys and passkey
 confirmations (`orgs-and-keys`); signed packages from a registry on loopback
 (`packages`); a rolling upgrade of every node under a keyed write load
-(`rolling-upgrade`); the kv-store soak (`kv-soak`); and, nightly,
-`rooms_fault.py`'s randomized nemesis (`rooms-fault`). Each test starts its own
+(`rolling-upgrade`); the kv-store soak (`kv-soak`); every node killed at once
+under writes (`all-killed`); nodes with their records on disk and in memory
+in one cluster, through a crash and a new node (`records-on-disk`); and, nightly, `rooms_fault.py`'s randomized
+nemesis (`rooms-fault`), every node's disk losing what was not synced
+(`power-cut`), a node lost for good under load and replaced (`lost-server`),
+and many organizations made at once, whose number must not slow the others'
+changes down much (`filling-cluster`). Each test starts its own
 3-node `merod run --dev` cluster (`rv2.py`) on ports 7600-7699 (+
 `WORKFLOW_PORT_OFFSET`), drives it over plain HTTP with API keys and through
 `meroctl`, and stops it; a failed test keeps its directory under
@@ -365,8 +382,8 @@ confirmations (`orgs-and-keys`); signed packages from a registry on loopback
 
 | Set | What runs |
 | --- | --- |
-| default (PRs) | every test but `rooms-fault`, once, a 30 s soak |
-| `--smoke` | the release-image set: no `rolling-upgrade` (one image, one build) and no `rooms-fault`; with `--merod PATH`, against another binary |
+| default (PRs) | every test but the nightly ones, once, a 30 s soak |
+| `--smoke` | the release-image set: no `rolling-upgrade` (one image, one build), no `all-killed`, no `records-on-disk` and no nightly test; with `--merod PATH`, against another binary |
 | `--nightly` | every test three times, a 900 s soak, 50 `rooms-fault` iterations |
 
 `--only a,b` and `--iterations N` pick and repeat tests. Its
@@ -432,7 +449,7 @@ gates; latency gates nothing.
 ## The consent page in a browser
 
 `crates/node/tests/it/consent_page/` approves every kind of request with a software authenticator over plain HTTP, so it never sees the page itself: its script, its copy, a passkey prompt, a redirect back to the app.
-`crates/node/tests/consent-page/` drives the page in Chromium (Playwright) against three real `merod run --dev` processes, and CI runs it.
+`crates/node/tests/consent-page/` drives the page in Chromium (Playwright) against three real `merod run --dev` processes, and CI runs it; the same suite checks that the browser enforces the `frame-ancestors` the node sends an app page another website frames.
 
 What it does:
 
@@ -441,6 +458,7 @@ What it does:
 - serves the app's own page itself at `http://<label>.localhost:PORT/1.0.0/` (the package's real origin) with mero-js bundled from this tree, signs in there and asks for a consent page as a frontend does;
 - opens the page, checks the model the node sent and the text a person reads, saves a screenshot of each sheet (`test-results/screens`), clicks approve and checks what the cluster did.
 - `shoot` saves a sheet's state in both themes (`<name>-light.png`, `<name>-dark.png`); `CONSENT_SCREENSHOTS` names another folder.
+- frames the app pages other websites may frame (`tests/embed.spec.mjs`, [Pages other websites may frame](/build/guides/frontends/#pages-other-websites-may-frame)): a release packed with `meroctl app pack` from `support/embed-frontend/` and a crate whose `frontend-embed` marks `embed.html`, an instance whose owner lists `https://shop.example.com` (`meroctl instance embed-sites`), and websites the test serves itself (`route.fulfill` on `https://shop.example.com` and `https://other.example.com`) whose `<iframe>` loads the node's `http://<label>.localhost:PORT/app/{app}/...` (Chromium trusts `*.localhost` as it does `https`, so the frame is not mixed content). The listed website's frame loads, with its relative script and stylesheet, reads `embedSites` from the instance's well-known file and answers the website's `postMessage`; the browser refuses the frame (its `frame-ancestors` or `X-Frame-Options` report, and its error page) for an unlisted website, a page the release does not mark, the consent page, and every website once the organization turns `allowEmbedding` off.
 
 The app's page signs in with a software passkey for the same account, because Chromium refuses the RP id `localhost` from a `<label>.localhost` origin; the consent page, on the node's own origin, uses the real authenticator.
 One counter is kept for every authenticator of a run (`support/counter.mjs`), because the node refuses a passkey counter that does not move forward.
@@ -457,6 +475,7 @@ npm test                                       # about a minute on a laptop
 ```
 
 It uses the debug `merod` and `meroctl` under `target/debug` and `target/app-components/kv.wasm`; `MEROD_BINARY`, `MEROCTL` and `KV_STORE_WASM` name others, as the clients' cluster tests take them.
+`CONSENT_CHROMIUM` names a Chromium executable of your own, for a machine with a browser installed but not the one this Playwright release downloads.
 Safari cannot be driven with a virtual authenticator, so it is not covered.
 
 ## Upgrade path
@@ -497,6 +516,13 @@ the latest published one, against this tree:
    while the system group has a leader and its voters (`DELETE /ops/nodes/{id}`).
    Every decision is signed with the operator key. Once the first app has moved,
    apps sit on both releases and everything is read back (**mixed**).
+   A removed node is stopped as the [runbook](/operate/runbooks/) says: SIGTERM, then 20 seconds.
+   Four people read and write eight apps throughout (`users.py`): no write acknowledged to them is lost, and
+   this tree's nodes fail none of them more than once, by a refusal or a connection cut.
+   Two of them are sent to the new nodes, each node once it has answered one read, and two to the old nodes while there are any.
+   What the old nodes fail is printed, not failed, since the release rolled from is published.
+   The three slowest requests are printed with who asked, which node, when and for what.
+   On more than three nodes, a new node is also asked for an app while it moves off every node that held it and the replica it asks first is stopped: each of those calls is answered (`calls_follow_a_moved_app`).
 4. **Verify, extend, restart.** With this tree's `meroctl`, every value is read
    back on the new nodes, the saved sessions included (issued by a node that is
    gone, refreshed by the client); then new data is written: an account, a key,
@@ -506,6 +532,15 @@ the latest published one, against this tree:
    restarted from its data directory and everything is read again.
 
 </Steps>
+
+**Snapshots between releases.** The roll never leaves an old node behind a new leader's log cut, so the three-node job then runs `crates/node/tests/fault/upgrade_snapshots.py`.
+It starts a cluster of both releases, stops one replica of an app until the others have cut the log past it, and starts it again: once with a leader on this tree and a follower on the pinned release, once the other way round.
+The returning node takes no snapshot of its own, so `calimero_group_snapshot_index` past what it had applied proves that the leader's arrived.
+In between, a node on this tree that has cut its log and keeps no snapshot file goes back to the pinned release, which starts on what it finds and goes on.
+A release before 1.0.0-rc.49 makes a snapshot of its own first.
+
+**A stop beside the release.** The same job runs `crates/node/tests/fault/upgrade_stops.py`: a node on this tree leads an app whose other replicas run the pinned release, and stops on SIGTERM.
+One of them must lead the app within 2 seconds, sooner than an election would have it.
 
 What is written and checked lives in cases, `upgrade_cases/NN_*.py`, each a
 `Case` with `seed`, `mixed`, `verify` and `extend` steps (the
@@ -868,6 +903,7 @@ PRs and in the queue, where it passes when `plan` skips everything. On master it
 a push, `master is red: E2E nightly` for the nightly. `clients against merod
 (mero-swift)` builds `merod` on macOS from the `release` cache group, which the
 nightly run saves: rust-cache keys by OS, so the Linux save never reaches it.
+Like `build-release` it builds without fat LTO, except on the nightly.
 
 The jobs:
 
@@ -887,6 +923,18 @@ The jobs:
   soak's latency and throughput ([below](#soak-latency-and-throughput)) go in
   the job summary; the artifact `process-suite` holds the results, the soak
   report and failed tests' node logs;
+- nightly job `rebuild from the uploads (merod processes)` (`rebuild`): `rebuild.py` runs three nodes with the
+  released upload program and a stand-in bucket, moves leads as planned and by a crash while packs are written,
+  deletes every node's directory, and founds new clusters from the bucket alone: with everything in it, without
+  one pack and without each node's uploads. What was acknowledged by the time a restored state names must be in
+  it, and what is missing must be refused with a reason;
+- nightly job `older restores from the uploads (merod processes)` (`older_restores`): `older_restores.py` fills
+  the disk of the backups until an app's leader deletes what it uploaded, then has the same program bring the
+  files of two earlier minutes back and restores the app from them, across a move of its lead and with a file
+  removed since. It kills the program and the node on the way, and checks that no other app changed;
+- nightly job `disk, bucket and memory per live byte` (`footprint`): `footprint.py` holds the bytes of one large
+  app, many small ones and files, on disk, uploaded and in memory, to a limit per live byte
+  (the job summary has the table);
 - job `compute actions, real processes` (`compute-e2e`):
   `crates/node/tests/fault/compute_e2e.py` starts three replicas and two
   `merod run --job-node` processes of a release build, installs a signed `.mpk`
@@ -901,10 +949,15 @@ The jobs:
   (`clients`): mero-js's `test:cluster` and calimero-client-py's cluster tests
   against `build-release`'s `merod`. Both clients are this tree's `sdks/clients/`,
   so a change that breaks a client carries the client's fix in the same PR.
+- job `leader on a slow disk` (`slow-disk`, nightly): `scripts/capped-volume.sh` mounts an encrypted volume
+  that takes 240 MiB/s and 3,600 writes/s, and `crates/log/tests/flooded_disk.rs` keeps one of three
+  replicas on it. That replica seals a 900 MiB state again and again for two minutes and must go on
+  leading a small group. The test fails if the volume turns out faster than its cap;
 - job `consent page in a browser` (`consent-page`): the suite above against
   `build-release`'s `merod`, `meroctl` and kv component. Unlike the jobs above it
-  runs on every PR that reaches the page (`crates/node/src/consent_page.rs`,
-  `crates/node/src/consent_page/`, `crates/node/tests/consent-page/`) or this
+  runs on every PR that reaches the pages it drives (`crates/node/src/consent_page.rs`,
+  `crates/node/src/consent_page/`, `crates/node/src/app_host.rs`,
+  `crates/node/src/api/embed_sites.rs`, `crates/node/tests/consent-page/`) or this
   workflow, labelled `ci:e2e` or not (`plan`'s `consent_page` output), and
   `build-release` runs for it alone. The sheets are the artifact
   `consent-page-screens`.
@@ -1019,7 +1072,8 @@ minutes, and records node 1 with `perf record -g` for most of it
 inferno renders the samples; the artifact `merod-flamegraph` holds
 `merod-flamegraph.svg`, the folded stacks `merod.folded` (compare two nights
 with `inferno-diff-folded old.folded new.folded | inferno-flamegraph > diff.svg`)
-and the profiled run's soak report. Locally, on Linux:
+and the profiled run's soak report. A function the compiler inlined has no frame
+of its own: its time is under the function it was inlined into. Locally, on Linux:
 
 ```bash
 cargo install inferno --version 0.12.8 --locked
@@ -1101,7 +1155,9 @@ A property test beside a known-answer vector stays: whoever changes the derivati
 
 Scaling guards and criterion benches are described in
 [`docs/benchmarking.md`](https://github.com/calimero-network/core/blob/master/docs/benchmarking.md);
-none of them fails a PR (the storage cost gate went with SDK 0.12's storage crate).
+none of them fails a PR except the storage cost gate: the `Storage cost` job of `ci-checks.yml`
+fails when a kind of app state takes more than 5% more disk per billed byte than
+`crates/node/benches/storage-cost-baseline.json` records (`scripts/check-storage-cost.py --update` rewrites it).
 `.github/workflows/benchmarks.yml` runs them nightly on master and on a PR
 labelled `run-benchmarks`: the criterion benches per
 crate (`calimero-log`'s append and commit, `calimero-sealed`'s request round

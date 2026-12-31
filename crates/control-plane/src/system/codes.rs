@@ -20,3 +20,7 @@ pub const REJECTED: &str = "REJECTED";
 pub const CANNOT_GRANT_UNHELD: &str = "CANNOT_GRANT_UNHELD";
 /// `400`: capability bits that no capability has.
 pub const UNKNOWN_CAPABILITIES: &str = "UNKNOWN_CAPABILITIES";
+
+/// The code of a token exchange the log took already: the node that asked goes on with it, so
+/// no client sees it.
+pub const REFRESH_EXCHANGED: &str = "REFRESH_EXCHANGED";

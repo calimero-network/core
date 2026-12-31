@@ -161,12 +161,14 @@ async fn a_removed_admin_gets_nothing_from_a_node_behind_the_removal() {
         .unwrap();
     let fresh = tempfile::tempdir().unwrap();
     let whole = export_whole(&dave, &w.app, fresh.path(), Some(&mut dave_pk)).await;
-    let one = export_ref(&dave, &w.app, &w.file).await;
+    // Sent once: `export_ref` asks again for some seconds while a node answers 503.
+    let path = format!("apps/{}/export/{}", w.app, w.file);
+    let one = Request::new(Method::POST, path);
+    let one = dave.transport().send(one).await.unwrap();
     calimero_log::testing::release_apply(&data, tenant);
-    for (what, got) in [("whole", whole.map(|_| ())), ("ref", one.map(|_| ()))] {
-        let e = got.expect_err(what);
-        assert_eq!(code(&e).0, 503, "{what}: {e}");
-    }
+    let e = whole.expect_err("whole");
+    assert_eq!(code(&e).0, 503, "whole: {e}");
+    answered(one, 503).await;
 }
 
 /// A ref the app does not hold, a malformed one and a ref only another app holds are refused.
@@ -217,7 +219,7 @@ async fn a_method_scoped_key_and_a_visitor_are_refused_the_whole_export() {
     let link = w
         .alice
         .apps()
-        .public_link_create(&w.app, None, None, None, Some(&mut w.alice_pk))
+        .public_link_create(&w.app, None, None, None, None, Some(&mut w.alice_pk))
         .await
         .map(wire)
         .unwrap();
@@ -249,7 +251,7 @@ async fn a_member_removed_during_an_export_is_cut_off() {
         .send(Request::new(Method::POST, path))
         .await
         .unwrap();
-    assert_eq!(resp.status().as_u16(), 200);
+    let resp = answered(resp, 200).await;
     let mut chunks = futures_util::StreamExt::boxed(resp.bytes_stream());
     let first = futures_util::StreamExt::next(&mut chunks)
         .await
@@ -286,7 +288,7 @@ async fn a_member_demoted_to_guest_exports_nothing_before_roots_mirror_has_it() 
         .send(Request::new(Method::POST, path))
         .await
         .unwrap();
-    assert_eq!(resp.status().as_u16(), 200);
+    let resp = answered(resp, 200).await;
     let mut chunks = futures_util::StreamExt::boxed(resp.bytes_stream());
     let _first = futures_util::StreamExt::next(&mut chunks).await.unwrap();
 
@@ -305,6 +307,70 @@ async fn a_member_demoted_to_guest_exports_nothing_before_roots_mirror_has_it() 
     }
     hold_mirrors(&w.c, false);
     assert!(cut, "the export under way was cut");
+}
+
+/// An admin of the organization an app left exports nothing more of it, before root's mirror has the
+/// move and on a node that holds no copy of the app's new organization: the export under way is
+/// cut, and the node says it is behind to everyone until it knows where the app is.
+async fn an_admin_of_the_organization_an_app_left_exports_nothing_more_in(lag: Lag) {
+    let mut w = open_with(false, |cfg| lag.configure(cfg)).await;
+    let (dave, mut dave_pk) = signed_up(&w.c, 1, "dave").await;
+    join(&w.alice, &mut w.alice_pk, &w.org, "admin", &dave).await;
+    let _s = dave.sign_in(&mut dave_pk).await;
+    let owner = w.c.client(1);
+    let _s = owner.sign_in(&mut w.alice_pk).await;
+    let _big = put(&w.alice, &w.app, BIG_LEN, 17).await;
+    let made = w.alice.orgs().create("Other", None, None).await;
+    let target = s(&made.map(wire).unwrap()["orgId"]);
+    let node = std::sync::Arc::clone(&w.c.nodes[1].as_ref().unwrap().node);
+    let path = format!("apps/{}/export", w.app);
+    let asked = async |by: &Client| {
+        let req = Request::new(Method::POST, path.clone()).json(json!({}));
+        by.transport().send(req).await.unwrap().status().as_u16()
+    };
+    assert_eq!([asked(&dave).await, asked(&owner).await], [412, 412]);
+    let resp = hold_whole(&dave, &mut dave_pk, &path).await;
+    let mut chunks = futures_util::StreamExt::boxed(resp.bytes_stream());
+    let _first = futures_util::StreamExt::next(&mut chunks).await.unwrap();
+
+    node.read_org_remotely(&target, true);
+    let moving = lagging(&mut w, &target, lag).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let mut cut = false;
+    while let Some(chunk) = futures_util::StreamExt::next(&mut chunks).await {
+        if chunk.is_err() {
+            cut = true;
+            break;
+        }
+    }
+    // Asked once no export runs: a second one at a time is refused 503 too.
+    let answers = [asked(&dave).await, asked(&owner).await];
+    moving.ends().await;
+    assert_eq!(answers, [503, 503]);
+    assert!(cut, "the export under way was cut");
+    let mut later = 503;
+    for _ in 0..100 {
+        later = asked(&owner).await;
+        if later != 503 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        later, 412,
+        "its new organization's owner is asked to approve"
+    );
+    assert_eq!(asked(&dave).await, 403);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_admin_of_the_organization_an_app_left_exports_nothing_more() {
+    an_admin_of_the_organization_an_app_left_exports_nothing_more_in(Lag::Landed).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_admin_of_the_organization_an_app_left_exports_nothing_more_while_it_moves() {
+    an_admin_of_the_organization_an_app_left_exports_nothing_more_in(Lag::LetGo).await;
 }
 
 /// A session on the app's own page takes no file out, whoever signed in and whatever the switch

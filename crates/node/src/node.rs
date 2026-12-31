@@ -4,47 +4,82 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
 
+use calimero_log::types::LogId;
 use calimero_log::{
-    BoxFuture, Engine, Group, GroupId, NodeId, RpcRequest, RpcResponse, Transport, WriteError,
+    lease_clock, BoxFuture, Engine, Group, GroupId, LeaseTime, NodeId, Proposal, RpcRequest,
+    RpcResponse, SnapshotLease, Transport, WriteError,
 };
+use calimero_outbound::NoEgress;
+use futures_util::stream::{FuturesUnordered, StreamExt as _};
+use futures_util::FutureExt as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tracing::{debug, info, warn};
+use tracing::{debug, error, info, warn};
 use url::Url;
 
 use crate::app::{AppMachine, Applied, Status};
 use crate::attest::{HttpAttestor, Mode, Policy};
+use crate::cluster_key::{is_being_founded, ClusterKey, Founding, FOUNDING_ROW};
 use crate::error::ApiError;
-use crate::membership::{grow_voters, PROMOTE_MAX_LAG, SYSTEM_VOTERS};
+use crate::membership::{caught_up, grow_voters, SYSTEM_VOTERS};
+use crate::system::cluster_version::Feature;
 use crate::system::{output, Rejection, SystemCmd, SystemMachine, SystemState};
-use crate::types::{AppRecord, Caller, Executor as Kind, NodeRecord, NodeRole};
+use crate::types::{
+    now_secs, AppRecord, Caller, Executor as Kind, LinkGrant, NodeRecord, NodeRole,
+};
 use crate::usage::{Meter, Usage};
 
 mod auto_updates;
+mod backup_files;
+mod backup_pass;
 pub(crate) mod blob_guards;
+pub(crate) mod builds;
+pub(crate) mod clean_up;
 mod cluster_version;
 mod component;
+pub mod difference;
 pub mod digests;
 pub(crate) mod disk;
 mod engines;
 mod job;
+mod leads;
+mod left_groups;
+pub(crate) mod org_moves;
 pub(crate) mod org_read;
 pub(crate) mod peers;
+pub(crate) mod present_secrets;
+pub(crate) use present_secrets::KEPT_SECRETS_FOR;
+pub mod pieces;
+pub mod proof;
 pub(crate) mod read_index;
+mod read_leases;
 pub(crate) mod recovery_disk;
+mod removal;
 pub(crate) mod restore;
 mod restore_points;
 pub use auto_updates::{AUTO_UPDATE_EVERY, AUTO_UPDATE_RETRY_MAX_SECS, MAX_AUTO_UPDATES_PER_PASS};
+pub use backup_files::SEGMENT_COPY_PER_PASS;
+use backup_pass::Listed;
+pub use builds::BUILT_DIR;
+pub(crate) use read_leases::trusted_clock;
+use read_leases::ClockAnswer;
+pub use read_leases::{CLOCK_ANSWER_LASTS, CLOCK_ASK_EVERY};
+pub use removal::REMOVED_ASK_EVERY;
+pub(crate) use removal::{RemovalPasses, StillMember};
+pub(crate) use restore_points::{FilesState, NAMED_POINT_FOR, NEVER_STARTED};
 pub use restore_points::{
-    MAX_RESTORE_POINTS_PER_APP, RESTORE_POINTS_DIR, RESTORE_POINT_SWEEP_EVERY,
+    AUTO_RESTORE_POINT_WAIT, KEPT_STATES_DIR, KEPT_STATE_FOR, MAX_RESTORE_POINTS_PER_APP,
+    RESTORE_POINTS_DIR, RESTORE_POINT_SWEEP_EVERY, RESTORE_POINT_WAIT,
 };
 mod runtime;
 mod segments;
 
 pub use read_index::{LeaderIndexCounts, MAX_READ_INDEXES, NO_BATCH_FOR};
+pub(crate) use segments::NewlyListed;
 pub use segments::{SegmentPin, SEGMENT_GRACE, SWEEP_EVERY};
 
 /// How often a node deletes the compiled components no app uses any more
@@ -57,13 +92,14 @@ pub const COMPONENT_CACHE_SWEEP_EVERY: std::time::Duration =
 const OLD_SEARCH_DIR: &str = "search";
 
 #[cfg(feature = "testing")]
-pub use component::ComputeLimits;
+pub use component::{AttemptLimits, ComputeLimits};
 pub(crate) use job::JobAttestError;
 pub use job::{JobPeer, JOB_CONTROL_TIMEOUT, MAX_INFLIGHT_JOB_OPS};
+pub(crate) use peers::ToldMembers;
 pub use peers::{
-    takes_unbound_receipt_key, Issuer, PeerIdentity, APPLIED_GROUP_HEADER, APPLIED_INDEX_HEADER,
-    ISSUER_ATTEST_WAIT, ISSUER_RETRY_SECS, ISSUER_WARM_EVERY, MAX_CONCURRENT_ISSUER_ATTESTS,
-    PEER_NODE_HEADER,
+    takes_unbound_receipt_key, Issuer, PeerIdentity, Unidentified, APPLIED_GROUP_HEADER,
+    APPLIED_INDEX_HEADER, CALLER_ATTEST_WAIT, ISSUER_ATTEST_WAIT, ISSUER_RETRY_SECS,
+    ISSUER_WARM_EVERY, MAX_CONCURRENT_ISSUER_ATTESTS, PEER_NODE_HEADER, WRITE_WITHIN_HEADER,
 };
 
 pub use component::BodyHold;
@@ -232,6 +268,11 @@ pub struct Config {
     pub replicas: usize,
     /// Where encrypted snapshots go (object storage stand-in), if anywhere.
     pub backup_dir: Option<PathBuf>,
+    /// The state file of the program that uploads `backup_dir`, if one is set up
+    /// (`backup::uploads`).
+    pub backup_upload_state: Option<PathBuf>,
+    /// The address that program gets its upload links from, as the state file names it.
+    pub backup_upload_url: Option<String>,
     /// The recovery disk (`--recovery-dir`), if any: backups sealed to the
     /// key of whoever upgrades each app, which outlive every mero-kms
     /// ([`crate::recovery_disk`]).
@@ -278,9 +319,8 @@ pub struct Config {
     pub sys_read_lease: Duration,
     /// Whether an app's leader serves strong reads from a read lease, without a majority round
     /// per read (`calimero_log::Group::set_read_lease`): `Some(on)` as set, `None` (auto)
-    /// only while every registered node's clock source is the CPU's own counter (`tsc`, which
-    /// a TDX guest's host cannot slow), as each answers `internal/clock`: the lease assumes
-    /// the leader's clock and every follower's run at one rate.
+    /// only while the clock source of every node that can vote in an app group is `tsc`. On auto
+    /// alone, a tenant or session group whose voters all run on `tsc` takes it too.
     /// <https://calimero-network.github.io/core/protocol/reads/#strong-views-use-a-lease>
     pub app_read_lease: Option<bool>,
     /// How long a refresh token serves the refreshes that present it before
@@ -336,7 +376,7 @@ pub struct Config {
     pub attestation_verifier_url: Option<String>,
     /// Who decides releases, app upgrades and outbound hosts
     /// (`--release-approvals`, `--app-upgrades`, `--outbound-approvals`).
-    /// Written to the system state at genesis by the first leader; after that
+    /// Written to the system state at genesis, as the founder has it; after that
     /// the state's value holds, whatever a restarted node is given.
     pub governance: crate::system::Governance,
     /// The operator's outbound HTTPS policy (`[outbound]` in `--settings`);
@@ -365,6 +405,13 @@ pub struct Config {
 }
 
 impl Config {
+    /// How long an app's gate waits for its rounds, 5 s with a [`Config::read_wait`] of 2 s: past
+    /// an election and what follows it, so a call sent as a leader is lost is served by the next.
+    #[must_use]
+    pub fn gate_wait(&self) -> Duration {
+        self.read_wait * 5 / 2
+    }
+
     /// How this node judges a peer's quote: its transport key on every peer
     /// channel, and a new node's request for the cluster key.
     #[must_use]
@@ -473,6 +520,10 @@ pub struct CallRequest {
     /// it along on `internal/call`. `None`: the leader runs a round itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sys_index: Option<u64>,
+    /// How far the node that admitted the call had applied the app's organization: the leader
+    /// waits to be as far before it judges. `None`: the leader runs a round itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org_index: Option<OrgIndex>,
     /// An `onXcallFailed` run: the dead-lettered message's budget
     /// ([`Outgoing::budget`](crate::component::xcall::Outgoing::budget)), which the run
     /// spends as its delivery would have, so the xcalls it sends carry on that chain
@@ -493,6 +544,14 @@ pub struct CallRequest {
     /// Set only by the source's leader; peers pass it along on `internal/call`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refs: Vec<crate::component::CallBody>,
+    /// The voter sets of the target whose majorities took `refs`: its leader sends them again when
+    /// its own differ. Set only by the source's leader; peers pass it along on `internal/call`.
+    #[serde(
+        default,
+        deserialize_with = "component::readable_voters",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub refs_on: Option<component::VoterSets>,
     /// The compute budget the caller stated for what this call starts: a run group takes at most
     /// this. Set only by the API from the client's request, never for an xcall; peers pass it
     /// along on `internal/call`.
@@ -502,6 +561,15 @@ pub struct CallRequest {
     /// (`Node::deliver_job_files`), its one ref in `refs`; peers pass it along on `internal/call`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<crate::component::job_deliveries::DeliveryFrom>,
+}
+
+/// How far a copy of an organization's tenant group is applied. It names the group, so an
+/// index of one organization is never waited for on another's log (an app moved meanwhile).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrgIndex {
+    pub group: GroupId,
+    pub index: u64,
 }
 
 /// The node's own commands, run by [`Node::call`] only for a [`CallRequest::host`]
@@ -558,11 +626,13 @@ impl CallRequest {
             sync_from: None,
             via: None,
             sys_index: None,
+            org_index: None,
             chain_budget: None,
             max_usage: None,
             site: None,
             body: None,
             refs: Vec::new(),
+            refs_on: None,
             delivery: None,
         }
     }
@@ -611,6 +681,16 @@ pub struct ViewRequest {
     /// only through here, and the API judged the egress first.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub public_view: bool,
+    /// As [`CallRequest::sys_index`]: set when a node sends the view to another replica.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sys_index: Option<u64>,
+    /// As [`CallRequest::org_index`]: set when a node sends the view to another replica.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org_index: Option<OrgIndex>,
+    /// Made by an action, which may outlive this node's keeping up: the replica that runs it
+    /// catches up on a round of its own, and is sent no index of this node's.
+    #[serde(skip)]
+    pub own_round: bool,
 }
 
 impl ViewRequest {
@@ -627,6 +707,9 @@ impl ViewRequest {
             via: None,
             action: None,
             public_view: false,
+            sys_index: None,
+            org_index: None,
+            own_round: false,
         }
     }
 }
@@ -651,10 +734,30 @@ pub struct ViewAnswer {
     pub opened: Vec<(String, u64)>,
 }
 
-/// A replica move of one app in progress on this node ([`Node::begin_move`]).
+/// A replica move or a restore of one app in progress on this node ([`Node::begin_move`]).
 pub struct MoveGuard {
     node: Arc<Node>,
     app: String,
+}
+
+impl MoveGuard {
+    pub(crate) fn app(&self) -> &str {
+        &self.app
+    }
+}
+
+/// An upgrade of one app in progress on this node ([`Node::begin_upgrade`]).
+pub(crate) struct UpgradeGuard {
+    node: Arc<Node>,
+    app: String,
+}
+
+impl Drop for UpgradeGuard {
+    fn drop(&mut self) {
+        let _was = (self.node.upgrading.lock())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.app);
+    }
 }
 
 /// An account's turn to make an API key here ([`Node::api_key_turn`]).
@@ -694,6 +797,10 @@ tokio::task_local! {
     /// The read-index lease the access check running on this task may reuse rounds within
     /// ([`Node::leased`]); unset everywhere else, which means a round of its own.
     static ACCESS_LEASE: Duration;
+
+    /// How long the freshness helpers wait on this task ([`Node::gated`]); unset everywhere
+    /// else, which means `Config::read_wait`.
+    static CATCH_UP_WAIT: Duration;
 }
 
 /// The lease a freshness helper may reuse a round within here: the access check's
@@ -702,6 +809,21 @@ pub(crate) fn access_lease() -> Duration {
     ACCESS_LEASE
         .try_with(|lease| *lease)
         .unwrap_or(Duration::ZERO)
+}
+
+/// The `from` of a stream of live events only (`Number.MAX_SAFE_INTEGER`), or anything past it.
+const LIVE_EVENTS: u64 = (1 << 53) - 1;
+
+/// Where an event stream starts ([`Node::event_place`]).
+pub(crate) struct EventPlace {
+    /// Its first entry.
+    pub from: u64,
+    /// The ring position it reads next.
+    pub next: u64,
+    /// Where the ring ends.
+    pub ring: tokio::sync::watch::Receiver<u64>,
+    /// `from` names an entry this log does not have: the client saw another log of the app.
+    pub other_log: bool,
 }
 
 /// Shared node state.
@@ -733,21 +855,40 @@ pub struct Node {
     /// When this node first found each system-family group it hosts unformed
     /// (`Node::initialize_on_system_voters`, `founding_grace`).
     founding_seen: Mutex<HashMap<GroupId, tokio::time::Instant>>,
+    /// The session groups a refresh is having opened ([`Opening`]).
+    openings: Mutex<BTreeSet<u32>>,
     /// When this node first found each tenant group it hosts no longer meant for it
     /// (`Node::meant_to_hold`); dropped after [`TENANT_DROP_GRACE`].
     unmeant_since: Mutex<HashMap<crate::types::OrgId, tokio::time::Instant>>,
+    /// The tenant groups this node kept as it stopped them, not running yet
+    /// (`Node::start_kept_tenant`).
+    kept_tenants: Mutex<BTreeMap<crate::types::OrgId, GroupId>>,
     /// Held while this node backs up (`Node::back_up`): the backup every 60 seconds and
     /// one the operator asks for would otherwise copy the same snapshot into the same
     /// temporary file of `--backup-dir`, and the second to rename it fails.
     backing_up: tokio::sync::Mutex<()>,
+    /// Held while a backup the operator asked for waits or runs: a second one is refused.
+    pub(crate) backup_asked: tokio::sync::Mutex<()>,
+    /// The state of an app that is being built here ([`Node::build_state`]).
+    builds: crate::backup::build::Builds,
+    /// How the last build of an app went, where that could not be written down.
+    unkept_builds: Mutex<BTreeMap<String, builds::BuildStatus>>,
+    /// What this node's last backup pass found in `--backup-dir` (`GET /ops/status`).
+    backups_checked: Mutex<Option<Arc<crate::backup::Checked>>>,
+    pub(crate) backup_files: backup_files::BackupFiles,
+    clean_up: clean_up::CleanUp,
+    pub(crate) pieces: pieces::Pieces,
     /// Held while this node places a new tenant or session group and records it
     /// (`FoundGroup`), so the groups it founds in one reconcile each count the ones before
     /// in their load rather than all picking the same voters.
     placing: tokio::sync::Mutex<()>,
-    /// On the founder of a cluster founded again from its backups: each
-    /// organization's pending invites and used proofs from its tenant group's
-    /// backup, written back (`RestoreTenant`) once its tenant group is seeded.
-    pub(crate) tenant_restores: Mutex<BTreeMap<crate::types::OrgId, TenantRestore>>,
+    /// Held while a restored state is put in place (`Node::restore_system`,
+    /// `Node::recover_system`): one at a time.
+    pub(crate) restoring_system: tokio::sync::Mutex<()>,
+    /// When [`Node::found`] warns that the cluster is not founded yet.
+    founding_warning: Mutex<Repeated>,
+    /// What it last said then, for the operator.
+    founding_error: Mutex<Option<String>>,
     /// Per organization, root's registries epoch (`SystemMachine::registries_epoch`)
     /// at which this node found its tenant's replica of root's registries
     /// matching root's (`Node::sync_tenant`): until an entry that may change a
@@ -772,8 +913,23 @@ pub struct Node {
     pending_file_bytes: Arc<tokio::sync::Semaphore>,
     /// Segments body sessions and pending entries hold, which no sweep or delete may take.
     pinned_segments: segments::Pinned,
+    /// The segments the hosted apps' new entries listed ([`Node::fetch_listed`]).
+    pub(crate) newly_listed: Arc<segments::NewlyListed>,
+    /// The voters this node pushed the segments no entry lists yet to ([`Node::place_segments`]).
+    placed: component::Placed,
+    late_replicas: component::LateReplicas,
     /// What the segment sweep saw at its earlier runs.
     segment_sweep: Mutex<segments::Sweep>,
+    /// The restore points an undo's check read here lately.
+    files_checks: restore_points::FilesChecks,
+    /// Held by an undo's check while it reads which files a restore point lists.
+    check_turns: tokio::sync::Semaphore,
+    /// What the last segment sweep held for an undo.
+    state_segments: restore_points::StateSegments,
+    /// Held while the secret values kept for restores (`present_secrets`) are changed.
+    kept_secrets: Mutex<()>,
+    /// The requests whose kept secret values the last sweep found unneeded.
+    unneeded_secrets: Mutex<HashSet<String>>,
     /// The body sessions this node holds as an app leader.
     uploads: component::Uploads,
     /// Pins on blobs an entry stored but did not commit, and deletions in flight.
@@ -794,6 +950,7 @@ pub struct Node {
     ticking: Mutex<HashSet<GroupId>>,
     /// When this node last asked each app it leads whether a sweep is due (app clock).
     swept: Mutex<HashMap<GroupId, u64>>,
+    backups_written: crate::last_written::LastWritten,
     /// What each peer's replicas last said its apps used today, for the fuel cap
     /// (`component::USAGE_REFRESH`).
     peer_usage: Mutex<component::PeerUsage>,
@@ -806,6 +963,8 @@ pub struct Node {
     actions_running: Mutex<crate::component::action::Runner>,
     /// When an action that timed out may run again, app time.
     action_retry: Mutex<HashMap<(String, String), u64>>,
+    /// The apps whose organization is waited for before their actions start.
+    actions_starting: Mutex<HashSet<String>>,
     /// The action worker pool: at most `MAX_ACTION_WORKERS` runs at once.
     action_slots: Arc<tokio::sync::Semaphore>,
     pub transport: Arc<calimero_sealed::SealedTransport>,
@@ -833,8 +992,12 @@ pub struct Node {
     cluster_secret: String,
     /// K_c (`cluster_key`): what the cluster's data is sealed under.
     cluster_key: [u8; 32],
-    /// Bounds the cluster-key releases this node answers at once.
+    /// The public half of the cluster's identity key, which K_c fixes ([`Self::cluster_identity`]).
+    cluster_identity: [u8; 32],
+    /// Bounds the nodes this node attests at once before it gives them the cluster key.
     pub(crate) key_releases: tokio::sync::Semaphore,
+    /// Bounds the requests for the cluster key this node holds, those that wait for a leader too.
+    pub(crate) key_requests: tokio::sync::Semaphore,
     pub challenges: Mutex<crate::api::Ceremonies>,
     /// The runtime each peer named, by node, and when (`Self::runtime_of_node`).
     peer_runtimes: Mutex<HashMap<NodeId, (tokio::time::Instant, crate::runtime::NodeRuntime)>>,
@@ -869,15 +1032,33 @@ pub struct Node {
     /// Root's leader's driver of the sign-up flow (`Node::settle_sign_ups`): each recorded
     /// invite (`Orgs::unbinding`) with when this node may try it next.
     sign_ups_settling: Mutex<HashMap<String, tokio::time::Instant>>,
-    /// Apps whose replicas this node is moving now ([`Node::begin_move`]).
+    /// The app groups kept here though the app's record names other nodes, each with when this
+    /// node may ask its leader again ([`Node::out_of`]).
+    copies_kept: Mutex<HashMap<GroupId, tokio::time::Instant>>,
+    /// The group each app under restore left, for its seed to read ([`left_groups`]).
+    left_groups: left_groups::LeftGroups,
+    /// The groups found on disk at the start and not running yet ([`Node::start_stored_groups`]).
+    stored_groups: Mutex<BTreeSet<GroupId>>,
+    /// Apps whose replicas this node is moving or restoring now ([`Node::begin_move`]).
     moving: Mutex<HashSet<String>>,
+    /// The moves waiting in the organizations led here ([`Node::end_left_moves`]).
+    moves_seen: Mutex<BTreeMap<(crate::types::OrgId, String), org_moves::Seen>>,
+    /// Apps this node runs an upgrade of now ([`Node::begin_upgrade`]).
+    upgrading: Mutex<HashSet<String>>,
     /// The restores under way here, so one that stopped is taken up again
     /// ([`Node::resume_restore`]).
     seeding: restore::Seeding,
     /// Per account, the turn to make an API key on this node ([`Node::api_key_turn`]).
     api_key_turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    /// A promotion of learners to system voters is under way.
-    promoting: std::sync::atomic::AtomicBool,
+    /// The turn to change the system group's members, held by one promotion or removal at a
+    /// time; in it, what [`Node::finish_removals`] keeps between its passes.
+    members_turn: Arc<tokio::sync::Mutex<RemovalPasses>>,
+    /// The system index this node had applied when a peer last said that it was removed, plus
+    /// one; `0`: none said so ([`Node::told_removed`]).
+    removed_at: std::sync::atomic::AtomicU64,
+    /// When this node last asked the others whether it is one of them, and how often it did
+    /// ([`Node::ask_whether_removed`]).
+    asked_removed: Arc<tokio::sync::Mutex<(Option<tokio::time::Instant>, usize)>>,
     /// The system leader's bookkeeping for the cluster version
     /// ([`Node::raise_cluster_version`]).
     cluster_version: Mutex<cluster_version::Raising>,
@@ -890,22 +1071,27 @@ pub struct Node {
     /// tasks the node spawns for one item ([`Node::spawn_until_stopped`]) end on it, so none
     /// holds the node, and with it the store and its lock, past the stop.
     pub(crate) stopping: tokio_util::sync::CancellationToken,
+    /// Cancelled once a stop ended the groups. Not `stopping`: open requests still write then.
+    pub(crate) groups_stopped: tokio_util::sync::CancellationToken,
     /// This node, for what a run is handed (its blob host).
     this: Mutex<Weak<Node>>,
     /// The rollback counter's checkpoints (`rollback`), when this node has one.
     pub checkpoints: Option<Arc<crate::rollback::Checkpoints>>,
     /// The system group's read-index rounds, shared by concurrent `sys_fresh`.
     sys_reads: ReadRounds,
-    /// The operator's choice of the app groups' read lease (`Config::app_read_lease`):
-    /// `None` is `auto`, on only while every node's clock is one its host cannot slow
-    /// (`Node::clocks_trusted`).
+    /// The rounds on root that refusals of peers wait for (`Node::caught_up_to_refuse`).
+    refusal_rounds: PacedRounds,
+    /// The operator's choice of the app groups' read lease; `None` is `auto`.
     app_read_lease: Option<bool>,
-    /// Each registered node's answer to `internal/clock` (its clock source is `tsc`), and
-    /// when it was asked: what `auto` decides the read lease by.
-    clock_sources: Mutex<HashMap<NodeId, (bool, tokio::time::Instant)>>,
+    /// Each asked node's last answer to `internal/clock`.
+    clock_sources: Mutex<HashMap<NodeId, ClockAnswer>>,
+    /// The last pass's [`Node::untrusted_clocks`]; `None` before it, or if the operator decides.
+    lease_blockers: Mutex<Option<BTreeMap<NodeId, &'static str>>>,
     /// Each app group's read-index rounds: strong views that arrive together share one
     /// leadership confirmation (`Node::app_round`).
     app_reads: Mutex<HashMap<GroupId, Arc<ReadRounds>>>,
+    /// The same for the event streams that ask for an app's newest entry (`Node::newest_entry`).
+    newest_reads: Mutex<HashMap<GroupId, Arc<ReadRounds>>>,
     /// Read-index rounds this node began on the system group
     /// (`calimero_system_read_rounds_total`).
     pub sys_rounds: std::sync::atomic::AtomicU64,
@@ -925,6 +1111,8 @@ pub struct Node {
     /// Segments the apps hosted here list that this node did not hold at its last completed repair
     /// pass (`calimero_segments_missing`).
     pub segments_missing: std::sync::atomic::AtomicU64,
+    /// The differences between apps' replicas stored here ([`Node::note_difference`]).
+    differences: difference::Differences,
     /// Per-app usage of the runs this node made, for `/metrics` ([`crate::usage`]).
     pub usage: Usage,
     /// The outbound requests this node's runs made, per instance, for the
@@ -954,9 +1142,10 @@ pub(crate) struct FamilyCounts {
 struct ReadRounds {
     /// Rounds begun so far.
     begun: std::sync::atomic::AtomicU64,
-    /// The last round that finished, the index it named, and when it finished
-    /// (for the read-index lease, `Config::sys_read_lease`).
-    finished: Mutex<(u64, Option<u64>, Option<tokio::time::Instant>)>,
+    /// The last round that finished, the index it named, and when it began: the lease
+    /// (`Config::sys_read_lease`) counts from there, as its index can be that old. `None`: the
+    /// clock could not be read, and the round gives no lease.
+    finished: Mutex<(u64, Option<u64>, Option<LeaseTime>)>,
     /// Held for the length of a round.
     turn: tokio::sync::Mutex<()>,
 }
@@ -977,18 +1166,65 @@ impl ReadRounds {
             .finished
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let leased = index.is_some() && !lease.is_zero() && at.is_some_and(|t| t.elapsed() < lease);
+        let runs = |at| lease_clock().is_some_and(|now| now < at + lease);
+        let leased = index.is_some() && !lease.is_zero() && at.is_some_and(runs);
         if round > arrived || leased {
             return index;
         }
         let round = self.begun.fetch_add(1, Ordering::SeqCst) + 1;
+        let began = lease_clock();
         let index = read.await;
         *self
             .finished
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            (round, index, Some(tokio::time::Instant::now()));
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = (round, index, began);
         index
+    }
+}
+
+/// The index a peer answers `internal/app/index` for `group`; none if it names another group. A
+/// peer of an earlier release names none.
+fn index_of(answer: &Value, group: GroupId) -> Option<u64> {
+    let same = answer["group"].as_u64().is_none_or(|g| g == group);
+    answer["index"].as_u64().filter(|_| same)
+}
+
+/// `group`'s rounds of `all`.
+fn rounds_of(all: &Mutex<HashMap<GroupId, Arc<ReadRounds>>>, group: GroupId) -> Arc<ReadRounds> {
+    let mut rounds = all
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Arc::clone(rounds.entry(group).or_default())
+}
+
+/// [`ReadRounds`] that begin at least [`REFUSAL_ROUND_EVERY`] apart.
+#[derive(Default)]
+struct PacedRounds {
+    rounds: ReadRounds,
+    /// When the next round may begin. Read and set only by the caller whose turn it is.
+    next: Mutex<Option<tokio::time::Instant>>,
+}
+
+impl PacedRounds {
+    /// The index of a round begun after this caller arrived ([`ReadRounds::round`]).
+    async fn round<F>(&self, read: F) -> Option<u64>
+    where
+        F: Future<Output = Option<u64>>,
+    {
+        let next = || {
+            self.next
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let paced = async {
+            let due = *next();
+            if let Some(due) = due {
+                tokio::time::sleep_until(due).await;
+            }
+            *next() = Some(tokio::time::Instant::now() + REFUSAL_ROUND_EVERY);
+            read.await
+        };
+        self.rounds.round(Duration::ZERO, Box::pin(paced)).await
     }
 }
 
@@ -1020,13 +1256,57 @@ async fn led_read_index(g: &Group<SystemMachine>, rounds: &ReadRounds) -> Result
     }
 }
 
-/// What a tenant group's backup holds that root's mirror does not: its pending
-/// invites (by key) and the proofs it used.
-pub(crate) type TenantRestore = (Vec<(String, crate::types::Invite)>, Vec<String>);
+/// When a warning every pass would repeat is due: after a wait, then at intervals that double
+/// from [`Repeated::FIRST`] to [`Repeated::MOST`].
+#[derive(Default)]
+struct Repeated {
+    next: Option<tokio::time::Instant>,
+    gap: Duration,
+}
+
+impl Repeated {
+    const FIRST: Duration = Duration::from_secs(30);
+    const MOST: Duration = Duration::from_secs(3600);
+
+    fn due(&mut self, now: tokio::time::Instant, wait: Duration) -> bool {
+        if now < *self.next.get_or_insert(now + wait) {
+            return false;
+        }
+        self.gap = (self.gap * 2).clamp(Self::FIRST, Self::MOST);
+        self.next = Some(now + self.gap);
+        true
+    }
+}
 
 /// Raft RPCs to peers, over their sealed channels.
 struct PeerTransport {
     node: Mutex<Weak<Node>>,
+}
+
+impl PeerTransport {
+    /// Runs `send` until the node stopped its groups: a peer that takes a message and does not answer
+    /// would hold the node, and with it the store.
+    fn while_groups_run<T: Send + 'static, F>(
+        &self,
+        send: impl FnOnce(Arc<Node>) -> F,
+    ) -> BoxFuture<Result<T, String>>
+    where
+        F: Future<Output = Result<T, String>> + Send + 'static,
+    {
+        const STOPPED: &str = "node is shutting down";
+        let Some(node) = self.node.lock().ok().and_then(|n| n.upgrade()) else {
+            return Box::pin(std::future::ready(Err(STOPPED.to_owned())));
+        };
+        let stopped = node.groups_stopped.clone();
+        let send = send(node);
+        Box::pin(async move {
+            tokio::select! {
+                biased;
+                () = stopped.cancelled() => Err(STOPPED.to_owned()),
+                answer = send => answer,
+            }
+        })
+    }
 }
 
 impl Transport for PeerTransport {
@@ -1037,9 +1317,7 @@ impl Transport for PeerTransport {
         group: GroupId,
         request: RpcRequest,
     ) -> BoxFuture<Result<RpcResponse, String>> {
-        let node = self.node.lock().ok().and_then(|n| n.upgrade());
-        Box::pin(async move {
-            let node = node.ok_or("node is shutting down")?;
+        self.while_groups_run(move |node| async move {
             // The id decides where it goes: the membership's address is only a hint.
             let addr = node
                 .replica_addr(target)
@@ -1072,9 +1350,7 @@ impl Transport for PeerTransport {
         _addr: String,
         items: Vec<(GroupId, RpcRequest)>,
     ) -> BoxFuture<Result<Vec<Result<RpcResponse, String>>, String>> {
-        let node = self.node.lock().ok().and_then(|n| n.upgrade());
-        Box::pin(async move {
-            let node = node.ok_or("node is shutting down")?;
+        self.while_groups_run(move |node| async move {
             let addr = node
                 .replica_addr(target)
                 .ok_or_else(|| format!("node {target} is not a node of this cluster"))?;
@@ -1142,6 +1418,9 @@ fn batch_answers(
 pub const COMPONENT_REFUSES: &str =
     "this app is a component: its calls are not the node's own commands";
 
+/// What a replica whose app has not started yet answers a view or a command.
+pub const NOT_STARTED: &str = "the app has not started yet";
+
 /// The error of a call a read-only member made that would have written.
 pub const READ_ONLY: &str = "read-only in this team: the call would write";
 
@@ -1152,6 +1431,8 @@ pub enum PeerBlobs {
     Accept,
     /// Answers `503` without storing.
     Refuse,
+    /// Answers `503` to a segment, and stores any other blob.
+    RefuseSegments,
     /// Stores, then answers `503`: a peer that holds the bytes but is not counted.
     StoreThenFail,
     /// Waits this many milliseconds before it stores a segment: a slow replica.
@@ -1165,23 +1446,109 @@ pub enum PeerBlobs {
 /// What a view forwarded to a peer answers when the peer did not serve it. A peer's refusal
 /// (a 4xx: the caller may not read the app, the app is gone) is final and passes through, as
 /// [`Node::call`] passes a peer's refusal through, so `Node::view` does not retry it until its
-/// attempts run out. Anything else (no answer, a 5xx, a peer that does not lead now, `421`, or
-/// is busy, `429`) is `UNAVAILABLE`, which `Node::view` retries to ride out an election.
+/// attempts run out. So does the answer of a peer that already waited to catch up. Anything else
+/// (no answer, a 5xx, a peer that does not lead now, `421`, or is busy, `429`) is `UNAVAILABLE`,
+/// which `Node::view` retries to ride out an election. So is `UNSUPPORTED_ENGINE`: only
+/// components' views are passed on, so the peer's copy is empty.
 fn forwarded_view_error(e: eyre::Report) -> ApiError {
     match e.downcast::<ApiError>() {
+        Ok(api) if api.code == "UNSUPPORTED_ENGINE" => ApiError::unavailable(&api.message),
         Ok(api) if (400..500).contains(&api.status) && !matches!(api.status, 421 | 429) => api,
+        Ok(api) if api.code == NOT_CAUGHT_UP => api,
         Ok(api) => ApiError::unavailable(&api.message),
         Err(e) => ApiError::unavailable(&e.to_string()),
     }
 }
 
+/// Whether `a` is what a peer on an earlier release answers a component's command from an empty
+/// copy, as an app of the removed engine.
+fn from_empty_copy(a: &Applied) -> bool {
+    matches!(a.status, Status::AppError) && a.error.as_str() == Some(crate::app::WASMER_GONE)
+}
+
+/// Whether `g`'s copy can answer now: it is the leader's, or a voter's that holds the app's state,
+/// and no install of a snapshot holds it. A node joining the group has part of it until it is made
+/// a voter.
+fn has_copy(g: &Group<AppMachine>) -> bool {
+    let holds = || g.applied() > 0 && g.read_local(|m, _| m.component_bundle().is_some());
+    !g.installing() && (g.status().is_leader || (g.leads_or_applied_as_voter() && holds()))
+}
+
+/// The index of `g`'s state itself: [`Group::applied`] follows an install only once its file is
+/// kept, after the state can be read.
+fn applied_here<M: calimero_log::Machine>(g: &Group<M>) -> u64 {
+    g.read_local(|_, applied| applied)
+}
+
+/// `replicas` but `me`: the leader first, then the voters, each in the order listed.
+fn pass_on_order(
+    replicas: &[NodeId],
+    me: NodeId,
+    leader: Option<NodeId>,
+    voters: &[NodeId],
+) -> Vec<NodeId> {
+    let mut order: Vec<NodeId> = replicas.iter().copied().filter(|r| *r != me).collect();
+    order.sort_by_key(|r| (Some(*r) != leader, !voters.contains(r)));
+    order
+}
+
 /// How long a forwarded call or read waits for the leader before retrying.
 pub const FORWARD_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a backup, an export or a restore point waits for a sealed file of a group's state:
+/// this, and the time the state takes at [`SEAL_BYTES_PER_SEC`], well under what a disk does.
+const SEAL_WAIT: Duration = Duration::from_secs(60);
+const SEAL_BYTES_PER_SEC: u64 = 20 * 1024 * 1024;
+const SEAL_WAIT_UNKNOWN: Duration = Duration::from_secs(600); // a state still being counted
+
+fn seal_wait(state_bytes: Option<u64>) -> Duration {
+    state_bytes.map_or(SEAL_WAIT_UNKNOWN, |bytes| {
+        SEAL_WAIT + Duration::from_secs(bytes / SEAL_BYTES_PER_SEC)
+    })
+}
 
 /// How long a node keeps a tenant group it is no longer meant to hold (`Node::meant_to_hold`)
 /// before it drops its copy: long enough that a move of the group's voters, or of an app's
 /// replicas, settles in between, so a copy is not dropped and caught up again in a turn.
 pub const TENANT_DROP_GRACE: Duration = Duration::from_secs(10);
+
+/// How long a founding node leads with no founder before it warns: the founder's genesis takes a
+/// moment.
+const UNFOUNDED_WAIT: Duration = Duration::from_secs(30);
+
+/// How many app groups a node asks another one about at a time, how long it waits for the answer,
+/// and how long it keeps a copy before it asks again ([`Node::out_of`]).
+pub(crate) const MEMBERS_PER_ASK: usize = 256;
+const MEMBERS_WAIT: Duration = Duration::from_secs(1);
+const ASK_AGAIN: Duration = Duration::from_secs(5);
+
+/// How long a node a move brings back waits for the group's leader before it may stand again.
+const LEADER_HEARD_WITHIN: Duration = Duration::from_secs(10);
+
+/// How often a node says that it leads an app's group whose record names other nodes.
+const WARN_UNNAMED_EVERY: Duration = Duration::from_secs(60);
+
+/// How long one pass goes on deleting copies, each asked about once more; the next goes on.
+const REMOVE_COPIES_FOR: Duration = Duration::from_secs(10);
+
+/// An app group's voters and learners, with whether each votes (`Group::confirmed_members`).
+pub(crate) type Members = BTreeMap<NodeId, bool>;
+
+/// Whether leaders' answers about a group say that `me` is out of it: at least one, all the same,
+/// and with a node this copy `knows` as a member, or another group of the same id answered. `None`
+/// is a copy without a log.
+fn says_out<'a>(
+    me: NodeId,
+    knows: Option<&BTreeSet<NodeId>>,
+    said: impl Iterator<Item = &'a Members>,
+) -> bool {
+    let said: BTreeSet<_> = said.collect();
+    let of_it = |m: &Members| knows.is_none_or(|knows| m.keys().any(|id| knows.contains(id)));
+    said.len() == 1 && (said.iter()).all(|m| !m.contains_key(&me) && of_it(m))
+}
+
+/// How long a new organization's tenant group's picked founder has to record its voters
+/// (`FoundGroup`) before another of them does.
+pub const FOUNDER_HEAD_START: Duration = Duration::from_millis(500);
 
 /// How long a read of what an app holds waits for its leader to answer, an election included.
 pub const LEADER_ANSWER_WAIT: Duration = Duration::from_secs(5);
@@ -1190,8 +1557,16 @@ pub const LEADER_ANSWER_WAIT: Duration = Duration::from_secs(5);
 /// leader answered one.
 pub const SYS_FRESH_RETRY: Duration = Duration::from_millis(100);
 
-/// How often a node asks each other node for its clock source (`Node::clocks_trusted`).
-pub const CLOCK_ASK_EVERY: Duration = Duration::from_secs(60);
+/// How often a wait for an organization's log looks whether the organization left this node: long
+/// enough for a new voter, which root does not name yet, to be sent what it waits for.
+const LEFT_CHECK: Duration = Duration::from_millis(500);
+
+/// The least time between two rounds on root this node begins before it refuses its peers
+/// (`Node::caught_up_to_refuse`).
+pub const REFUSAL_ROUND_EVERY: Duration = Duration::from_millis(200);
+
+/// What a node answers a caller that was removed from the cluster.
+pub const CALLER_REMOVED: &str = "CALLER_REMOVED";
 
 /// How long a system write may take, election and forwarding included, before
 /// it answers `503 UNAVAILABLE`. A system group that cannot commit (too few
@@ -1209,15 +1584,77 @@ pub const SYSTEM_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// before its own commit. A write past it may still commit: the caller retries with the same
 /// idempotency key, or a later pass redoes the step from state.
 pub const APP_WRITE_TIMEOUT: Duration = Duration::from_secs(20);
+const TAKE_OUT_WITHIN: Duration = Duration::from_secs(5); // see [`take_out_deadline`]
+
+/// How long a token refresh may take, all its writes and waits included: under the 30 s at which
+/// the proxy in front of merod cuts it off, which would lose the token it made.
+pub(crate) const REFRESH_TIMEOUT: Duration = Duration::from_secs(25);
+
+/// The least time a refresh's write is begun with ([`Node::sys_write_by`]).
+const LEAST_WRITE_TIME: Duration = Duration::from_secs(2);
+
+/// Whether a refresh that ends `by` has the time to begin a write.
+pub(crate) fn time_to_write(by: tokio::time::Instant) -> bool {
+    tokio::time::Instant::now() + LEAST_WRITE_TIME <= by
+}
+
+/// The refusals of a session's writes that the log itself decided, by their code: any other
+/// answer to one leaves it undecided.
+const LOG_REFUSALS: [&str; 2] = [
+    crate::system::codes::REJECTED,
+    crate::system::codes::REFRESH_EXCHANGED,
+];
+
+/// The one task opening a session group on a node for the refreshes that wait for it.
+struct Opening {
+    node: Arc<Node>,
+    k: u32,
+}
+
+impl Opening {
+    /// `None` while another opens group `k`.
+    fn begin(node: Arc<Node>, k: u32) -> Option<Self> {
+        let first = node
+            .openings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(k);
+        first.then(|| Self { node, k })
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        let _was = self
+            .node
+            .openings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.k);
+    }
+}
+
+/// How long one reconcile pass waits for a placed group's new voters to catch up. They stay
+/// learners after it, and the next pass looks again.
+const PLACED_CATCH_UP: Duration = Duration::from_secs(1);
 
 /// The deadline of a system-family write made now ([`SYSTEM_WRITE_TIMEOUT`]).
 pub(crate) fn system_write_deadline() -> calimero_log::Deadline {
     tokio::time::Instant::now() + SYSTEM_WRITE_TIMEOUT
 }
 
+/// The longest an app's replicas are asked for its stored bytes: past one that does not answer.
+const STATS_WAIT: Duration = Duration::from_secs(2 * FORWARD_TIMEOUT.as_secs());
+
 /// The deadline of an app-group write made now ([`APP_WRITE_TIMEOUT`]).
 pub(crate) fn app_write_deadline() -> calimero_log::Deadline {
     tokio::time::Instant::now() + APP_WRITE_TIMEOUT
+}
+
+/// The deadline of taking the nodes a move dropped out of the app's group: a move that is done
+/// answers after it, and the group's leader tries again later.
+pub(crate) fn take_out_deadline() -> calimero_log::Deadline {
+    tokio::time::Instant::now() + TAKE_OUT_WITHIN
 }
 
 /// How long root's leader leaves a recorded sign-up to its own request before it drives the
@@ -1238,10 +1675,90 @@ pub(crate) fn require_caught_up(fresh: bool) -> Result<(), ApiError> {
     if fresh {
         Ok(())
     } else {
-        Err(ApiError::unavailable(
-            "this node could not catch up with the cluster; try again",
-        ))
+        Err(behind())
     }
+}
+
+/// The answer of a node that could not catch up in time to judge a request itself.
+pub(crate) fn behind() -> ApiError {
+    ApiError::unavailable_now(BEHIND)
+}
+
+/// What an upgrade run is told of an app it upgraded already (`RUN_UPGRADED`): done, no failure.
+pub(crate) fn run_upgraded() -> ApiError {
+    ApiError::new(409, RUN_UPGRADED, crate::system::RUN_MOVED_APP)
+}
+
+/// Which releases of a package [`Node::package_used_now`] judges: any one, the named one, or every
+/// one root's mirror shows the account.
+#[derive(Clone, Copy)]
+pub(crate) enum Releases<'a> {
+    Any,
+    Named(&'a str),
+    Shown,
+}
+
+/// A wait to catch up on a system-family group: root, an organization's (`tenant`) or a session
+/// group. One that fails, or is dropped by a caller that waits no longer, is counted and names its
+/// group in the log.
+struct CatchUp {
+    family: &'static str,
+    group: GroupId,
+    done: bool,
+}
+
+impl CatchUp {
+    fn on(tenant: Option<GroupId>) -> Self {
+        Self {
+            family: tenant.map_or("root", |_| "tenant"),
+            group: tenant.unwrap_or(SYSTEM_GROUP),
+            done: false,
+        }
+    }
+
+    /// ... on session group `k`.
+    fn on_session(k: u32) -> Self {
+        Self {
+            family: "session",
+            group: crate::system::shard::session_group(k),
+            done: false,
+        }
+    }
+
+    fn ended(mut self, caught_up: bool) -> bool {
+        self.done = caught_up;
+        caught_up
+    }
+}
+
+impl Drop for CatchUp {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        let Self { family, group, .. } = *self;
+        crate::metrics::catch_up_failed(family);
+        debug!(family, group, "did not catch up with the group in time");
+    }
+}
+
+/// The code of a replica that waited to catch up and did not ([`not_caught_up`]).
+pub(crate) const NOT_CAUGHT_UP: &str = "NOT_CAUGHT_UP";
+
+/// The code an upgrade run knows an app it upgraded already by ([`run_upgraded`]).
+pub(crate) const RUN_UPGRADED: &str = "RUN_UPGRADED";
+
+/// How long the replica this node knows as an app's leader is asked alone for the newest entry.
+const KNOWN_LEADER_WAIT: Duration = Duration::from_secs(1);
+
+/// Why a replica that lags refuses to judge a request.
+const BEHIND: &str = "this node could not catch up with the cluster; try again";
+const ANOTHER_GROUP: &str = "an undo or a restore moves the app to a new group; try again";
+
+/// [`require_caught_up`] for a request another node may have forwarded here: under a code the
+/// node that forwarded it answers at once, where it would try `UNAVAILABLE` again.
+pub(crate) fn not_caught_up() -> ApiError {
+    ApiError::new(503, NOT_CAUGHT_UP, BEHIND)
 }
 
 /// How long a session revocation a session group did not take is tried again in the
@@ -1262,6 +1779,11 @@ const _: () = {
     assert!(limits::MAX_ENTRY_BYTES == calimero_app_host::MAX_ENTRY_BYTES);
     assert!(limits::MAX_SEALED_BYTES == calimero_sealed::server::MAX_SEALED_BYTES);
     assert!(limits::MAX_BLOB_BYTES == MAX_BLOB_BYTES);
+    // An append, which carries its entries as base64, fits one sealed request.
+    assert!(calimero_log::MAX_ENTRY_BYTES < calimero_log::MAX_APPEND_BYTES);
+    assert!(calimero_log::MAX_APPEND_BYTES < MAX_BLOB_BYTES);
+    // An append left open does not outlast the wait for the store to close at a stop.
+    assert!(calimero_log::MAX_APPEND_TIME.as_millis() < crate::STOP_WAIT.as_millis());
 };
 
 /// Run one step of a reconcile pass for at most [`SYSTEM_WRITE_TIMEOUT`]; `None` if cut short.
@@ -1316,6 +1838,13 @@ pub(crate) fn file_too_large() -> ApiError {
             calimero_app_host::MAX_FILE_BYTES >> 20
         ),
     )
+}
+
+/// `401 UNAUTHENTICATED` for a visitor whose public link no longer admits visitors (revoked,
+/// expired or turned off), judged on fresh state after its credential was taken
+/// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+pub(crate) fn link_no_longer_admits() -> ApiError {
+    ApiError::unauthenticated("this public link no longer admits visitors")
 }
 
 pub(crate) fn part_too_large() -> ApiError {
@@ -1390,9 +1919,9 @@ impl Node {
     /// Open storage, start the system group and every app group this node hosts.
     ///
     /// Everything the cluster shares or keeps across releases is keyed by
-    /// `cluster_key` (K_c, `cluster_key::resolve`), not by this release's K_r.
-    pub async fn start(config: Config, cluster_key: [u8; 32]) -> eyre::Result<Arc<Self>> {
-        check_sys_read_lease(config.sys_read_lease, &config.raft)?;
+    /// `held` (K_c, `cluster_key::resolve`), not by this release's K_r.
+    pub async fn start(config: Config, held: ClusterKey) -> eyre::Result<Arc<Self>> {
+        let cluster_key = held.key;
         std::fs::create_dir_all(&config.data_dir)?;
         crate::api::clear_leftovers(&config.data_dir);
         remove_old_search_indexes(&config.data_dir);
@@ -1408,6 +1937,11 @@ impl Node {
             Arc::clone(&peer_transport) as Arc<dyn Transport>,
             config.raft.clone(),
         )?;
+        // Before anything that may refuse this start: with the key saved and no record, no later
+        // start would found the cluster.
+        if let Some(how) = held.founds {
+            disk::Disk::of(&engine).put_node_meta(FOUNDING_ROW, &how)?;
+        }
         // Before any group starts: a store older than mero-kms has seen
         // never serves (`rollback`).
         let checkpoints = match &config.rollback {
@@ -1474,16 +2008,23 @@ impl Node {
         let secret_ceilings = Arc::new(crate::secret_use::Ceilings::new(Arc::new(
             crate::secret_use::SystemLedger(Arc::clone(&system)),
         )));
+        let differences = difference::Differences::load(&engine)?;
         let node = Arc::new(Self {
             cluster_secret: cluster_secret(&cluster_key, &config.cluster),
+            cluster_identity: crate::backup::cluster_identity_key(&cluster_key)
+                .verifying_key()
+                .to_bytes(),
             cluster_key,
             key_releases: tokio::sync::Semaphore::new(crate::api::MAX_CONCURRENT_KEY_RELEASES),
+            key_requests: tokio::sync::Semaphore::new(crate::api::MAX_HELD_KEY_REQUESTS),
             config,
             engine: Arc::clone(&engine),
             system,
             tenants: RwLock::new(HashMap::new()),
             sessions: RwLock::new(BTreeMap::new()),
-            tenant_restores: Mutex::new(BTreeMap::new()),
+            restoring_system: tokio::sync::Mutex::new(()),
+            founding_warning: Mutex::new(Repeated::default()),
+            founding_error: Mutex::default(),
             registries_checked: Mutex::new(HashMap::new()),
             accounts_checked: Mutex::new(HashMap::new()),
             session_reads: (0..crate::system::shard::SESSION_SHARDS)
@@ -1493,8 +2034,17 @@ impl Node {
             leader_indexes: read_index::LeaderIndexes::default(),
             org_leaders: org_read::OrgLeaders::default(),
             founding_seen: Mutex::default(),
+            openings: Mutex::default(),
             unmeant_since: Mutex::default(),
+            kept_tenants: Mutex::default(),
             backing_up: tokio::sync::Mutex::new(()),
+            backup_asked: tokio::sync::Mutex::new(()),
+            builds: crate::backup::build::Builds::default(),
+            unkept_builds: Mutex::default(),
+            backups_checked: Mutex::new(None),
+            backup_files: backup_files::BackupFiles::default(),
+            clean_up: clean_up::CleanUp::default(),
+            pieces: pieces::Pieces::default(),
             placing: tokio::sync::Mutex::new(()),
             inflight,
             apps: RwLock::new(HashMap::new()),
@@ -1505,7 +2055,15 @@ impl Node {
                 component::MAX_PENDING_FILE_BYTES,
             )),
             pinned_segments: Arc::default(),
+            newly_listed: Arc::default(),
+            placed: component::Placed::default(),
+            late_replicas: component::LateReplicas::default(),
             segment_sweep: Mutex::default(),
+            files_checks: Mutex::default(),
+            check_turns: tokio::sync::Semaphore::new(restore_points::CHECKS_AT_ONCE),
+            state_segments: Mutex::default(),
+            kept_secrets: Mutex::default(),
+            unneeded_secrets: Mutex::default(),
             uploads: component::Uploads::default(),
             blob_guards: Arc::default(),
             api_limits: crate::api::ApiLimits::new(sign_up_limit),
@@ -1515,11 +2073,13 @@ impl Node {
             id_seqs: Mutex::new(HashMap::new()),
             ticking: Mutex::new(HashSet::new()),
             swept: Mutex::new(HashMap::new()),
+            backups_written: crate::last_written::LastWritten::default(),
             peer_usage: Mutex::default(),
             xcall_retry: Mutex::new(HashMap::new()),
             delivery_retry: Mutex::new(HashMap::new()),
             actions_running: Mutex::new(crate::component::action::Runner::default()),
             action_retry: Mutex::new(HashMap::new()),
+            actions_starting: Mutex::new(HashSet::new()),
             action_slots: Arc::new(tokio::sync::Semaphore::new(
                 crate::component::action::MAX_ACTION_WORKERS,
             )),
@@ -1544,10 +2104,17 @@ impl Node {
             account_grants: crate::account_page::ManageGrants::default(),
             joining: Mutex::default(),
             sign_ups_settling: Mutex::default(),
+            copies_kept: Mutex::default(),
+            left_groups: Mutex::default(),
+            stored_groups: Mutex::new(engine.stored_groups()?),
             moving: Mutex::default(),
+            moves_seen: Mutex::default(),
+            upgrading: Mutex::default(),
             seeding: restore::Seeding::default(),
             api_key_turns: Mutex::default(),
-            promoting: std::sync::atomic::AtomicBool::new(false),
+            members_turn: Arc::default(),
+            removed_at: std::sync::atomic::AtomicU64::new(0),
+            asked_removed: Arc::default(),
             cluster_version: Mutex::default(),
             auto_updates: auto_updates::AutoUpdates::default(),
             peer_runtimes: Mutex::default(),
@@ -1555,20 +2122,25 @@ impl Node {
             compute: component::ComputeState::default(),
             runs_kick: Arc::new(tokio::sync::Notify::new()),
             sys_reads: ReadRounds::default(),
+            refusal_rounds: PacedRounds::default(),
             app_read_lease,
             clock_sources: Mutex::default(),
+            lease_blockers: Mutex::default(),
             app_reads: Mutex::default(),
+            newest_reads: Mutex::default(),
             sys_rounds: std::sync::atomic::AtomicU64::new(0),
             sys_checks: std::sync::atomic::AtomicU64::new(0),
             app_read_rounds: std::sync::atomic::AtomicU64::new(0),
             replica_strong_views: std::sync::atomic::AtomicU64::new(0),
             conflicts: std::sync::atomic::AtomicU64::new(0),
             segments_missing: std::sync::atomic::AtomicU64::new(0),
+            differences,
             usage: Usage::default(),
             outbound_audit: Arc::default(),
             secret_ceilings,
             starting: tokio::sync::Mutex::new(()),
             stopping: tokio_util::sync::CancellationToken::new(),
+            groups_stopped: tokio_util::sync::CancellationToken::new(),
             this: Mutex::new(Weak::new()),
             checkpoints,
         });
@@ -1586,25 +2158,49 @@ impl Node {
             })
         });
 
-        if node.config.bootstrap {
-            // Founding the cluster again from its backups, the founder forms
-            // the system group alone and seeds it (`restore::refound`); the
-            // other nodes join as registered learners, as added nodes do.
-            let refounding =
-                node.config.restore_from.is_some() || node.config.recover_from.is_some();
-            let voters = match refounding {
-                true => node
-                    .config
-                    .peers
-                    .iter()
-                    .filter(|(id, _)| **id == node.config.node_id)
-                    .map(|(id, addr)| (*id, addr.clone()))
-                    .collect(),
-                false => node.config.peers.clone(),
-            };
+        let formed = node.system.raft().is_initialized().await?;
+        let founds = if formed { None } else { node.founds(&held)? };
+        if let Some(how) = founds {
+            // Founding the cluster again, the founder forms the system group
+            // alone and seeds it (`restore::refound`); the other nodes join as
+            // registered learners, as added nodes do.
+            let mut voters = node.config.peers.clone();
+            if how != Founding::New {
+                voters.retain(|id, _| *id == node.config.node_id);
+            }
+            #[cfg(feature = "testing")]
+            crate::testing::founding_reached(&node.config.data_dir, "noted").await?;
             node.system.initialize(voters).await?;
         }
         Ok(node)
+    }
+
+    /// How this start founds a cluster, on a node whose system group is not formed; `None`: it
+    /// joins one.
+    fn founds(&self, held: &ClusterKey) -> eyre::Result<Option<Founding>> {
+        let c = &self.config;
+        match self.founding() {
+            // It made its key and gave it to no node: there is no cluster on it to join.
+            Ok(Some(how @ (Founding::New | Founding::Recovering))) => {
+                let as_before = c.bootstrap
+                    && c.restore_from.is_none()
+                    && c.recover_from.is_some() == (how == Founding::Recovering);
+                eyre::ensure!(
+                    as_before,
+                    "{} is that of a founder whose system group is not formed yet: start this node \
+                     with --bootstrap again and the options it had, or on an empty data directory",
+                    c.data_dir.display()
+                );
+                Ok(Some(how))
+            }
+            _ if c.bootstrap => held.how_it_founds(&c.data_dir).map(Some),
+            // Its key is from backups, so its cluster may run already: this node founds none.
+            Ok(Some(_)) => {
+                self.founded()?;
+                Ok(None)
+            }
+            _ => Ok(None),
+        }
     }
 
     /// K_c: the key the cluster's data, backups included, is sealed under.
@@ -1617,6 +2213,29 @@ impl Node {
     pub fn sys<R>(&self, f: impl FnOnce(&SystemState) -> R) -> R {
         self.system_shard(&crate::system::shard::ShardId::Root)
             .read_local(|m, _| f(&m.state))
+    }
+
+    /// What `read` finds in the system state, kept current until the node stops. An apply holds the
+    /// lock [`Node::sys`] waits for, so what must answer at any time only looks here.
+    pub(crate) fn live<T: Send + Sync + 'static>(
+        self: &Arc<Self>,
+        read: impl Fn(&Self) -> T + Send + 'static,
+    ) -> tokio::sync::watch::Receiver<T> {
+        let stop = self.stopping.clone();
+        let mut applied = self.system.subscribe_applied();
+        let (now, value) = tokio::sync::watch::channel(read(self));
+        let weak = Arc::downgrade(self);
+        drop(tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    () = stop.cancelled() => return,
+                    changed = applied.changed() => if changed.is_err() { return },
+                }
+                let Some(node) = weak.upgrade() else { return };
+                let _previous = now.send_replace(read(&node));
+            }
+        }));
+        value
     }
 
     /// [`Node::sys`] with the machine, for what it derives from the state
@@ -1667,13 +2286,18 @@ impl Node {
     /// `CreateOrg` commits on root), so a command routed to it finds it. Gives up
     /// at `deadline`; the write then falls back to the root group and the caller
     /// surfaces its refusal, as a system write that never found a leader does.
-    async fn await_tenant_ready(&self, org: &crate::types::OrgId, deadline: tokio::time::Instant) {
+    /// `false`: root names no such organization here, and this node could not catch up with it.
+    pub(crate) async fn await_tenant_ready(
+        &self,
+        org: &crate::types::OrgId,
+        deadline: tokio::time::Instant,
+    ) -> bool {
         // An organization root's directory does not name, once caught up, has no tenant group to
         // wait for: the command is refused as it stands, at once rather than after the deadline.
         if !self.sys(|s| s.orgs.records.contains_key(org)) {
-            let _caught_up = self.sys_fresh().await;
+            let caught_up = self.sys_fresh().await;
             if !self.sys(|s| s.orgs.records.contains_key(org)) {
-                return;
+                return caught_up;
             }
         }
         loop {
@@ -1684,7 +2308,7 @@ impl Node {
                 .get(org)
                 .is_some_and(|g| g.read_local(|m, _| m.state.orgs.records.contains_key(org)));
             if ready || tokio::time::Instant::now() >= deadline {
-                return;
+                return true;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -1707,32 +2331,70 @@ impl Node {
     /// a governance command that applies on the root group to carry
     /// (`SystemState::org_judged`;
     /// <https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
-    #[must_use]
+    /// `503` when it cannot be read as of now: apply trusts what the command carries.
     pub(crate) async fn standing(
         &self,
         org: &str,
         accounts: &[&str],
-    ) -> Option<Box<crate::types::Org>> {
+    ) -> Result<Option<Box<crate::types::Org>>, ApiError> {
+        let cut = |o: &crate::types::Org| o.standing_of(accounts.iter().copied());
+        let (standing, _) = self.org_as_of_now(org, accounts, true, cut).await?;
+        Ok(standing)
+    }
+
+    /// What `cut` keeps of organization `org`, which may hold only `accounts` of its rosters
+    /// ([`Self::standing`]). `waits`: for a leader its group does not have yet.
+    async fn org_as_of_now(
+        &self,
+        org: &str,
+        accounts: &[&str],
+        waits: bool,
+        cut: impl Fn(&crate::types::Org) -> crate::types::Org,
+    ) -> Result<(Option<Box<crate::types::Org>>, bool), ApiError> {
+        #[cfg(feature = "testing")]
+        if self
+            .probes
+            .standings_lag
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(not_caught_up());
+        }
         // A node that holds no copy of the organization asks its tenant group's leader, which
-        // answers as of a round begun after the request arrived (`node/org_read.rs`); no
-        // answer judges as no organization, never root's mirror.
+        // answers as of a round begun after the request arrived (`node/org_read.rs`), never
+        // root's mirror.
         self.await_org_placed(org).await;
         if self.reads_org_remotely(org) {
-            return self
-                .org_from_leader(org, accounts)
-                .await
-                .flatten()
-                .map(|o| Box::new(o.standing_of(accounts.iter().copied())));
+            let wait = CatchUp::on(self.tenant_group_of(org));
+            let answered = self.org_from_leader(org, accounts, waits).await;
+            require_caught_up(wait.ended(answered.is_some()))?;
+            #[cfg(feature = "testing")]
+            self.confirmed_held().await;
+            return Ok((answered.flatten().map(|o| Box::new(cut(&o))), true));
         }
         // As of a round of the organization's tenant group: a demotion committed there
         // before the request is in the standing the command carries.
-        let _fresh = self.org_fresh(org).await;
-        self.sys_org(org, |s| {
-            s.orgs
-                .records
-                .get(org)
-                .map(|o| Box::new(o.standing_of(accounts.iter().copied())))
-        })
+        require_caught_up(self.org_fresh(org).await)?;
+        Ok((self.own_copy_of(org, |o| Box::new(cut(o)))?, false))
+    }
+
+    /// [`Node::standing`] of `account`, and on `teams`, for a command that carries one only once
+    /// every node applies it ([`Feature::CarriedStandings`]): none before.
+    /// `404` for an organization that is gone, which root's copy may still hold.
+    pub(crate) async fn carried_standing(
+        &self,
+        org: &str,
+        account: &str,
+        teams: &[&crate::types::TeamId],
+    ) -> Result<Option<Box<crate::types::Org>>, ApiError> {
+        if self.feature_logged(Feature::CarriedStandings) {
+            let cut =
+                |o: &crate::types::Org| o.standing_on(account, teams.iter().map(|t| t.as_str()));
+            let (standing, _) = self.org_as_of_now(org, &[account], true, cut).await?;
+            let gone = || ApiError::not_found("no such organization");
+            standing.map(Some).ok_or_else(gone)
+        } else {
+            Ok(None)
+        }
     }
 
     /// Read with the root system state and organization `org` together: `f`
@@ -1760,13 +2422,12 @@ impl Node {
     /// to carry to root and for the gates to read through the `_with` readers
     /// (`SystemState::judged_orgs`;
     /// <https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
-    #[must_use]
     pub(crate) async fn deployment_standings(
         &self,
         accounts: &[&str],
         deployment: Option<&str>,
         also: &[&crate::system::Deployer],
-    ) -> Vec<crate::types::Org> {
+    ) -> Result<Vec<crate::types::Org>, ApiError> {
         use crate::system::Deployer;
         let (orgs, offerer) = self.sys(|s| {
             let mut owners: Vec<Deployer> = also.iter().map(|d| (*d).clone()).collect();
@@ -1796,8 +2457,9 @@ impl Node {
         });
         let judged: Vec<&str> = accounts.iter().copied().chain(offerer.as_deref()).collect();
         let standings =
-            futures_util::future::join_all(orgs.iter().map(|o| self.standing(o, &judged))).await;
-        standings.into_iter().flatten().map(|b| *b).collect()
+            futures_util::future::try_join_all(orgs.iter().map(|o| self.standing(o, &judged)))
+                .await?;
+        Ok(standings.into_iter().flatten().map(|b| *b).collect())
     }
 
     /// The organizations a release serves, each read from its own shard (its
@@ -1824,6 +2486,130 @@ impl Node {
     pub fn package_used_fresh(&self, package: &str, who: &str, frontend: bool) -> bool {
         let extra = self.release_org_view(package);
         self.sys(|s| s.package_used_with(package, who, frontend, &extra))
+    }
+
+    /// Whether `who` may use `releases` of `package` as of now: of the organizations they serve,
+    /// those root's mirror has `who` in are asked ([`Node::standing`]), one that is gone or has
+    /// `who` no more granting nothing. `503` when the others do not settle it and one did not
+    /// answer.
+    pub(crate) async fn package_used_now(
+        &self,
+        package: &str,
+        releases: Releases<'_>,
+        who: &str,
+    ) -> Result<bool, ApiError> {
+        let mut orgs: BTreeMap<crate::types::OrgId, crate::types::Org> = self.sys(|s| {
+            let serves = match releases {
+                Releases::Named(v) => (s.packages.records.get(package))
+                    .and_then(|p| p.versions.get(v))
+                    .map_or_else(Default::default, |v| v.orgs.clone()),
+                Releases::Any | Releases::Shown => s.release_serving_orgs(package),
+            };
+            let of = |o| s.orgs.records.get(o).filter(|o| o.role(who).is_some());
+            let asked = serves.iter().filter_map(of);
+            asked
+                .map(|o| (o.org_id.clone(), o.standing_of([])))
+                .collect()
+        });
+        let used = |orgs: &_| {
+            self.sys(|s| match releases {
+                Releases::Any => s.package_used_with(package, who, false, orgs),
+                Releases::Named(v) => (s.packages.records.get(package))
+                    .and_then(|p| p.versions.get(v))
+                    .is_some_and(|v| s.sees_release_from_with(v, who, false, orgs)),
+                Releases::Shown => {
+                    let mut shown = s.releases_used(package, who, false).peekable();
+                    shown.peek().is_some()
+                        && shown.all(|v| s.sees_release_from_with(v, who, false, orgs))
+                }
+            })
+        };
+        if used(&orgs) {
+            return Ok(true);
+        }
+        let accounts = &[who];
+        let asked = orgs.keys().cloned().collect::<Vec<_>>().into_iter();
+        let mut answers: futures_util::stream::FuturesUnordered<_> = asked
+            .map(|org| async move {
+                let now = self.standing(&org, accounts).await;
+                (org, now)
+            })
+            .collect();
+        let mut behind = None;
+        while let Some((org, now)) = futures_util::StreamExt::next(&mut answers).await {
+            match now {
+                Ok(Some(now)) => {
+                    let _stale = orgs.insert(org, *now);
+                    if used(&orgs) {
+                        return Ok(true);
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => behind = Some(e),
+            }
+        }
+        behind.map_or(Ok(false), Err)
+    }
+
+    /// App `app_id`'s record and its organization as `accounts` see it, both as of a round of the
+    /// organization's group begun after the call: from this node's copy, or from the group's
+    /// leader where this node holds none. `503` when neither can say.
+    pub(crate) async fn app_now(
+        &self,
+        app_id: &str,
+        accounts: &[&str],
+    ) -> Result<(AppRecord, Option<Box<crate::types::Org>>), ApiError> {
+        self.app_now_asking(app_id, accounts, None, &mut None).await
+    }
+
+    /// [`Node::app_now`], leaving in `asked` the organization whose answer it ended waiting for:
+    /// none once each had answered, untouched where root itself did not. For upgrade run `run`,
+    /// which comes back to an app and so waits for no group's first leader, an app it upgraded
+    /// already is refused ([`run_upgraded`]).
+    pub(crate) async fn app_now_asking(
+        &self,
+        app_id: &str,
+        accounts: &[&str],
+        run: Option<&str>,
+        asked: &mut Option<crate::types::OrgId>,
+    ) -> Result<(AppRecord, Option<Box<crate::types::Org>>), ApiError> {
+        let waits = run.is_none();
+        require_caught_up(self.sys_fresh().await)?;
+        let mut org = self.app(app_id).await?.org;
+        loop {
+            *asked = Some(org.clone());
+            let seen = |o: &crate::types::Org| o.as_seen_by(accounts.iter().copied());
+            let (judged, remotely) = self.org_as_of_now(&org, accounts, waits, seen).await?;
+            let (app, upgraded) = if remotely {
+                let answer = self.app_from_leader(&org, app_id, run).await;
+                let (answer, upgraded) = answer.ok_or_else(behind)?;
+                *asked = None;
+                let app = match answer {
+                    Some(app) => app,
+                    // Gone from there, which root's mirror does not show yet.
+                    None if self.feature_logged(Feature::CarriedStandings) => return Err(behind()),
+                    // The leader named none: root's mirror answers.
+                    None => self.app(app_id).await?,
+                };
+                (app, upgraded)
+            } else {
+                *asked = None;
+                if self.left_unseen(app_id) {
+                    return Err(behind());
+                }
+                let by_run = |s: &SystemState| run.is_some_and(|r| s.run_upgraded(r, app_id));
+                let upgraded = self.sys_org(&org, by_run);
+                (self.app(app_id).await?, upgraded)
+            };
+            if upgraded {
+                return Err(run_upgraded());
+            }
+            if app.org == org {
+                return Ok((app, judged));
+            }
+            // Moved meanwhile: the organization it is in now is asked.
+            org = app.org;
+        }
     }
 
     /// The organizations a deployment's serve check reads — its owner
@@ -1916,6 +2702,17 @@ impl Node {
         }
     }
 
+    /// The group on this node that takes a command of `shard`; `None` for a session's while its
+    /// group is not open here: root's, which is read in its place, would refuse it for good.
+    pub(crate) fn writes_to(
+        &self,
+        shard: &crate::system::shard::ShardId,
+    ) -> Option<Arc<Group<SystemMachine>>> {
+        let closed = matches!(shard, crate::system::shard::ShardId::Session(k)
+            if self.hosted_session(*k).is_none());
+        (!closed || !self.in_system_group()).then(|| self.system_shard(shard))
+    }
+
     /// The session group session `session` lives in, when this node hosts it;
     /// `None`: read root's copy.
     pub(crate) fn session_home(&self, session: &str) -> Option<Arc<Group<SystemMachine>>> {
@@ -1948,7 +2745,11 @@ impl Node {
     /// client's previous refresh, a moment ago), which would call it unknown.
     pub(crate) async fn refresh_fresh(&self, token: &str) -> bool {
         match crate::system::shard::refresh_shard(token) {
-            Some(k) => self.session_group_fresh_with(k, Duration::ZERO).await,
+            Some(k) => {
+                let by = tokio::time::Instant::now() + self.config.read_wait;
+                CatchUp::on_session(k).ended(self.session_group_opens(k, by).await)
+                    && self.session_group_fresh_with(k, Duration::ZERO).await
+            }
             None => self.sys_fresh_with(Duration::ZERO).await.1,
         }
     }
@@ -1987,9 +2788,11 @@ impl Node {
     /// [`Node::session_group_fresh`] with a read-index lease of `lease` (zero:
     /// a round of its own).
     async fn session_group_fresh_with(&self, k: u32, lease: Duration) -> bool {
+        let wait = CatchUp::on_session(k);
         // A system voter that has not opened the group since it started (its
         // reconcile has not run yet) opens it now, as a write does.
-        self.host_session_now(k).await;
+        self.host_session_by(k, tokio::time::Instant::now() + self.catch_up_wait())
+            .await;
         let Some(g) = self.hosted_session(k) else {
             return false;
         };
@@ -1997,26 +2800,15 @@ impl Node {
             return false;
         };
         // A replica that knows no leader yet (this node just restarted, or the
-        // group is electing) tries again until `read_wait`, as root's rounds do
+        // group is electing) tries again until its wait is over, as root's rounds do
         // (`Node::sys_caught_up`): answering "behind" at once fails a refresh
         // the group could serve a moment later.
-        let deadline = tokio::time::Instant::now() + self.config.read_wait;
+        let deadline = tokio::time::Instant::now() + self.catch_up_wait();
         loop {
-            let read = async {
-                match g.read_strong(|_, applied| applied).await {
-                    Ok(i) => Some(i),
-                    Err(WriteError::NotLeader {
-                        leader: Some((id, addr)),
-                    }) if id != self.config.node_id && !addr.is_empty() => {
-                        self.leader_index(&addr, read_index::IndexOf::Session { shard: k })
-                            .await
-                    }
-                    Err(_) => None,
-                }
-            };
+            let read = self.index_of_leader(&g, read_index::IndexOf::Session { shard: k });
             let index = rounds.round(lease, Box::pin(read)).await;
             if let Some(i) = index {
-                return g.wait_applied(i, self.config.read_wait).await;
+                return wait.ended(g.wait_applied(i, self.catch_up_wait()).await);
             }
             if tokio::time::Instant::now() >= deadline {
                 return false;
@@ -2064,11 +2856,26 @@ impl Node {
         )
     }
 
+    /// Test hook: this node reports to root what it holds of organization `org`'s tenant group,
+    /// as after any write of it.
+    #[cfg(feature = "testing")]
+    pub async fn report_org(&self, org: &str) {
+        self.remirror(org).await;
+    }
+
+    /// Test hook: the read-index rounds this node began on organization `org`'s tenant group.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn tenant_rounds(&self, org: &str) -> u64 {
+        let begun = &self.tenant_round(org).begun;
+        begun.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// A read-index round on organization `org`'s tenant group: its leader's applied index once
     /// it confirmed it leads (asked of the leader when this node is not it), applied here.
     /// `false` when this node holds no such group or could not catch up within `read_wait`.
     pub(crate) async fn tenant_group_fresh(&self, org: &str) -> bool {
-        self.tenant_fresh_with(org, Duration::ZERO).await
+        self.tenant_fresh_with(org, Duration::ZERO).await == Some(true)
     }
 
     /// Organization `org`'s own state, fresh for an access check or a standing a command
@@ -2087,6 +2894,19 @@ impl Node {
     /// [`Node::org_fresh`] with a read-index lease of `lease` (zero: a round begun after the
     /// call).
     async fn org_fresh_with(&self, org: &str, lease: Duration) -> bool {
+        let wait = CatchUp::on(self.tenant_group_of(org));
+        let caught_up = wait.ended(self.org_caught_up(org, lease).await);
+        #[cfg(feature = "testing")]
+        self.confirmed_held().await;
+        caught_up
+    }
+
+    fn tenant_group_of(&self, org: &str) -> Option<GroupId> {
+        self.sys(|s| s.tenant_groups.get(org).copied())
+    }
+
+    /// [`Node::org_fresh_with`], its failure not counted.
+    async fn org_caught_up(&self, org: &str, lease: Duration) -> bool {
         if !self.sys(|s| s.tenant_groups.contains_key(org)) {
             return true;
         }
@@ -2103,10 +2923,20 @@ impl Node {
         // moment ago) is hosted and waited for now, as a write does, so the read is the
         // tenant's and not root's mirror of it (`Node::tenant_holds`).
         if !self.tenant_holds(org) {
-            let deadline = tokio::time::Instant::now() + self.config.read_wait;
-            self.await_tenant_ready(&org.to_owned(), deadline).await;
+            let deadline = tokio::time::Instant::now() + self.catch_up_wait();
+            let _known = self.await_tenant_ready(&org.to_owned(), deadline).await;
         }
-        self.tenant_fresh_with(org, lease).await
+        let caught_up = self.tenant_fresh_with(org, lease).await == Some(true);
+        // Its caller reads the copy next: that stays the one that answers for `read_wait`.
+        if let Some(g) = self.hosted_tenant_copy(org).filter(|_| caught_up) {
+            g.count_leaderless_anew();
+        }
+        // A new group gets its record from its first leader: awaited, as the caller reads it next.
+        if caught_up && !self.tenant_holds(org) {
+            let deadline = tokio::time::Instant::now() + self.catch_up_wait();
+            let _known = self.await_tenant_ready(&org.to_owned(), deadline).await;
+        }
+        caught_up
     }
 
     /// Root, and organization `org`'s tenant group when given, as of rounds begun after the
@@ -2127,41 +2957,140 @@ impl Node {
     /// rounds begun after it arrived.
     pub(crate) async fn org_fresh_from(&self, index: Option<u64>, org: &str) -> bool {
         let (root, tenant) = tokio::join!(self.sys_fresh_from(index), self.org_fresh(org));
-        root && tenant
+        // The caller reads this node's copy next.
+        root && tenant && !self.reads_org_remotely(org)
+    }
+
+    /// How far this node applied organization `org`, for another replica to catch up to
+    /// ([`Node::caught_up_for`]); `None` when it holds no copy of its own.
+    pub(crate) fn org_index(&self, org: &str) -> Option<OrgIndex> {
+        let g = self.hosted_tenant(org).filter(|_| self.tenant_holds(org))?;
+        Some(OrgIndex {
+            group: g.id(),
+            index: g.applied(),
+        })
+    }
+
+    /// `req` on `app`, which this node caught up for just now: its leader waits to be as far, with
+    /// no round of its own.
+    pub(crate) fn as_far_as_here(&self, app: &AppRecord, req: CallRequest) -> CallRequest {
+        CallRequest {
+            sys_index: Some(self.system.applied()),
+            org_index: self.org_index(&app.org),
+            ..req
+        }
+    }
+
+    /// [`Node::org_index`] of the organization app `app_id` is in.
+    pub(crate) fn org_index_of_app(&self, app_id: &str) -> Option<OrgIndex> {
+        let org = self.sys(|s| s.apps.records.get(app_id).map(|a| a.org.clone()))?;
+        self.org_index(&org)
+    }
+
+    /// Whether this replica may run `app_id`, which reads and is judged on its organization: it
+    /// applied root and the organization as far as the node that sent the request had
+    /// (`sys_index`, `org_index`), or as far as a round of its own where the request names none,
+    /// within `read_wait`.
+    pub(crate) async fn caught_up_for(
+        &self,
+        app_id: &str,
+        sys_index: Option<u64>,
+        org_index: Option<OrgIndex>,
+    ) -> bool {
+        self.caught_up_on(app_id, sys_index, org_index).await.0
+    }
+
+    /// [`Node::caught_up_for`], and the organization it waited for last: the app may move again
+    /// once this answered.
+    pub(crate) async fn caught_up_on(
+        &self,
+        app_id: &str,
+        sys_index: Option<u64>,
+        org_index: Option<OrgIndex>,
+    ) -> (bool, Option<crate::types::OrgId>) {
+        let org_now = || self.app_here(app_id).map(|a| a.org);
+        let wait = async {
+            let root = match sys_index {
+                Some(_) => self.sys_fresh_from(sys_index).await,
+                None => self.sys_caught_up().await,
+            };
+            // Read after root's wait: the organization the app is in now.
+            let mut org = org_now().filter(|_| root);
+            let mut last = None;
+            while let Some(waited) = org {
+                let wait = CatchUp::on(self.tenant_group_of(&waited));
+                let caught_up = match (org_index, self.hosted_tenant(&waited)) {
+                    (Some(at), Some(g)) if g.id() == at.group => {
+                        let wait = self.config.read_wait;
+                        self.org_applied(&waited, &g, at.index, wait).await
+                    }
+                    // While a replica moves here its organization may not be held yet: no route's
+                    // mistake, so neither warned about nor counted as one.
+                    _ if self.reads_org_remotely(&waited) => false,
+                    _ => self.org_caught_up(&waited, Duration::ZERO).await,
+                };
+                if !wait.ended(caught_up) {
+                    return (false, None);
+                }
+                // Moved during the wait: the new organization is waited for too.
+                org = org_now().filter(|now| *now != waited);
+                last = Some(waited);
+            }
+            (root && !self.left_unseen(app_id), last)
+        };
+        tokio::time::timeout(self.config.read_wait, wait)
+            .await
+            .unwrap_or((false, None))
+    }
+
+    /// Whether a credential is judged on a leased round now, outside any access check: its
+    /// round may predate the request ([`Node::leased`]).
+    pub(crate) fn leases_credentials(&self) -> bool {
+        !self.config.sys_read_lease.is_zero() && ACCESS_LEASE.try_with(|_| ()).is_err()
+    }
+
+    /// Wait until `g`, this node's copy of `org`, applied `index`; `false` once root names it no
+    /// holder: a node that left the group is sent no more of its log, nor told that it left.
+    async fn org_applied(
+        &self,
+        org: &str,
+        g: &Group<SystemMachine>,
+        index: u64,
+        wait: Duration,
+    ) -> bool {
+        let left = async {
+            loop {
+                tokio::time::sleep(LEFT_CHECK).await;
+                if !self.named_to_hold(org) {
+                    return;
+                }
+            }
+        };
+        tokio::select! {
+            biased;
+            applied = g.wait_applied(index, wait) => applied,
+            () = left => false,
+        }
     }
 
     /// [`Node::tenant_group_fresh`] with a read-index lease of `lease` (zero: a round begun
-    /// after the call).
-    async fn tenant_fresh_with(&self, org: &str, lease: Duration) -> bool {
-        let Some(g) = self.hosted_tenant(org) else {
-            return false;
-        };
+    /// after the call): whether this node caught up with the group's leader, `None` when no
+    /// leader answered, this node does not host the group or its own copy is stopped.
+    async fn tenant_fresh_with(&self, org: &str, lease: Duration) -> Option<bool> {
+        let g = self.hosted_tenant(org)?;
         let rounds = self.tenant_round(org);
-        let deadline = tokio::time::Instant::now() + self.config.read_wait;
+        let deadline = tokio::time::Instant::now() + self.catch_up_wait();
         loop {
-            let read = async {
-                match g.read_strong(|_, applied| applied).await {
-                    Ok(i) => Some(i),
-                    Err(WriteError::NotLeader {
-                        leader: Some((id, addr)),
-                    }) if id != self.config.node_id && !addr.is_empty() => {
-                        self.leader_index(
-                            &addr,
-                            read_index::IndexOf::Tenant {
-                                org: org.to_owned(),
-                            },
-                        )
-                        .await
-                    }
-                    Err(_) => None,
-                }
+            let of = read_index::IndexOf::Tenant {
+                org: org.to_owned(),
             };
+            let read = self.index_of_leader(&g, of);
             let index = rounds.round(lease, Box::pin(read)).await;
             if let Some(i) = index {
-                return g.wait_applied(i, self.config.read_wait).await;
+                return Some(self.org_applied(org, &g, i, self.catch_up_wait()).await);
             }
             if tokio::time::Instant::now() >= deadline {
-                return false;
+                return None;
             }
             tokio::time::sleep(SYS_FRESH_RETRY).await;
         }
@@ -2186,6 +3115,44 @@ impl Node {
         Ok(())
     }
 
+    /// Has `session`'s group remember it for as long as root's copy of it lasts, if there is one;
+    /// called before the session ends (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    pub(crate) async fn note_session_moved(
+        &self,
+        session: &str,
+        by: tokio::time::Instant,
+    ) -> Result<(), ApiError> {
+        let copies = self.sys(|s| s.sessions.tokens_of(session));
+        let Some((hash, record)) = crate::system::moved_mark(session, &copies) else {
+            return Ok(());
+        };
+        let noted = self.session_sys(session, |s| {
+            let mut exchanged = s.sessions.exchanged_of(session).into_iter();
+            exchanged.any(|r| r.expires_at >= record.expires_at)
+        });
+        if noted {
+            return Ok(());
+        }
+        let _noted = self
+            .sys_write_by(
+                &SystemCmd::PutSession {
+                    hash,
+                    record,
+                    exchanged: true,
+                },
+                by,
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Whether `session` lives, or ended, in its session group: a copy root holds no longer
+    /// counts.
+    pub(crate) fn session_moved(&self, session: &str) -> bool {
+        self.session_home(session)
+            .is_some_and(|g| g.read_local(|m, _| m.state.sessions.holds(session)))
+    }
+
     /// After root revoked every session of `actor` as of `now`
     /// (`RevokeAllSessions`, a finished account recovery), or those opened
     /// with `passkey` (`RemovePasskey`): revoke those its session groups hold
@@ -2205,7 +3172,7 @@ impl Node {
     ) -> Result<u64, ApiError> {
         // Every group at once: an account-wide revocation should not take
         // sixteen round trips in a row.
-        let cmds: Vec<SystemCmd> = (0..crate::system::shard::SESSION_SHARDS)
+        let mut cmds: Vec<SystemCmd> = (0..crate::system::shard::SESSION_SHARDS)
             .map(|shard| SystemCmd::RevokeShardSessions {
                 actor: actor.to_owned(),
                 now,
@@ -2213,6 +3180,17 @@ impl Node {
                 passkey: passkey.map(str::to_owned),
             })
             .collect();
+        // Those root just ended by name too: a refresh under way may be moving one into its
+        // group, which holds nothing of it yet.
+        let on_root: Vec<String> = self.sys(|s| {
+            let ended = s.sessions.revoked_at.iter();
+            ended.filter(|(_, at)| *at >= now).map(|(s, _)| s).collect()
+        });
+        cmds.extend(on_root.into_iter().map(|session| SystemCmd::RevokeSession {
+            session,
+            actor: actor.to_owned(),
+            now,
+        }));
         let results =
             futures_util::future::join_all(cmds.iter().map(|cmd| self.sys_write(cmd))).await;
         let mut revoked = 0;
@@ -2226,7 +3204,11 @@ impl Node {
         if left.is_empty() {
             return Ok(revoked);
         }
-        let groups = left.len();
+        let groups = left
+            .iter()
+            .filter_map(SystemCmd::session_group)
+            .collect::<BTreeSet<_>>()
+            .len();
         warn!(
             groups,
             "a session revocation did not reach every session group; retrying"
@@ -2236,13 +3218,9 @@ impl Node {
                 let until = tokio::time::Instant::now() + REVOKE_RETRY_FOR;
                 while !left.is_empty() && tokio::time::Instant::now() < until {
                     tokio::time::sleep(SYS_FRESH_RETRY).await;
-                    let mut still = Vec::new();
-                    for cmd in left {
-                        if me.sys_write(&cmd).await.is_err() {
-                            still.push(cmd);
-                        }
-                    }
-                    left = still;
+                    let tried = left.iter().map(|cmd| me.sys_write(cmd));
+                    let mut results = futures_util::future::join_all(tried).await.into_iter();
+                    left.retain(|_| results.next().is_none_or(|r| r.is_err()));
                 }
                 if !left.is_empty() {
                     warn!(
@@ -2258,14 +3236,10 @@ impl Node {
         )))
     }
 
-    /// Root's system state with the sessions of every session group this node
-    /// hosts folded in (`system::fold_sessions`): what a recovery file holds, so
-    /// a cluster founded again from it keeps its sessions.
-    pub(crate) fn sys_with_sessions(&self) -> SystemState {
+    /// Root's system state without the sessions it holds: what a recovery file holds.
+    pub(crate) fn sys_without_sessions(&self) -> SystemState {
         let mut state = self.sys(Clone::clone);
-        for g in self.hosted_sessions() {
-            g.read_local(|m, _| crate::system::fold_sessions(&mut state, &m.state));
-        }
+        state.sessions = crate::system::Sessions::default();
         state
     }
 
@@ -2341,11 +3315,40 @@ impl Node {
         })
     }
 
+    /// Test hook: this node's replica of organization `org`'s tenant group.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn tenant_replica(&self, org: &str) -> Option<Arc<Group<SystemMachine>>> {
+        self.hosted_tenant(org)
+    }
+
+    /// Test hook: this node's copy of organization `org`'s tenant group, meant to hold it or not.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn tenant_copy(&self, org: &str) -> Option<Arc<Group<SystemMachine>>> {
+        self.hosted_tenant_copy(org)
+    }
+
+    /// Test hook: how many tenant groups this node kept and could not start yet.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn kept_tenants_waiting(&self) -> usize {
+        self.kept_tenants.lock().map_or(0, |k| k.len())
+    }
+
     /// Test hook: the status of organization `org`'s tenant group on this node.
     #[cfg(feature = "testing")]
     #[must_use]
     pub fn tenant_status(&self, org: &str) -> Option<calimero_log::Status> {
         self.hosted_tenant(org).map(|g| g.status())
+    }
+
+    /// Test hook: ask the other voters of organization `org`'s tenant group to elect this node.
+    #[cfg(feature = "testing")]
+    pub async fn stand_for_tenant(&self, org: &str) {
+        if let Some(g) = self.hosted_tenant(org) {
+            let _asked = g.raft().trigger().elect(false).await;
+        }
     }
 
     /// Test hook: the voters of every session group this node hosts, by shard, sorted.
@@ -2373,6 +3376,26 @@ impl Node {
             .collect()
     }
 
+    /// Test hook: the id of every group this node leads now.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn groups_led(&self) -> BTreeSet<GroupId> {
+        let (families, _) = self.control_groups(None, usize::MAX);
+        let mut all: Vec<calimero_log::Status> = families.into_iter().map(|(_, _, s)| s).collect();
+        let apps = self.apps.read();
+        let apps = apps.unwrap_or_else(std::sync::PoisonError::into_inner);
+        all.extend(apps.values().map(|g| g.status()));
+        all.retain(|s| s.is_leader);
+        all.into_iter().map(|s| s.group).collect()
+    }
+
+    /// Test hook: this node's replica of session group `k`.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn session_replica(&self, k: u32) -> Option<Arc<Group<SystemMachine>>> {
+        self.hosted_session(k)
+    }
+
     /// Test hook: the status of session group `k` on this node (`None` when it does not host it).
     #[cfg(feature = "testing")]
     #[must_use]
@@ -2396,10 +3419,10 @@ impl Node {
 
     /// Record each system-family group's state size for `/metrics`
     /// (`calimero_system_state_bytes`, `calimero_system_family_state_bytes`): the bytes of
-    /// its latest snapshot here, which carries every row of its state
+    /// its rows here, as the log keeps them counted
     /// ([storage](https://calimero-network.github.io/core/protocol/storage/#the-system-groups-tables)).
-    /// A group with no snapshot yet is left as it was. Reads one record and one file's
-    /// metadata per group, off the async workers.
+    /// A group not counted yet is left as it was. Reads one record per group, off the
+    /// async workers.
     pub(crate) async fn note_system_state_sizes(&self) {
         let mut groups: Vec<(&'static str, String, calimero_log::GroupId)> =
             vec![("root", String::new(), self.system.id())];
@@ -2420,13 +3443,7 @@ impl Node {
         let engine = Arc::clone(&self.engine);
         let _noted = tokio::task::spawn_blocking(move || {
             for (family, group, id) in groups {
-                let size = engine
-                    .snapshot_file(id)
-                    .ok()
-                    .flatten()
-                    .and_then(|(_, _, path)| std::fs::metadata(path).ok())
-                    .map(|m| m.len());
-                if let Some(bytes) = size {
+                if let Ok(Some(bytes)) = engine.state_bytes(id) {
                     crate::metrics::system_state_bytes(
                         family,
                         group,
@@ -2506,7 +3523,7 @@ impl Node {
         all.truncate(limit);
         let page = all
             .into_iter()
-            .map(|(family, key, g)| (family, key, g.status()))
+            .map(|(family, key, g)| (family, key, self.family_status(&g)))
             .collect();
         (page, next)
     }
@@ -2578,6 +3595,10 @@ impl Node {
 
     /// Session group `k`, when this node hosts it.
     pub(crate) fn hosted_session(&self, k: u32) -> Option<Arc<Group<SystemMachine>>> {
+        #[cfg(feature = "testing")]
+        if crate::testing::session_groups_closed(&self.config.public_url) {
+            return None;
+        }
         self.sessions
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2586,7 +3607,7 @@ impl Node {
     }
 
     /// Host session group `k` (`shard::session_group`), formed on the system
-    /// voters as a tenant group is (`Node::ensure_tenant_group`).
+    /// voters as a tenant group is (`Node::ensure_tenant_group`), without [`FOUNDER_HEAD_START`].
     async fn ensure_session_group(&self, k: u32) -> eyre::Result<Arc<Group<SystemMachine>>> {
         if let Some(g) = self.hosted_session(k) {
             // Hosted but never initialized (the voters were not all known yet
@@ -2628,13 +3649,48 @@ impl Node {
     /// cluster just started, a node restarted), and a command or a read for an
     /// unhosted group would be judged on root, which holds no session's latest
     /// state.
-    pub(crate) async fn host_session_now(&self, k: u32) {
+    async fn host_session_now(&self, k: u32) {
         if self.hosted_session(k).is_some() || !self.in_system_group() {
             return;
         }
+        #[cfg(feature = "testing")]
+        crate::testing::pass_opening(&self.config.public_url).await;
         if let Err(e) = self.ensure_session_group(k).await {
             debug!(shard = k, error = %e, "session group not hosted yet");
         }
+    }
+
+    /// [`Node::host_session_now`], waited for until `deadline`.
+    async fn host_session_by(&self, k: u32, deadline: tokio::time::Instant) {
+        if self.in_system_group() {
+            let _open = self.session_group_opens(k, deadline).await;
+        }
+    }
+
+    /// Whether session group `k` is open here, tried until `deadline` ([`Node::host_session_now`]).
+    async fn session_group_opens(&self, k: u32, deadline: tokio::time::Instant) -> bool {
+        while self.hosted_session(k).is_none() {
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            self.open_session_group(k);
+            tokio::time::sleep(SYS_FRESH_RETRY).await;
+        }
+        true
+    }
+
+    /// Opens session group `k` in a task of its own, so a group half opened is not dropped where
+    /// a wait for it ends; one task per group, until the node stops.
+    fn open_session_group(&self, k: u32) {
+        let Some(me) = self.shared() else {
+            return;
+        };
+        let Some(opening) = Opening::begin(me, k) else {
+            return;
+        };
+        self.spawn_until_stopped(async move {
+            opening.node.host_session_now(k).await;
+        });
     }
 
     /// Initialize a system-family group (a tenant or session group) on the
@@ -2649,10 +3705,13 @@ impl Node {
         if self.sys(|s| s.formed_groups.contains(&group)) {
             return;
         }
-        // Initialized here already, its mark not on root yet: record it (tried on every pass
-        // until it lands).
-        if !g.status().voters.is_empty() {
-            self.mark_formed(group).await;
+        // Initialized already: marked (tried on every pass until it lands) once this node applied a
+        // leader's entry, so most voters have the membership and the group outlives its founder.
+        let st = g.status();
+        if !st.voters.is_empty() {
+            if st.applied >= 1 {
+                self.mark_formed(group).await;
+            }
             return;
         }
         let me = self.config.node_id;
@@ -2662,7 +3721,7 @@ impl Node {
         // a group has waited `founding_grace` unformed (its founder is down), any of the voters
         // founds it instead.
         let prefers = |voters: &[NodeId]| voters.first() == Some(&me);
-        let waited = {
+        let seen_for = {
             let mut seen = self
                 .founding_seen
                 .lock()
@@ -2670,8 +3729,8 @@ impl Node {
             seen.entry(group)
                 .or_insert_with(tokio::time::Instant::now)
                 .elapsed()
-                >= self.founding_grace()
         };
+        let waited = seen_for >= self.founding_grace();
         // The membership is root's first `FoundGroup` for the group: every node that founds
         // it uses those voters, so two founders make one group (openraft takes the same
         // membership initialized on several nodes as one), never two.
@@ -2679,7 +3738,15 @@ impl Node {
         let _placing = self.placing.lock().await;
         let mut recorded = self.sys(|s| s.founding.get(&group).cloned());
         if recorded.is_none() {
-            let members = self.placed_voters(group);
+            let mut members = self.placed_voters(group);
+            // The picked founder has not even recorded the voters: it is down or behind on root.
+            // This voter puts itself first, so root's one record still names one founder. Not for
+            // the session groups: founded once, at first boot, while the nodes are still starting.
+            if seen_for >= FOUNDER_HEAD_START && crate::system::shard::is_tenant_group(group) {
+                if let Some(at) = members.iter().position(|id| *id == me) {
+                    members.rotate_left(at);
+                }
+            }
             if !(prefers(&members) || waited) || members.is_empty() {
                 return;
             }
@@ -2707,9 +3774,8 @@ impl Node {
         if voters.len() != members.len() {
             return;
         }
-        match g.initialize(voters).await {
-            Ok(()) => self.mark_formed(group).await,
-            Err(e) => debug!(error = %e, "system-family group not initialized yet"),
+        if let Err(e) = g.initialize(voters).await {
+            debug!(error = %e, "system-family group not initialized yet");
         }
     }
 
@@ -2717,6 +3783,10 @@ impl Node {
     /// write that does not land is made again on the next pass, which finds the group
     /// initialized and not yet marked.
     async fn mark_formed(&self, group: GroupId) {
+        #[cfg(feature = "testing")]
+        if crate::testing::formed_marks_held(&self.config.cluster) {
+            return;
+        }
         let marked = Box::pin(self.sys_write(&SystemCmd::MarkGroupsFormed {
             groups: vec![group],
         }))
@@ -2730,18 +3800,15 @@ impl Node {
         }
     }
 
-    /// How long a system-family group may wait unformed for its preferred founder before
-    /// any of its voters founds it: a few elections, long enough for a founder that is up
+    /// How long a system-family group may wait unformed for its founder, recorded on root or
+    /// not, before any of its voters founds it: a few elections, long enough for a founder that is up
     /// to have done it.
     fn founding_grace(&self) -> Duration {
         Duration::from_millis(self.config.raft.election_max_ms.saturating_mul(4))
     }
 
     /// Keep session group `k` in step, on the node that leads it: root's marks,
-    /// its voters the system group's, and its leadership on its preferred
-    /// voter (`k` modulo the voters, in order), so the session groups' write
-    /// load spreads over the system voters rather than piling on the node
-    /// that formed them all.
+    /// and its voters the system group's.
     async fn tend_session_group(&self, k: u32, g: &Arc<Group<SystemMachine>>) {
         if !g.status().is_leader {
             return;
@@ -2768,32 +3835,24 @@ impl Node {
         if !write_in_flight(g) {
             let _cut = within_step(self.add_system_learners(g)).await;
         }
-        // Spread leadership only over a membership that has settled on the
-        // system voters: handing a group to a voter on its way out (removed, or
-        // stopped) would leave it leaderless.
-        let mut voters = g.status().voters;
-        voters.sort_unstable();
-        let mut system = self.system.status().voters;
-        system.sort_unstable();
-        if voters != system {
-            return;
-        }
-        if let Some(preferred) = voters.get(k as usize % voters.len().max(1)) {
-            if *preferred != self.config.node_id {
-                let _moved = g.transfer_leader(*preferred).await;
-            }
+        let mut struck = self.sys(|s| s.fleet.removed_nodes.clone());
+        struck.retain(|id| g.status().learners.contains(id));
+        if !write_in_flight(g) {
+            let _cut = within_step(g.remove_learners(struck, system_write_deadline())).await;
         }
     }
 
     /// Bring session group `k`'s replica of root's records to what command
     /// `named` needs (the accounts it names, `system::tenant_sync`), before it
     /// is routed there: the group verifies a sign-in's assertion against the
-    /// account's passkeys, which are root's.
+    /// account's passkeys, which are root's. Root's marks are waited for here only when
+    /// `read_here`.
     async fn sync_session(
         &self,
         k: u32,
         named: &std::collections::BTreeSet<String>,
         deadline: tokio::time::Instant,
+        read_here: bool,
     ) -> Option<u64> {
         use crate::system::tenant_sync;
         let g = self.hosted_session(k)?;
@@ -2808,8 +3867,10 @@ impl Node {
         // same group, so a group that cannot apply must not hold it twice as long
         // (`refresh::sign_out_everywhere_is_not_answered_while_a_session_group_has_not_taken_it`).
         if let Some(cmd) = lag {
+            let asked = tokio::time::Instant::now();
+            let cmd = with_session(cmd, k);
             let _synced =
-                Box::pin(self.sys_propose_until(&with_session(cmd, k), true, deadline, true)).await;
+                Box::pin(self.sys_propose_until(&cmd, true, asked, deadline, read_here)).await;
         }
         loop {
             let (base, through, records) = g.read_local(|m, _| {
@@ -2831,7 +3892,8 @@ impl Node {
                 records,
                 session: Some(k),
             };
-            if Box::pin(self.sys_propose_until(&cmd, true, deadline, true))
+            let asked = tokio::time::Instant::now();
+            if Box::pin(self.sys_propose_until(&cmd, true, asked, deadline, true))
                 .await
                 .is_ok()
             {
@@ -2908,9 +3970,16 @@ impl Node {
             let deadline = tokio::time::Instant::now() + SYSTEM_WRITE_TIMEOUT;
             let _through = self.sync_tenant(org, deadline, &named, true).await;
         }
-        self.system_shard(&shard)
-            .write(bytes, system_write_deadline())
-            .await
+        let group = self.system_shard(&shard);
+        #[cfg(feature = "testing")]
+        let _before = (self.probes.routed_writes).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        match cmd {
+            Some(cmd) => {
+                self.write_shard(&group, &cmd, bytes, system_write_deadline())
+                    .await
+            }
+            None => group.write(bytes, system_write_deadline()).await,
+        }
     }
 
     /// Test hook: the tenant group's own view of its seeding — `None` when this
@@ -2941,37 +4010,123 @@ impl Node {
     /// FEATURE_NOT_ACTIVE` for one that uses a feature above the cluster
     /// version ([`Node::require_features`]), and the refusal `apply` would
     /// answer for one it judges refused already (`Node::sys_prejudge`).
-    pub async fn sys_write(&self, cmd: &SystemCmd) -> Result<Value, ApiError> {
+    ///
+    /// On the heap: so many handlers write that its state would fill their frames in a debug build.
+    pub fn sys_write<'a>(
+        &'a self,
+        cmd: &'a SystemCmd,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, ApiError>> + Send + 'a>> {
+        Box::pin(self.sys_write_routed(cmd))
+    }
+
+    /// [`Node::sys_write`], on this node or on one that holds the organization it is about.
+    async fn sys_write_routed(&self, cmd: &SystemCmd) -> Result<Value, ApiError> {
+        self.refuse_once_removed()?;
         // An organization's command, on a node that holds no copy of it, is written by a node
         // that does: judging it and bringing the tenant's replica of root in step need the
         // tenant's records (`internal/system/write`).
-        if let crate::system::shard::ShardId::Tenant(org) = self.shard_of(cmd) {
-            self.await_org_placed(&org).await;
-            if self.reads_org_remotely(&org) {
-                return self.sys_write_on_holder(&org, cmd).await;
+        let shard = self.shard_of(cmd);
+        if let crate::system::shard::ShardId::Tenant(org) = &shard {
+            self.await_org_placed(org).await;
+            if self.reads_org_remotely(org) {
+                return self.sys_write_on_holder(org, cmd).await;
+            }
+        }
+        let group = self.writes_to(&shard);
+        if let Some(group) = group.filter(|g| g.status().leader.is_none()) {
+            if let Some((id, addr)) = self.leader_elsewhere(&group, &shard).await {
+                return self.sys_write_at_leader(id, &addr, cmd).await;
             }
         }
         self.sys_write_here(cmd).await
+    }
+
+    /// [`Node::sys_write`] by the leader `id` at `addr` of a group whose replica here hears of no
+    /// leader, which could neither judge `cmd` nor take it. Sent once: one that is not answered may
+    /// have applied.
+    async fn sys_write_at_leader(
+        &self,
+        id: NodeId,
+        addr: &str,
+        cmd: &SystemCmd,
+    ) -> Result<Value, ApiError> {
+        let body = serde_json::to_value(cmd).map_err(|e| ApiError::internal(&e.to_string()))?;
+        let write = self.peer_post(addr, "internal/system/write", &body);
+        let v = match tokio::time::timeout_at(system_write_deadline(), write).await {
+            Ok(Ok(v)) => v,
+            Ok(Err(e)) => {
+                return Err(e.downcast::<ApiError>().unwrap_or_else(|e| {
+                    debug!(leader = id, error = %e, "the leader did not answer a write");
+                    ApiError::unavailable("the leader did not answer; the write may still apply")
+                }))
+            }
+            Err(_) => {
+                return Err(ApiError::unavailable(
+                    "the leader did not answer in time; the write may still apply",
+                ))
+            }
+        };
+        let _caught_up = self.sys_fresh().await;
+        Ok(v)
     }
 
     /// [`Node::sys_write`] on this node, whether or not it holds the organization the command
     /// is about: for a write another node passed on (`internal/system/write`), never passed on
     /// again.
     pub(crate) async fn sys_write_here(&self, cmd: &SystemCmd) -> Result<Value, ApiError> {
+        self.sys_write_until(cmd, system_write_deadline()).await
+    }
+
+    /// [`Node::sys_write_here`] of a session's command, one of several steps that end `by`
+    /// together: not begun with less than [`LEAST_WRITE_TIME`] left, and `503` for every
+    /// failure that is not the log's own refusal ([`LOG_REFUSALS`]).
+    pub(crate) async fn sys_write_by(
+        &self,
+        cmd: &SystemCmd,
+        by: tokio::time::Instant,
+    ) -> Result<Value, ApiError> {
+        if !time_to_write(by) {
+            return Err(ApiError::unavailable(
+                "too little time was left for this write; try again",
+            ));
+        }
+        let limit = SYSTEM_WRITE_TIMEOUT;
+        #[cfg(feature = "testing")]
+        let limit = crate::testing::refresh_write_limit(&self.config.public_url).unwrap_or(limit);
+        self.sys_write_until(cmd, by.min(tokio::time::Instant::now() + limit))
+            .await
+            .map_err(|e| {
+                if e.status >= 500 || LOG_REFUSALS.contains(&e.code.as_str()) {
+                    e
+                } else {
+                    ApiError::unavailable(&e.message)
+                }
+            })
+    }
+
+    /// [`Node::sys_write_here`] by `deadline`.
+    async fn sys_write_until(
+        &self,
+        cmd: &SystemCmd,
+        deadline: tokio::time::Instant,
+    ) -> Result<Value, ApiError> {
+        let asked = tokio::time::Instant::now();
         // Nothing is proposed that a node of the cluster cannot apply.
         self.require_features(&cmd.features()).await?;
         // Authority first: a caller who may not act learns that (or that the subject is
         // missing), never how full the state is.
         // One deadline for the whole write: its syncs, its prejudge's and the propose all
         // wait within it, so a group that cannot commit answers in `SYSTEM_WRITE_TIMEOUT`.
-        let deadline = tokio::time::Instant::now() + SYSTEM_WRITE_TIMEOUT;
         let synced = self.sys_prejudge(cmd, deadline).await?;
-        // A write past a bound on the system state is refused before it is logged; apply
-        // judges it again ([Quotas](https://calimero-network.github.io/core/protocol/limits/#quotas)).
+        // A write past a bound on the system state is refused before it is logged. Apply judges
+        // teams and metadata again, not a package's size
+        // ([Quotas](https://calimero-network.github.io/core/protocol/limits/#quotas)).
         self.sys(|s| s.check_state_caps(cmd)).map_err(rejected)?;
         // The prejudge brought the routed group's replica of root in step
         // already: the propose does not again.
-        let out = self.sys_propose_until(cmd, !synced, deadline, true).await?;
+        let out = self
+            .sys_propose_until(cmd, !synced, asked, deadline, reads_here(cmd))
+            .await?;
         // A sign-in applied on its session group: root takes its account's half.
         if let SystemCmd::CreateRefresh { record, .. } = cmd {
             let _noted = Box::pin(self.sys_propose(&SystemCmd::NoteSignIn {
@@ -3026,12 +4181,12 @@ impl Node {
         // invites root's copy does not hold.
         let routed = self.shard_of(cmd);
         if let crate::system::shard::ShardId::Session(k) = &routed {
-            self.host_session_now(*k).await;
+            self.host_session_by(*k, deadline).await;
         }
         // A new organization's tenant may not be seeded here yet: wait for it as
         // the propose does, and leave a command it still cannot judge to `apply`.
         if let crate::system::shard::ShardId::Tenant(org) = &routed {
-            self.await_tenant_ready(org, deadline).await;
+            let caught_up = self.await_tenant_ready(org, deadline).await;
             let ready = self
                 .hosted_tenant(org)
                 .is_some_and(|g| g.read_local(|m, _| m.state.orgs.records.contains_key(org)));
@@ -3039,6 +4194,7 @@ impl Node {
                 // An organization root's directory does not name (`await_tenant_ready` caught it
                 // up) has no group to apply the command: refused here, never logged.
                 if !self.sys(|s| s.orgs.records.contains_key(org)) {
+                    require_caught_up(caught_up)?;
                     return Err(ApiError::not_found("no such organization"));
                 }
                 return Ok(false);
@@ -3064,7 +4220,7 @@ impl Node {
         if let crate::system::shard::ShardId::Tenant(org) = &routed {
             if !keeps_shards_in_step(cmd) {
                 let named = self.sys(|s| tenant_accounts(cmd, s));
-                if let Some(through) = self.sync_tenant(org, deadline, &named, true).await {
+                if let Some(through) = self.sync_tenant(org, deadline, &named, true).await? {
                     self.await_tenant_through(org, through).await;
                 }
             }
@@ -3075,7 +4231,8 @@ impl Node {
             if !keeps_shards_in_step(cmd) {
                 let named = self.sys(|s| session_accounts(cmd, s));
                 if let (Some(through), Some(g)) = (
-                    self.sync_session(*k, &named, deadline).await,
+                    self.sync_session(*k, &named, deadline, reads_here(cmd))
+                        .await,
                     self.hosted_session(*k),
                 ) {
                     let applied_by =
@@ -3096,14 +4253,17 @@ impl Node {
         // Judged again on the routed group caught up: a session group's write
         // (a `PutSession` this request made through its leader) may not have
         // applied on this node's replica yet, which root's round does not wait for.
-        let caught_up = match &routed {
-            crate::system::shard::ShardId::Session(k) => self.session_group_fresh(*k).await,
-            // An organization's write (an invite made through its leader, redeemed here) may
-            // likewise not have applied on this node's replica of its tenant group.
-            crate::system::shard::ShardId::Tenant(org) => self.tenant_group_fresh(org).await,
-            crate::system::shard::ShardId::Root => self.sys_fresh().await,
+        let round = async {
+            match &routed {
+                crate::system::shard::ShardId::Session(k) => self.session_group_fresh(*k).await,
+                // An organization's write (an invite made through its leader, redeemed here) may
+                // likewise not have applied on this node's replica of its tenant group.
+                crate::system::shard::ShardId::Tenant(org) => self.tenant_group_fresh(org).await,
+                crate::system::shard::ShardId::Root => self.sys_fresh().await,
+            }
         };
-        if !caught_up {
+        let caught_up = tokio::time::timeout_at(deadline, round).await;
+        if !caught_up.unwrap_or(false) {
             return Ok(synced);
         }
         judge().map(|()| synced).map_err(rejected)
@@ -3142,6 +4302,42 @@ impl Node {
         self.sys(|s| cmd.shard_in(s))
     }
 
+    /// Write `cmd` (`bytes`) to `group`, the one that applies it, where this node leads it. A sync
+    /// of root's records and a run's move of an app are taken one at a time: the sync is written on
+    /// what the moves before it noted.
+    pub(crate) async fn write_shard(
+        &self,
+        group: &Group<SystemMachine>,
+        cmd: &SystemCmd,
+        bytes: Vec<u8>,
+        deadline: tokio::time::Instant,
+    ) -> Result<(u64, Vec<u8>), WriteError> {
+        let in_turn = matches!(
+            cmd,
+            SystemCmd::SyncTenantRoot { session: None, .. }
+                | SystemCmd::UpgradeApp { run: Some(_), .. }
+        );
+        if !in_turn {
+            let written = group.write(bytes, deadline).await;
+            #[cfg(feature = "testing")]
+            if matches!(cmd, SystemCmd::UndoUpgrade { .. }) && written.is_ok() {
+                let dir = &self.config.data_dir;
+                crate::testing::undo_held(dir, crate::testing::UndoStep::Answer).await;
+            }
+            return written;
+        }
+        let build = |m: &SystemMachine, _, _| {
+            let mut cmd = cmd.clone();
+            if let SystemCmd::SyncTenantRoot { records, .. } = &mut cmd {
+                crate::system::tenant_sync::keep_moved_since(records, &m.state);
+            }
+            let kept = crate::system::encode_cmd(&cmd).unwrap_or_else(|_| bytes.clone());
+            Proposal::Append(kept)
+        };
+        let written = group.propose_led(build, deadline).await?;
+        Ok((written.index, written.output))
+    }
+
     /// Wait, until `deadline`, for this node's replica of `shard` to apply what a forwarded
     /// write's leader answered it committed at (`applied`: its group and index). A replica that
     /// does not apply it in time is answered all the same: the write did commit. An index of
@@ -3170,8 +4366,9 @@ impl Node {
     }
 
     pub(crate) async fn sys_propose(&self, cmd: &SystemCmd) -> Result<Value, ApiError> {
-        let deadline = tokio::time::Instant::now() + SYSTEM_WRITE_TIMEOUT;
-        self.sys_propose_until(cmd, true, deadline, true).await
+        let asked = tokio::time::Instant::now();
+        self.sys_propose_until(cmd, true, asked, asked + SYSTEM_WRITE_TIMEOUT, true)
+            .await
     }
 
     /// [`Node::sys_propose`] answered as soon as the write committed, also when this node
@@ -3179,8 +4376,9 @@ impl Node {
     /// forwarded command to root), whose caller catches up itself. Waiting here would hold the
     /// forwarding node's request past its own deadline while this replica lags.
     async fn sys_propose_committed(&self, cmd: &SystemCmd) -> Result<Value, ApiError> {
-        let deadline = tokio::time::Instant::now() + SYSTEM_WRITE_TIMEOUT;
-        self.sys_propose_until(cmd, true, deadline, false).await
+        let asked = tokio::time::Instant::now();
+        self.sys_propose_until(cmd, true, asked, asked + SYSTEM_WRITE_TIMEOUT, false)
+            .await
     }
 
     /// [`Node::sys_propose`], bringing the routed tenant or session group's
@@ -3190,14 +4388,17 @@ impl Node {
     /// deadline, not by a count of tries, which a leaderless group used up in about 7.5 s
     /// (`a_system_write_waits_for_a_leader_until_its_deadline`). A write forwarded to another
     /// node's leader is answered once this node's replica applied it too, when `read_here`
-    /// ([`Node::await_forwarded`]).
+    /// ([`Node::await_forwarded`]). A write that did not commit says how long it was waited for,
+    /// from `asked`.
     async fn sys_propose_until(
         &self,
         cmd: &SystemCmd,
         sync: bool,
+        asked: tokio::time::Instant,
         deadline: tokio::time::Instant,
         read_here: bool,
     ) -> Result<Value, ApiError> {
+        cmd.check_id_lengths().map_err(rejected)?;
         let bytes =
             crate::system::encode_cmd(cmd).map_err(|e| ApiError::internal(&e.to_string()))?;
         let shard = self.shard_of(cmd);
@@ -3210,29 +4411,37 @@ impl Node {
         // A session group verifies a sign-in against the account's passkeys:
         // bring its replica to the accounts the command names first.
         if let crate::system::shard::ShardId::Session(k) = &shard {
-            self.host_session_now(*k).await;
+            self.host_session_by(*k, deadline).await;
             if sync && !keeps_shards_in_step(cmd) {
                 let named = self.sys(|s| session_accounts(cmd, s));
-                let _through = self.sync_session(*k, &named, deadline).await;
+                let _through = self.sync_session(*k, &named, deadline, read_here).await;
             }
         }
         if let crate::system::shard::ShardId::Tenant(org) = &shard {
-            self.await_tenant_ready(org, deadline).await;
+            let _known = self.await_tenant_ready(org, deadline).await;
             // The tenant applies it against its replica of root's registries:
             // bring that replica to the root state this request read first.
             if sync && !keeps_shards_in_step(cmd) {
                 let named = self.sys(|s| tenant_accounts(cmd, s));
-                let _through = self.sync_tenant(org, deadline, &named, true).await;
+                let _through = self.sync_tenant(org, deadline, &named, true).await?;
             }
         }
         for attempt in 0_u32.. {
+            // A node that joined the system group meanwhile opens it now.
+            if let crate::system::shard::ShardId::Session(k) = &shard {
+                self.host_session_by(*k, deadline).await;
+            }
+            // Its session's group did not open here by the deadline.
+            let Some(group) = self.writes_to(&shard) else {
+                return Err(self.system_stalled(&shard, asked));
+            };
             let Ok(written) = tokio::time::timeout_at(
                 deadline,
-                self.system_shard(&shard).write(bytes.clone(), deadline),
+                self.write_shard(&group, cmd, bytes.clone(), deadline),
             )
             .await
             else {
-                return Err(self.system_stalled(&shard));
+                return Err(self.system_stalled(&shard, asked));
             };
             match written {
                 Ok((index, out)) => {
@@ -3250,7 +4459,7 @@ impl Node {
                     // gives up, long after the group elected another: stop waiting once this
                     // node sees one and send it there, within the write's deadline.
                     let body = serde_json::to_value(cmd).unwrap_or_default();
-                    let forward = self.peer_post_applied(&addr, "internal/system", &body);
+                    let forward = self.peer_post_applied(&addr, "internal/system", &body, deadline);
                     let moved = async {
                         while self.system_shard(&shard).status().leader == Some(id) {
                             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -3259,7 +4468,7 @@ impl Node {
                     let forwarded = tokio::select! {
                         r = tokio::time::timeout_at(deadline, forward) => match r {
                             Ok(r) => Some(r),
-                            Err(_) => return Err(self.system_stalled(&shard)),
+                            Err(_) => return Err(self.system_stalled(&shard, asked)),
                         },
                         () = moved => None,
                     };
@@ -3297,18 +4506,22 @@ impl Node {
                 .await
                 .is_err()
             {
-                return Err(self.system_stalled(&shard));
+                return Err(self.system_stalled(&shard, asked));
             }
         }
-        Err(self.system_stalled(&shard))
+        Err(self.system_stalled(&shard, asked))
     }
 
-    /// The `503` of a system write that did not commit in
-    /// [`SYSTEM_WRITE_TIMEOUT`], naming the group it was written to (root, or the session or
+    /// The `503` of a system write that did not commit by its deadline, waited for since
+    /// `asked`, naming the group it was written to (root, or the session or
     /// tenant group `shard` routes to) as this node sees it:
     /// its leader, voters and learners, and on the leader the members whose
     /// log is behind. The write may still commit later; nothing here undoes it.
-    fn system_stalled(&self, shard: &crate::system::shard::ShardId) -> ApiError {
+    fn system_stalled(
+        &self,
+        shard: &crate::system::shard::ShardId,
+        asked: tokio::time::Instant,
+    ) -> ApiError {
         use crate::system::shard::ShardId;
         let group = self.system_shard(shard);
         let status = group.status();
@@ -3326,7 +4539,7 @@ impl Node {
         };
         let mut why = format!(
             "the system group did not commit this write in {} s ({which}leader {}, voters [{}], learners [{}]",
-            SYSTEM_WRITE_TIMEOUT.as_secs(),
+            asked.elapsed().as_secs(),
             status.leader.map_or_else(|| "none".to_owned(), |l| l.to_string()),
             ids(&status.voters),
             ids(&status.learners),
@@ -3373,11 +4586,23 @@ impl Node {
     /// belongs to. So must a replica whose core stopped (a disk error, an entry
     /// it could not apply): its state stays where the disk left it until the
     /// group restarts (`calimero_log::RESTART_FIRST`), while the others go on.
-    pub(crate) fn replica_group(&self, app: &AppRecord) -> Option<Arc<Group<AppMachine>>> {
+    /// Its copy may be empty, or held by an install: only for what asks who the replicas or the
+    /// leader are.
+    pub(crate) fn replica_group_even_empty(
+        &self,
+        app: &AppRecord,
+    ) -> Option<Arc<Group<AppMachine>>> {
         if !app.replicas.contains(&self.config.node_id) {
             return None;
         }
         self.app_group(app.group).filter(|g| g.stopped().is_none())
+    }
+
+    /// [`Self::replica_group_even_empty`], unless this node is still getting its copy of the
+    /// app or installs a newer one: then its requests go to another replica
+    /// ([`Self::next_replica`]).
+    pub(crate) fn replica_group(&self, app: &AppRecord) -> Option<Arc<Group<AppMachine>>> {
+        self.replica_group_even_empty(app).filter(|g| has_copy(g))
     }
 
     /// Where `app`'s calls may be sent: its leader's address, when this node is a replica that
@@ -3387,7 +4612,7 @@ impl Node {
     /// paying this node's forward
     /// ([Routing](https://calimero-network.github.io/core/protocol/write-path/)).
     pub(crate) fn app_leader_hint(&self, app: &AppRecord) -> Option<String> {
-        let g = self.replica_group(app)?;
+        let g = self.replica_group_even_empty(app)?;
         let status = g.status();
         if status.is_leader {
             return None;
@@ -3398,12 +4623,30 @@ impl Node {
 
     /// The address of a replica of `app` other than this node.
     pub(crate) fn other_replica(&self, app: &AppRecord) -> Option<String> {
-        self.sys(|s| {
-            app.replicas
-                .iter()
-                .filter(|r| **r != self.config.node_id)
-                .find_map(|r| s.fleet.nodes.get(r).map(|n| n.addr.clone()))
-        })
+        self.other_replicas(app).into_iter().next()
+    }
+
+    /// The address of the replica to pass a request on to: none of `tried`, until all of them
+    /// were. The leader this node knows comes first, then the group's voters. The replicas are those
+    /// of now: `app` is the record as the request began, and the app may have moved since.
+    pub(crate) fn next_replica(&self, app: &AppRecord, tried: &mut Vec<NodeId>) -> Option<String> {
+        let now = self.app_here(&app.app_id);
+        let on = now.as_ref().map_or(&app.replicas, |a| &a.replicas);
+        let (leader, voters) = self
+            .replica_group_even_empty(app)
+            .map(|g| g.status())
+            .map_or((None, Vec::new()), |s| (s.leader, s.voters));
+        let replicas: Vec<(NodeId, String)> =
+            pass_on_order(on, self.config.node_id, leader, &voters)
+                .into_iter()
+                .filter_map(|r| Some((r, self.addr_of(r)?)))
+                .collect();
+        if replicas.iter().all(|(r, _)| tried.contains(r)) {
+            tried.clear();
+        }
+        let (id, addr) = replicas.into_iter().find(|(r, _)| !tried.contains(r))?;
+        tried.push(id);
+        Some(addr)
     }
 
     /// Bring this node's system replica up to what the cluster has committed,
@@ -3427,7 +4670,7 @@ impl Node {
 
     /// Run access check `check` under the read-index lease (`Config::sys_read_lease`):
     /// root's, the organizations' and the session groups' freshness helpers it calls reuse
-    /// a round confirmed within the lease. A check that refuses (any error) is run again with
+    /// a round begun within the lease. A check that refuses (any error but `503`) is run again with
     /// no lease, every round its own, so the lease only ever delays a revocation, never a
     /// grant, a key, a session or anything else made through another node a moment ago
     /// ([Access is judged fresh](https://calimero-network.github.io/core/protocol/reads/#access-is-judged-fresh)).
@@ -3435,10 +4678,10 @@ impl Node {
     /// after a refresh (a passkey's origin, an organization made a moment ago, a session to
     /// revoke) never reads a leased state. A check inside another runs once: the outer one
     /// runs it again. Regressions: `access_gate::under_a_lease_*`.
-    pub(crate) async fn leased<T, E, F, Fut>(&self, check: F) -> Result<T, E>
+    pub(crate) async fn leased<T, F, Fut>(&self, check: F) -> Result<T, ApiError>
     where
         F: Fn() -> Fut,
-        Fut: std::future::Future<Output = Result<T, E>>,
+        Fut: std::future::Future<Output = Result<T, ApiError>>,
     {
         let lease = self.config.sys_read_lease;
         if lease.is_zero() || ACCESS_LEASE.try_with(|_| ()).is_ok() {
@@ -3446,16 +4689,47 @@ impl Node {
         }
         match ACCESS_LEASE.scope(lease, check()).await {
             Ok(t) => Ok(t),
+            // Behind a leased index, this replica is behind a newer one too.
+            Err(e) if e.status == 503 => Err(e),
             Err(_) => ACCESS_LEASE.scope(Duration::ZERO, check()).await,
         }
+    }
+
+    /// Run an app's gate `check`, bounded as a whole: its rounds each wait
+    /// [`Config::gate_wait`], and a refusal runs them again.
+    pub(crate) async fn gated<T, F, Fut>(&self, check: F) -> Result<T, ApiError>
+    where
+        F: Fn() -> Fut,
+        Fut: std::future::Future<Output = Result<T, ApiError>>,
+    {
+        let wait = self.config.gate_wait();
+        let judged = CATCH_UP_WAIT.scope(wait, self.leased(check));
+        tokio::time::timeout(wait, judged)
+            .await
+            .unwrap_or_else(|_| Err(behind()))
+    }
+
+    /// How long a freshness helper waits here: [`Config::gate_wait`] in an app's gate, else
+    /// `Config::read_wait`.
+    fn catch_up_wait(&self) -> Duration {
+        CATCH_UP_WAIT
+            .try_with(|wait| *wait)
+            .unwrap_or(self.config.read_wait)
     }
 
     /// [`Node::sys_fresh_index`] with a read-index lease of `lease` (zero: a
     /// round of its own).
     pub(crate) async fn sys_fresh_with(&self, lease: Duration) -> (Option<u64>, bool) {
+        let wait = CatchUp::on(None);
+        let (index, caught_up) = self.sys_round_applied(lease).await;
+        (index, wait.ended(caught_up))
+    }
+
+    /// [`Node::sys_fresh_with`], its failure not counted.
+    async fn sys_round_applied(&self, lease: Duration) -> (Option<u64>, bool) {
         let index = self.sys_round(lease).await;
         let caught_up = match index {
-            Some(i) => self.system.wait_applied(i, self.config.read_wait).await,
+            Some(i) => self.system.wait_applied(i, self.catch_up_wait()).await,
             None => false,
         };
         (index, caught_up)
@@ -3478,10 +4752,13 @@ impl Node {
     /// arrived is concurrent with it, and either order is linearizable. When
     /// this replica cannot apply `index` in `Config::read_wait`, a round of its
     /// own would name an index at least as high, which it could not apply
-    /// either; the read goes ahead best effort, as `sys_fresh` does.
+    /// either; the result says so, as `sys_fresh`'s does.
     pub async fn sys_fresh_from(&self, index: Option<u64>) -> bool {
         match index {
-            Some(i) => self.system.wait_applied(i, self.config.read_wait).await,
+            Some(i) => {
+                let wait = CatchUp::on(None);
+                wait.ended(self.system.wait_applied(i, self.catch_up_wait()).await)
+            }
             None => self.sys_fresh().await,
         }
     }
@@ -3489,20 +4766,41 @@ impl Node {
     /// [`Node::sys_fresh`] that never goes ahead on its own: true only once this
     /// replica applied the index of a round begun after the call, so its state holds
     /// every system write committed before; a round no leader answers is tried again
-    /// every [`SYS_FRESH_RETRY`] until `Config::read_wait` has passed. For what is
-    /// judged with no request to answer, an event stream (`api::local_events`), which
-    /// ends rather than judge on a state a removal may postdate.
+    /// every [`SYS_FRESH_RETRY`] until its wait has passed (`Config::read_wait`, or an
+    /// app's gate's). For what is judged with no request to answer, an event stream
+    /// (`api::local_events`), which ends rather than judge on a state a removal may postdate.
     pub async fn sys_caught_up(&self) -> bool {
-        let deadline = tokio::time::Instant::now() + self.config.read_wait;
+        self.sys_caught_up_index(self.catch_up_wait()).await.1
+    }
+
+    /// [`Node::sys_caught_up`] whose last round begins within `wait`, answering also the index a
+    /// leader named (`None`: none answered).
+    pub(crate) async fn sys_caught_up_index(&self, wait: Duration) -> (Option<u64>, bool) {
+        // One wait, however many rounds it takes.
+        let one = CatchUp::on(None);
+        let deadline = tokio::time::Instant::now() + wait;
         loop {
-            if let (Some(_), caught_up) = self.sys_fresh_index().await {
-                return caught_up;
-            }
-            if tokio::time::Instant::now() >= deadline {
-                return false;
+            let (index, caught_up) = self.sys_round_applied(access_lease()).await;
+            if index.is_some() || tokio::time::Instant::now() >= deadline {
+                return (index, one.ended(caught_up));
             }
             tokio::time::sleep(SYS_FRESH_RETRY).await;
         }
+    }
+
+    /// Whether this node caught up with root as of the call, within `Config::read_wait`.
+    /// Refusals share their rounds, begun at least [`REFUSAL_ROUND_EVERY`] apart.
+    pub(crate) async fn caught_up_to_refuse(&self) -> bool {
+        let wait = CatchUp::on(None);
+        let caught_up = async {
+            let round = self.refusal_rounds.round(self.sys_round(Duration::ZERO));
+            match round.await {
+                Some(i) => self.system.wait_applied(i, self.config.read_wait).await,
+                None => false,
+            }
+        };
+        let caught_up = tokio::time::timeout(self.config.read_wait, caught_up).await;
+        wait.ended(caught_up.unwrap_or(false))
     }
 
     /// The index of a read-index round begun after this caller arrived,
@@ -3533,15 +4831,8 @@ impl Node {
         let _prev = self
             .sys_rounds
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        match self.system.read_strong(|_, applied| applied).await {
-            Ok(i) => Some(i),
-            Err(WriteError::NotLeader {
-                leader: Some((id, addr)),
-            }) if id != self.config.node_id && !addr.is_empty() => {
-                self.leader_index(&addr, read_index::IndexOf::Root).await
-            }
-            Err(_) => None,
-        }
+        self.index_of_leader(&self.system, read_index::IndexOf::Root)
+            .await
     }
 
     /// The registered nodes whose attested release is older than this node's own,
@@ -3631,17 +4922,20 @@ impl Node {
 
     /// Whether a node attested on `release` may be given K_c. K_c opens every
     /// app's data at rest, so every app's approver must have approved it
-    /// ([`SystemState::release_may_hold_every_app`]), judged on fresh state.
-    /// Two exceptions give nothing away: this node's own release, an image that
-    /// holds K_c already (so a withdrawn release's lost node can be replaced),
-    /// and a cluster still being founded, which has no app.
+    /// ([`SystemState::release_may_hold_every_app`]), judged on fresh state
+    /// (`fresh`: this node's is, [`Node::sys_fresh`]). This node's own release
+    /// needs no approval: that image holds K_c already (so a withdrawn release's
+    /// lost node can be replaced). Before genesis, only this node's own release
+    /// gets it.
     ///
     /// Spec: [The cluster key](https://calimero-network.github.io/core/protocol/encryption/#the-cluster-key-k_c)
-    pub async fn may_give_cluster_key(&self, release: &str) -> bool {
-        if release == self.own_release() || self.sys(crate::cluster_key::is_being_founded) {
-            return true;
-        }
-        self.sys_fresh().await && self.sys(|s| s.release_may_hold_every_app(release))
+    pub fn may_give_cluster_key(&self, release: &str, fresh: bool) -> bool {
+        release == self.own_release()
+            || fresh
+                && self.sys(|s| {
+                    !crate::cluster_key::is_being_founded(s)
+                        && s.release_may_hold_every_app(release)
+                })
     }
 
     /// A session token for `claims`, signed with this node's receipt key
@@ -3793,14 +5087,8 @@ impl Node {
     /// before the request: missing there, it is missing, answered at once.
     /// Only when no leader answers does it wait for one ([`Node::sys_until`]).
     pub async fn app(&self, app_id: &str) -> Result<AppRecord, ApiError> {
-        // The app's own tenant group is authoritative for its record, and is
-        // what a request read its organization from: read it there when this
-        // node hosts it, so the two reads come from one log.
-        if let Some(app) = self.tenant_app(app_id) {
-            return Ok(app);
-        }
         let find = |s: &SystemState| s.apps.records.get(app_id).cloned();
-        let found = match self.sys(find) {
+        let found = match self.app_here(app_id) {
             Some(app) => Some(app),
             None => match self.sys_fresh_index().await {
                 (Some(_), _) => self.sys(find),
@@ -3810,22 +5098,65 @@ impl Node {
         found.ok_or_else(|| ApiError::not_found("no such app"))
     }
 
-    /// App `app_id`'s record as of a read-index round of its organization's tenant group
-    /// ([`Node::org_fresh`]), and whether that round was applied here. The record is read
-    /// again once the round is in, so a change committed before the request (a transfer, a
+    /// App `app_id`'s record as of root (`sys_index`, `Principal::sys_index`) and a read-index
+    /// round of its organization's tenant group ([`Node::org_fresh_from`]), and whether both
+    /// were applied here. The record is read again once the round is in, so a change committed before the request (a transfer, a
     /// grant) is in the record a route judges and answers, not only in the organization
     /// it reads beside it ([reads](https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/reads.mdx)).
-    pub(crate) async fn fresh_app(&self, app_id: &str) -> Result<(AppRecord, bool), ApiError> {
+    pub(crate) async fn fresh_app(
+        &self,
+        app_id: &str,
+        sys_index: Option<u64>,
+    ) -> Result<(AppRecord, bool), ApiError> {
         let org = self.app(app_id).await?.org;
-        let caught_up = self.org_fresh(&org).await;
-        Ok((self.app(app_id).await?, caught_up))
+        let caught_up = self.org_fresh_from(sys_index, &org).await;
+        let app = self.app(app_id).await?;
+        // Moved during the wait: the round was the former organization's.
+        let same = app.org == org && !self.left_unseen(app_id);
+        Ok((app, caught_up && same))
     }
 
-    /// [`Node::fresh_app`], or `503` when this node could not apply the round in time.
-    pub(crate) async fn app_caught_up(&self, app_id: &str) -> Result<AppRecord, ApiError> {
-        let (app, caught_up) = self.fresh_app(app_id).await?;
+    /// [`Node::fresh_app`], or `503` when this node could not apply the rounds in time.
+    pub(crate) async fn app_caught_up(
+        &self,
+        app_id: &str,
+        sys_index: Option<u64>,
+    ) -> Result<AppRecord, ApiError> {
+        let (app, caught_up) = self.fresh_app(app_id, sys_index).await?;
         require_caught_up(caught_up)?;
         Ok(app)
+    }
+
+    /// App `app_id`'s record as this node holds it. The app's own tenant group is authoritative
+    /// for it, and is what a request read its organization from: read there when this node
+    /// hosts it, so the two reads come from one log.
+    pub(crate) fn app_here(&self, app_id: &str) -> Option<AppRecord> {
+        self.tenant_app(app_id)
+            .or_else(|| self.sys(|s| s.apps.records.get(app_id).cloned()))
+    }
+
+    /// Whether `app_id`'s record as this node holds it names another group than `group`: a restore
+    /// or an undo gave it that one.
+    fn left_for(&self, app_id: &str, group: GroupId) -> bool {
+        self.app_here(app_id).is_some_and(|a| a.group != group)
+    }
+
+    /// [`Self::left_for`] once this node is as far as `sys_index` and `org_index`, or a round of
+    /// its own; asked of its organization's leader where this node holds no copy. `None`: unknown.
+    async fn left_now(
+        &self,
+        app_id: &str,
+        group: GroupId,
+        (sys_index, org_index): (Option<u64>, Option<OrgIndex>),
+    ) -> Option<bool> {
+        if (self.app_here(app_id)).is_some_and(|a| self.reads_org_remotely(&a.org)) {
+            let now = Box::pin(self.app_now(app_id, &[]));
+            let now = tokio::time::timeout(self.config.read_wait, now).await;
+            let (now, _org) = now.ok()?.ok()?;
+            return Some(now.group != group);
+        }
+        let caught_up = self.caught_up_for(app_id, sys_index, org_index).await;
+        caught_up.then(|| self.left_for(app_id, group))
     }
 
     async fn start_app_group_if_replica(&self, group: GroupId) -> bool {
@@ -3841,6 +5172,29 @@ impl Node {
         }
     }
 
+    /// Start the copies this node kept over a restart that their apps' records do not name it
+    /// for: their groups may need its vote, and say whether it is out ([`Self::out_of`]).
+    async fn start_stored_groups(&self) {
+        let stored = (self.stored_groups.lock())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        for group in stored {
+            let app = self.sys_machine(|m| m.app_of_group(group).cloned());
+            let Some(app) = app.filter(|a| !a.restore.as_ref().is_some_and(|r| r.awaits_backup()))
+            else {
+                continue;
+            };
+            match self.ensure_app_group(&app).await {
+                Ok(_) => {
+                    let _started = (self.stored_groups.lock())
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .remove(&group);
+                }
+                Err(e) => warn!(app = %app.app_id, error = %e, "could not start a kept app group"),
+            }
+        }
+    }
+
     async fn ensure_app_group(&self, app: &AppRecord) -> eyre::Result<Arc<Group<AppMachine>>> {
         if let Some(g) = self.app_group(app.group) {
             return Ok(g);
@@ -3849,7 +5203,9 @@ impl Node {
         if let Some(g) = self.app_group(app.group) {
             return Ok(g);
         }
-        let machine = AppMachine::new(app.app_id.clone());
+        let mut machine = AppMachine::new(app.app_id.clone());
+        machine.newly_listed = Some(Arc::clone(&self.newly_listed));
+        let kept = self.keep_log_over_start(app.group)?;
         let g = self.engine.start_group(app.group, machine).await?;
         g.set_read_lease(self.app_read_lease_now());
         let _prev = self
@@ -3857,6 +5213,7 @@ impl Node {
             .write()
             .map_err(|e| eyre::eyre!("{e}"))?
             .insert(app.group, Arc::clone(&g));
+        self.await_word_of_packs(app.group, kept);
         // Only `replicas[0]` initializes: at creation the node that forms the
         // group, later one that holds it already (openraft refuses to
         // initialize a node with a vote or a log, which `initialize` treats as
@@ -3886,9 +5243,10 @@ impl Node {
     /// Host an organization's tenant system group, forming it when this node is
     /// its initializer. Tenant groups are hosted by the system voters and
     /// mirror the system group's membership; the voter at `group % voters` forms the
-    /// group (any of root's recorded founding voters once it waited
-    /// `Node::founding_grace`), and the others host their own replica on their next
-    /// reconcile, Raft bringing them in (openraft treats an already-formed group as done).
+    /// group (another once it waited [`FOUNDER_HEAD_START`], any of root's recorded founding
+    /// voters once it waited `Node::founding_grace`), and the others host their own replica
+    /// on their next reconcile, Raft bringing them in (openraft treats an already-formed
+    /// group as done).
     /// A later slice spreads a tenant group's voters across zones instead of
     /// pinning them to the system voters
     /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
@@ -3955,7 +5313,298 @@ impl Node {
         }
     }
 
-    /// Claim `app` for a replica move: `None` while another move of it runs
+    /// Take out of `app`'s group, on its leader, the learners its record does not name: a move
+    /// that dropped them as voters ended without doing it. One under way names old and new nodes.
+    /// In a task of its own, as a group without a majority would hold up the pass.
+    fn take_out_dropped(&self, app: &AppRecord, g: &Arc<Group<AppMachine>>) {
+        let dropped = |g: &Group<AppMachine>, app: &AppRecord| -> BTreeSet<NodeId> {
+            let learners = g.status().learners.into_iter();
+            learners.filter(|id| !app.replicas.contains(id)).collect()
+        };
+        if !g.status().is_leader || dropped(g, app).is_empty() {
+            return;
+        }
+        let Some(me) = self.shared() else {
+            return;
+        };
+        let (app_id, g) = (app.app_id.clone(), Arc::clone(g));
+        self.spawn_until_stopped(async move {
+            // Before the guard: a leader without a majority must not keep a restore out.
+            if me.members_led_here(&[g.id()].into()).await.is_empty() {
+                return;
+            }
+            let Some(_moving) = me.begin_move(&app_id) else {
+                return;
+            };
+            // The record as of now, not as of before the guard.
+            let Ok(app) = me.app_caught_up(&app_id, None).await else {
+                return;
+            };
+            let _held = me.move_step("taking out").await;
+            let gone = g.remove_learners(dropped(&g, &app), take_out_deadline());
+            if let Err(e) = gone.await {
+                debug!(app = %app_id, error = %e, "nodes the app left stay learners for now");
+            }
+        });
+    }
+
+    /// The app groups hosted here that the app has left, as records read fresh say: an older one
+    /// may name where the app was before it came back here, and this copy may be the only one.
+    /// Of all of them, or of `only`.
+    async fn app_groups_left(&self, only: Option<GroupId>) -> Vec<GroupId> {
+        #[cfg(feature = "testing")]
+        if crate::testing::app_groups_kept(&self.config.data_dir) {
+            return Vec::new();
+        }
+        if self.app_groups_not_here(only).is_empty() || !self.sys_caught_up().await {
+            return Vec::new();
+        }
+        // Root only mirrors an app's record: its organization's own group says where it is.
+        let orgs: BTreeSet<crate::types::OrgId> = (self.app_groups_not_here(only).into_iter())
+            .filter_map(|(_, org)| org)
+            .collect();
+        let behind = futures_util::future::join_all(orgs.into_iter().map(|org| async move {
+            let caught_up = !self.meant_to_hold(&org) || self.org_fresh(&org).await;
+            (!caught_up).then_some(org)
+        }))
+        .await;
+        let behind: BTreeSet<_> = behind.into_iter().flatten().collect();
+        (self.app_groups_not_here(only).into_iter())
+            .filter(|(_, org)| org.as_ref().is_none_or(|org| !behind.contains(org)))
+            .map(|(group, _)| group)
+            .collect()
+    }
+
+    /// The app groups hosted here whose app's record, as applied here, names other nodes only,
+    /// with its organization, or is gone. One its group just kept here ([`Self::out_of`]) is left
+    /// out for a while, or until the record names this node again.
+    fn app_groups_not_here(
+        &self,
+        only: Option<GroupId>,
+    ) -> Vec<(GroupId, Option<crate::types::OrgId>)> {
+        let me = self.config.node_id;
+        let hosted: Vec<Arc<Group<AppMachine>>> = self
+            .apps
+            .read()
+            .map(|a| a.values().cloned().collect())
+            .unwrap_or_default();
+        let now = tokio::time::Instant::now();
+        let mut kept = (self.copies_kept.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        kept.retain(|_, until| *until > now);
+        (hosted.into_iter())
+            .filter(|g| only.is_none_or(|id| g.id() == id))
+            .filter_map(|g| {
+                // One index probe per hosted group, not a scan of every app.
+                let Some(root) = self.sys_machine(|m| m.app_of_group(g.id()).cloned()) else {
+                    return Some((g.id(), None));
+                };
+                let own = self.hosted_tenant(&root.org).is_some_and(|t| {
+                    t.read_local(|m, _| {
+                        (m.state.apps.records.get(&root.app_id))
+                            .is_some_and(|a| a.replicas.contains(&me))
+                    })
+                });
+                if own || root.replicas.contains(&me) {
+                    let _back = kept.remove(&g.id());
+                    return None;
+                }
+                (!kept.contains_key(&g.id())).then_some((g.id(), Some(root.org)))
+            })
+            .collect()
+    }
+
+    /// Of `groups`, whose apps' records name other nodes, those this node is out of: their leader
+    /// says so, or no app uses the group any more. Without an answer, or with two that differ,
+    /// this node keeps its copy, as a voter that lost its log could cost writes the group
+    /// acknowledged. It asks itself too: a leader its majority confirms is not out.
+    async fn out_of(&self, groups: Vec<GroupId>) -> Vec<GroupId> {
+        let me = self.config.node_id;
+        let (mut out, mut copies, mut asked) = (Vec::new(), Vec::new(), Vec::new());
+        let mut asks: BTreeMap<NodeId, BTreeSet<GroupId>> = BTreeMap::new();
+        for group in groups.into_iter().take(MEMBERS_PER_ASK) {
+            let Some(app) = self.sys_machine(|m| m.app_of_group(group).cloned()) else {
+                out.push(group);
+                continue;
+            };
+            if let Some(g) = self.app_group(group) {
+                copies.push((group, app.replicas, g));
+            }
+        }
+        let known = copies.into_iter().map(|(group, named, g)| async move {
+            let knows = tokio::time::timeout(MEMBERS_WAIT, g.known_members()).await;
+            (group, named, knows)
+        });
+        let kept_for = |group, wait| {
+            if let Ok(mut kept) = self.copies_kept.lock() {
+                let _before = kept.insert(group, tokio::time::Instant::now() + wait);
+            }
+        };
+        for (group, named, knows) in futures_util::future::join_all(known).await {
+            let Ok(Ok(knows)) = knows else {
+                kept_for(group, ASK_AGAIN);
+                continue;
+            };
+            for id in (knows.iter().flatten().copied()).chain(named) {
+                if id != me {
+                    let _new = asks.entry(id).or_default().insert(group);
+                }
+            }
+            asked.push((group, knows));
+        }
+        let led = asked.iter().map(|(group, _)| *group).collect();
+        let (answers, led) = tokio::join!(self.ask_members(asks), self.members_led_here(&led));
+        for (group, knows) in asked {
+            let mut again = ASK_AGAIN;
+            if led
+                .get(&group)
+                .is_some_and(|members| members.contains_key(&me))
+            {
+                warn!(group, "this node leads an app's group whose record names other nodes: send the app's move again");
+                again = WARN_UNNAMED_EVERY;
+            }
+            let said = || (answers.values().chain([&led])).filter_map(|a| a.get(&group));
+            if says_out(me, knows.as_ref(), said()) {
+                out.push(group);
+                continue;
+            }
+            if says_out(me, None, said()) {
+                let members: Vec<_> = said().flat_map(|m| m.keys()).collect();
+                warn!(group, ?members, knows = ?knows.iter().flatten().collect::<Vec<_>>(), "a copy of an app's group stays: the group's leader names no node this copy knows");
+                again = WARN_UNNAMED_EVERY;
+            }
+            kept_for(group, again);
+        }
+        out
+    }
+
+    /// What each node answers about the groups `asks` names for it ([`Self::members_led_here`]).
+    async fn ask_members(
+        &self,
+        asks: BTreeMap<NodeId, BTreeSet<GroupId>>,
+    ) -> BTreeMap<NodeId, BTreeMap<GroupId, Members>> {
+        let asked = asks.into_iter().map(|(id, groups)| async move {
+            let addr = self.sys(|s| s.fleet.nodes.get(&id).map(|n| n.addr.clone()))?;
+            let ask = json!({ "groups": groups });
+            let said = self.peer_post(&addr, "internal/app-members", &ask);
+            let said = tokio::time::timeout(MEMBERS_WAIT, said).await.ok()?.ok()?;
+            Some((id, serde_json::from_value(said).ok()?))
+        });
+        let said = futures_util::future::join_all(asked).await;
+        said.into_iter().flatten().collect()
+    }
+
+    /// The node that leads app group `group`, as its majority confirms, and the group's members,
+    /// wherever the app's record says it is. Refused where leaders still name different members
+    /// after an election: two groups run under one id, and a move could end the one with the data.
+    pub(crate) async fn app_group_leader(
+        &self,
+        group: GroupId,
+    ) -> Result<Option<(NodeId, Members)>, ApiError> {
+        let me = self.config.node_id;
+        let one = BTreeSet::from([group]);
+        let mut pause = Some(Duration::from_millis(self.config.raft.election_max_ms));
+        loop {
+            let others: Vec<NodeId> = self.sys(|s| s.fleet.nodes.keys().copied().collect());
+            let asks = (others.into_iter().filter(|id| *id != me))
+                .map(|id| (id, one.clone()))
+                .collect();
+            let (mut said, here) =
+                tokio::join!(self.ask_members(asks), self.members_led_here(&one));
+            let _none = said.insert(me, here);
+            let led: BTreeMap<NodeId, Members> = (said.into_iter())
+                .filter_map(|(id, mut groups)| Some((id, groups.remove(&group)?)))
+                .collect();
+            if led.values().collect::<BTreeSet<_>>().len() <= 1 {
+                return Ok(led.into_iter().next());
+            }
+            let Some(pause) = pause.take() else {
+                let led: Vec<_> = (led.iter())
+                    .map(|(id, members)| format!("node {id} leads nodes {:?}", members.keys()))
+                    .collect();
+                let said = format!(
+                    "two groups hold this app: {}; move nothing and keep every copy",
+                    led.join(", ")
+                );
+                return Err(ApiError::new(409, "APP_GROUP_SPLIT", &said));
+            };
+            tokio::time::sleep(pause).await;
+        }
+    }
+
+    /// Ask each of `joining`, which a move of `app` adds to `g`, to wait for the group's leader
+    /// ([`Self::await_app_leader`]). Only a leader its majority confirms asks, and only nodes that
+    /// are no members; one that does not take it (an earlier release) joins as it is.
+    pub(crate) async fn ask_to_await_leader(
+        &self,
+        app: &str,
+        g: &Group<AppMachine>,
+        joining: &[(NodeId, String)],
+    ) -> Result<(), calimero_log::WriteError> {
+        let members = g.confirmed_members().await?;
+        let body = json!({ "app": app, "group": g.id() });
+        let asks = (joining.iter().filter(|(id, _)| !members.contains_key(id))).map(|(id, addr)| {
+            let asked = self.peer_post(addr, "internal/await-leader", &body);
+            async move {
+                match tokio::time::timeout(MEMBERS_WAIT, asked).await {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => debug!(app, node = id, error = %e, "a joining node does not wait for the leader"),
+                    Err(_) => debug!(app, node = id, "a joining node did not answer in time"),
+                }
+            }
+        });
+        let _asked = futures_util::future::join_all(asks).await;
+        Ok(())
+    }
+
+    /// Wait for the leader `from` of `group`, which a move of app `app_id` under way brings to
+    /// this node: a copy left here stands for no election meanwhile, so the leader keeps its lead.
+    pub(crate) async fn await_app_leader(
+        &self,
+        app_id: &str,
+        group: GroupId,
+        from: NodeId,
+    ) -> Result<bool, ApiError> {
+        // A node a move brings the app to may hold no copy of its organization, and reads root's mirror.
+        self.require_fresh(None).await?;
+        let org = self.app(app_id).await?.org;
+        require_caught_up(!self.meant_to_hold(&org) || self.org_fresh(&org).await)?;
+        let app = self.app(app_id).await?;
+        let named = [self.config.node_id, from]
+            .iter()
+            .all(|id| app.replicas.contains(id));
+        if app.group != group || app.moving.is_none() || !named {
+            return Err(ApiError::conflict(
+                "no move under way brings the app to this node",
+            ));
+        }
+        let g = (self.ensure_app_group(&app).await)
+            .map_err(|e| ApiError::unavailable(&format!("the app's group did not start: {e}")))?;
+        (g.wait_for_leader(LEADER_HEARD_WITHIN).await)
+            .map_err(|e| ApiError::unavailable(&format!("the app's group did not answer: {e}")))
+    }
+
+    /// The members of each of `groups` that this node leads, confirmed by a majority of it
+    /// ([`Group::confirmed_members`]).
+    pub(crate) async fn members_led_here(
+        &self,
+        groups: &BTreeSet<GroupId>,
+    ) -> BTreeMap<GroupId, Members> {
+        #[cfg(feature = "testing")]
+        if crate::testing::unconfirmed(&self.config.data_dir) {
+            return BTreeMap::new();
+        }
+        let led = (groups.iter())
+            .filter_map(|id| self.app_group(*id))
+            .filter(|g| g.status().is_leader);
+        let said = led.map(|g| async move {
+            let members = tokio::time::timeout(MEMBERS_WAIT / 2, g.confirmed_members()).await;
+            Some((g.id(), members.ok()?.ok()?))
+        });
+        let said = futures_util::future::join_all(said).await;
+        said.into_iter().flatten().collect()
+    }
+
+    /// Claim `app` for a replica move or a restore: `None` while another one of it runs
     /// here. The claim ends when the guard drops.
     #[must_use]
     pub fn begin_move(self: &Arc<Self>, app: &str) -> Option<MoveGuard> {
@@ -3972,6 +5621,17 @@ impl Node {
         })
     }
 
+    /// Claim `app` for an upgrade: `None` while another upgrade of it runs here. The claim ends
+    /// when the guard drops.
+    pub(crate) fn begin_upgrade(self: &Arc<Self>, app: &str) -> Option<UpgradeGuard> {
+        let mut upgrading =
+            (self.upgrading.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        upgrading.insert(app.to_owned()).then(|| UpgradeGuard {
+            node: Arc::clone(self),
+            app: app.to_owned(),
+        })
+    }
+
     /// On the system leader: every registered node that is not yet in the
     /// system group joins it as a learner (a node `/ops/nodes` added to a
     /// running cluster), and catches up from the log or a snapshot; then it
@@ -3981,7 +5641,7 @@ impl Node {
         let Some(me) = self.this.lock().ok().and_then(|w| w.upgrade()) else {
             return;
         };
-        let status = self.system.status();
+        let status = self.system_status();
         let members: std::collections::BTreeSet<NodeId> = status
             .voters
             .iter()
@@ -4005,26 +5665,49 @@ impl Node {
             }
             let node = Arc::clone(&me);
             self.spawn_until_stopped(async move {
-                if !node.attests_as_replica(id, &addr).await
-                    || !node.joins_at_cluster_version(id, &addr).await
+                if node.attests_as_replica(id, &addr).await
+                    && node.joins_at_cluster_version(id, &addr).await
                 {
-                    if let Ok(mut j) = node.joining.lock() {
-                        let _was = j.remove(&id);
-                    }
-                    return;
-                }
-                // Up to `JOIN_WAIT` for it to catch up (a big state comes by snapshot); past it
-                // the node stays a learner and catches up whenever it answers. Promotion checks
-                // its lag on its own (`promote_learners`).
-                let deadline = tokio::time::Instant::now() + restore::JOIN_WAIT;
-                match node.system.add_learner(id, addr, deadline).await {
-                    Ok(()) => info!(node = id, "a registered node joined the system group"),
-                    Err(e) => warn!(node = id, error = %e, "a registered node could not join yet"),
+                    node.admit(id, addr).await;
                 }
                 if let Ok(mut j) = node.joining.lock() {
                     let _was = j.remove(&id);
                 }
             });
+        }
+    }
+
+    /// Add node `id` to the system group as a learner, if it is registered at `addr` still.
+    async fn admit(&self, id: NodeId, addr: String) {
+        #[cfg(feature = "testing")]
+        crate::testing::removal_parked(
+            &self.config.public_url,
+            crate::testing::RemovalStep::Admitting,
+        )
+        .await;
+        let deadline = system_write_deadline();
+        let added = {
+            let Some(_turn) = self.system_members_turn(deadline).await else {
+                return;
+            };
+            if !self.sys_caught_up().await
+                || !self.sys(|s| s.replica_node(&id).is_some_and(|n| n.addr == addr))
+            {
+                return;
+            }
+            self.system.add_learner_unwaited(id, addr, deadline).await
+        };
+        // Up to `JOIN_WAIT` for it to catch up (a big state comes by snapshot); past it
+        // the node stays a learner and catches up whenever it answers. Promotion checks
+        // its lag on its own (`promote_learners`).
+        let deadline = tokio::time::Instant::now() + restore::JOIN_WAIT;
+        let joined = match added {
+            Ok(index) => self.system.wait_caught_up(id, Some(index), deadline).await,
+            Err(e) => Err(e),
+        };
+        match joined {
+            Ok(()) => info!(node = id, "a registered node joined the system group"),
+            Err(e) => warn!(node = id, error = %e, "a registered node could not join yet"),
         }
     }
 
@@ -4068,7 +5751,10 @@ impl Node {
     /// enough learners exist to reach 3. Never grows past 3. Runs in the
     /// background, one change at a time.
     fn promote_learners(&self) {
-        let status = self.system.status();
+        let Ok(turn) = Arc::clone(&self.members_turn).try_lock_owned() else {
+            return;
+        };
+        let status = self.system_status();
         if !status.is_leader || status.voters.len() >= SYSTEM_VOTERS {
             return;
         }
@@ -4077,11 +5763,12 @@ impl Node {
         };
         let metrics = self.system.metrics();
         let last = metrics.last_log_index.unwrap_or(0);
-        let matched: BTreeMap<NodeId, u64> = metrics
+        let members = metrics.membership_config.log_id().map(|l| l.index);
+        let matched: BTreeMap<NodeId, Option<u64>> = metrics
             .replication
             .iter()
             .flatten()
-            .map(|(peer, log)| (*peer, log.map_or(0, |l| l.index)))
+            .map(|(peer, log)| (*peer, log.map(|l| l.index)))
             .collect();
         let (voter_zones, candidates) = self.sys(|s| {
             let zone = |id: &NodeId| {
@@ -4097,9 +5784,8 @@ impl Node {
                 .iter()
                 .filter(|l| s.replica_node(l).is_some() && !s.fleet.removed_nodes.contains(l))
                 .filter(|l| {
-                    matched
-                        .get(l)
-                        .is_some_and(|m| last.saturating_sub(*m) <= PROMOTE_MAX_LAG)
+                    let held = matched.get(l).copied().flatten();
+                    caught_up(held, members, last)
                 })
                 .map(|l| (*l, zone(l)))
                 .collect();
@@ -4108,15 +5794,9 @@ impl Node {
         let Some(voters) = grow_voters(&status.voters, &voter_zones, &candidates) else {
             return;
         };
-        if self
-            .promoting
-            .swap(true, std::sync::atomic::Ordering::SeqCst)
-        {
-            return;
-        }
         self.spawn_until_stopped(async move {
-            // Bounded, so a change that cannot commit (a voter down) clears `promoting` and is
-            // tried again on a later pass rather than latching it until the voter is back.
+            // Bounded: the turn is given back, and a later pass tries again.
+            let _turn = turn;
             match me
                 .system
                 .change_voters(voters.clone(), system_write_deadline())
@@ -4125,9 +5805,24 @@ impl Node {
                 Ok(()) => info!(?voters, "learners became system voters"),
                 Err(e) => warn!(error = %e, "could not promote learners to system voters yet"),
             }
-            me.promoting
-                .store(false, std::sync::atomic::Ordering::SeqCst);
         });
+    }
+
+    /// The status of `g`, the system group or one placed like it, as this node reports it and acts
+    /// on it: a node that was told it is removed leads the system group no more, whatever its own
+    /// Raft core says, which hears no newer term.
+    pub(crate) fn family_status(&self, g: &Group<SystemMachine>) -> calimero_log::Status {
+        let mut status = g.status();
+        if status.is_leader && g.id() == SYSTEM_GROUP && self.was_told_removed() {
+            status.is_leader = false;
+            status.leader = None;
+        }
+        status
+    }
+
+    /// [`Node::family_status`] of the system group.
+    pub(crate) fn system_status(&self) -> calimero_log::Status {
+        self.family_status(&self.system)
     }
 
     /// The operator key this node was configured with, as the state records it.
@@ -4141,142 +5836,181 @@ impl Node {
             })
     }
 
-    /// Bring hosted groups in line with the system state.
-    /// Whether this node's app groups serve strong reads from a lease now: the operator allows
-    /// it (`Config::app_read_lease`; `auto` while every node's clock is trusted,
-    /// `Node::clocks_trusted`).
-    fn app_read_lease_now(&self) -> bool {
-        self.app_read_lease.unwrap_or_else(|| self.clocks_trusted())
+    fn app_groups(&self) -> Vec<Arc<Group<AppMachine>>> {
+        self.apps
+            .read()
+            .map(|a| a.values().cloned().collect())
+            .unwrap_or_default()
     }
 
-    /// Whether every registered node, this one included, runs on a clock its host cannot slow
-    /// (`tsc`), as each last answered `internal/clock`. A lease rests on the rate of every
-    /// voter's clock: the leader's, which times the lease, and each follower's, which times its
-    /// refusal to vote; one node on a host-set clock (`kvm-clock`) keeps leases off.
-    fn clocks_trusted(&self) -> bool {
-        if !trusted_clock(&self.config.public_url) {
-            return false;
-        }
-        let me = self.config.node_id;
-        let nodes: Vec<NodeId> = self.sys(|s| s.fleet.nodes.keys().copied().collect());
-        let known = self
-            .clock_sources
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        nodes
-            .iter()
-            .filter(|id| **id != me)
-            .all(|id| known.get(id).is_some_and(|(tsc, _)| *tsc))
-    }
-
-    /// Ask each registered node whose answer is older than `CLOCK_ASK_EVERY` for its clock
-    /// source (`internal/clock`), all at once; one that does not answer counts as untrusted.
-    async fn ask_clock_sources(&self) {
-        let me = self.config.node_id;
-        #[cfg(feature = "testing")]
-        let every =
-            crate::testing::clock_ask_every(&self.config.public_url).unwrap_or(CLOCK_ASK_EVERY);
-        #[cfg(not(feature = "testing"))]
-        let every = CLOCK_ASK_EVERY;
-        let now = tokio::time::Instant::now();
-        let due: Vec<(NodeId, String)> = {
-            let known = self
-                .clock_sources
+    /// Do what is left of founding this node's cluster ([`Founding`]). Answers whether the pass
+    /// goes on: a node that knows no genesis writes nothing, and until a restored state is in
+    /// place nobody joins.
+    async fn found(&self) -> bool {
+        let status = self.system_status();
+        let empty = self.sys(is_being_founded);
+        let mut wait = Duration::ZERO;
+        let done = match self.founding() {
+            // Written through whichever founding node leads: the flags are the founder's.
+            Ok(Some(Founding::New)) if empty => match status.leader {
+                Some(_) => self.write_genesis().await,
+                None => Ok(()),
+            },
+            Ok(Some(Founding::New)) => self.genesis_applied().await,
+            Ok(Some(how @ (Founding::Restoring | Founding::Recovering))) => {
+                // Not beside a recovery the operator sent.
+                let Some(_one) = (status.is_leader)
+                    .then(|| self.restoring_system.try_lock().ok())
+                    .flatten()
+                else {
+                    return false;
+                };
+                self.restore_system(how).await
+            }
+            Ok(None | Some(Founding::Founded)) if empty && status.is_leader => {
+                wait = UNFOUNDED_WAIT;
+                #[cfg(feature = "testing")]
+                if let Some(shorter) = crate::testing::UNFOUNDED.get(&self.config.data_dir) {
+                    wait = shorter;
+                }
+                Err(eyre::eyre!(
+                    "this node leads the founding nodes and none of them founds the cluster: start \
+                     the founder again; only if its data directory is lost, start them all on \
+                     empty ones"
+                ))
+            }
+            Ok(None | Some(Founding::Founded)) => Ok(()),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = &done {
+            let mut warning = self
+                .founding_warning
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            self.sys(|s| {
-                s.fleet
-                    .nodes
-                    .iter()
-                    .filter(|(id, _)| **id != me)
-                    .filter(|(id, _)| {
-                        known
-                            .get(id)
-                            .is_none_or(|(_, at)| now.duration_since(*at) >= every)
-                    })
-                    .map(|(id, n)| (*id, n.addr.clone()))
-                    .collect()
-            })
-        };
-        let answers =
-            futures_util::future::join_all(due.into_iter().map(|(id, addr)| async move {
-                let tsc = tokio::time::timeout(
-                    Duration::from_secs(2),
-                    self.peer_post(&addr, "internal/clock", &json!({})),
-                )
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .is_some_and(|v| v["tsc"].as_bool() == Some(true));
-                (id, tsc)
-            }))
-            .await;
-        let mut known = self
-            .clock_sources
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (id, tsc) in answers {
-            let _prev = known.insert(id, (tsc, now));
+            let due = warning.due(tokio::time::Instant::now(), wait);
+            // What may pass by itself is told once the log says it, anything else at once.
+            if due || wait.is_zero() {
+                *self.last_founding_error() = Some(restore::why_not_founded(e));
+            }
+            if due {
+                let error = format!("{e:#}");
+                warn!(%error, "the cluster is not founded yet");
+                #[cfg(feature = "testing")]
+                crate::testing::FOUNDING_WARNING.set(&self.config.data_dir, error);
+            }
         }
+        if done.is_ok() {
+            *self.last_founding_error() = None;
+        }
+        done.is_ok() && !self.sys(is_being_founded)
     }
 
+    fn last_founding_error(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        (self.founding_error.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Why this node cannot found its cluster yet: a code and a sentence, which name no file.
+    pub(crate) fn founding_error(&self) -> Option<String> {
+        self.last_founding_error().clone()
+    }
+
+    /// How this node founds its cluster; `None`: it does not.
+    pub fn founding(&self) -> eyre::Result<Option<Founding>> {
+        self.engine.get_node_meta(FOUNDING_ROW)
+    }
+
+    /// Whether this node makes a new cluster whose system group no leader wrote to yet, as far as this
+    /// node's log goes: it holds only the entry that formed the group. The peers need the cluster key
+    /// to elect the first leader.
+    #[must_use]
+    pub fn awaits_the_first_leader(&self) -> bool {
+        self.system.status().last_log == Some(0)
+            && matches!(self.founding(), Ok(Some(Founding::New)))
+    }
+
+    async fn genesis_applied(&self) -> eyre::Result<()> {
+        #[cfg(feature = "testing")]
+        crate::testing::founding_reached(&self.config.data_dir, "genesis applied").await?;
+        self.founded()
+    }
+
+    /// Note that this node's cluster is founded: from here on it founds none.
+    pub(crate) fn founded(&self) -> eyre::Result<()> {
+        self.disk().put_node_meta(FOUNDING_ROW, &Founding::Founded)
+    }
+
+    /// Fix the cluster's governance and register the configured peers. Every later node joins
+    /// only through the operator's signed `/ops/nodes` (`RegisterNode` carries the operator's
+    /// signature, checked where it applies).
+    async fn write_genesis(&self) -> eyre::Result<()> {
+        #[cfg(feature = "testing")]
+        crate::testing::founding_reached(&self.config.data_dir, "genesis").await?;
+        let nodes: Vec<NodeRecord> = self
+            .config
+            .peers
+            .iter()
+            .map(|(id, addr)| NodeRecord {
+                id: *id,
+                addr: addr.clone(),
+                zone: String::new(),
+                role: NodeRole::Replica,
+                pool: String::new(),
+                slots: 0,
+            })
+            .collect();
+        // Judged by what this node applied, not by the answer: the next pass sees it.
+        let written = self
+            .sys_write(&SystemCmd::Genesis {
+                governance: self.config.governance.clone(),
+                release: Some(self.own_release()),
+                operator_key: self.operator_key(),
+                nodes,
+            })
+            .await;
+        if let Err(e) = written {
+            debug!(code = %e.code, "genesis not written by this pass");
+        }
+        Ok(())
+    }
+
+    /// Stop app group `group`, which no lookup finds any more, and drop its data.
+    /// Whether its data is gone.
+    async fn stop_app_group(
+        &self,
+        group: GroupId,
+        stopped: Option<Arc<Group<AppMachine>>>,
+    ) -> bool {
+        // A deleted app's files go with it; an app restored into a new
+        // group keeps them, as the restored state names them.
+        let app_id = stopped
+            .as_ref()
+            .map(|g| g.read_local(|m, _| m.app_id.clone()));
+        let deleted = app_id.is_some_and(|id| self.sys(|s| !s.apps.records.contains_key(&id)));
+        if let Some(g) = stopped.filter(|_| deleted) {
+            self.drop_deleted_files(&g);
+        }
+        let _held = self.move_step("removing").await;
+        let removed = self.engine.remove_group(group).await;
+        info!(group, "stopped hosting app group");
+        removed.is_ok()
+    }
+
+    /// Bring hosted groups in line with the system state.
     pub async fn reconcile(&self) {
         // Idle groups go quiet (calimero_log's `quiet` module).
         self.engine.set_quiet(true);
+        self.ask_whether_removed();
         // A leader voted out of a group hands it on.
         self.engine.set_transfer_leader(true);
-        // App groups take the read lease (and drop it if the operator, or a node's clock, no
-        // longer allows it).
-        if self.app_read_lease.is_none() {
-            self.ask_clock_sources().await;
+        self.learn_members().await;
+        if !self.found().await {
+            return;
         }
-        let lease = self.app_read_lease_now();
-        let groups: Vec<Arc<Group<AppMachine>>> = self
-            .apps
-            .read()
-            .map(|a| a.values().cloned().collect())
-            .unwrap_or_default();
-        for g in groups {
-            g.set_read_lease(lease);
-        }
-        // The cluster's first leader fixes its governance and registers the
-        // configured peers, with genesis. Every later node joins only through
-        // the operator's signed `/ops/nodes` (`RegisterNode` carries the
-        // operator's signature, checked where it applies).
-        if self.system.status().is_leader {
-            let empty = self.sys(|s| s.governance.is_none() && s.accounts.records.is_empty());
-            if empty && self.config.restore_from.is_some() {
-                if let Err(e) = self.refound().await {
-                    warn!(error = %format!("{e:#}"), "the cluster was not founded again from its backups");
-                }
-            } else if empty && self.config.recover_from.is_some() {
-                // Waiting for the operator's `POST /ops/recover`.
-            } else if empty {
-                let nodes: Vec<NodeRecord> = self
-                    .config
-                    .peers
-                    .iter()
-                    .map(|(id, addr)| NodeRecord {
-                        id: *id,
-                        addr: addr.clone(),
-                        zone: String::new(),
-                        role: NodeRole::Replica,
-                        pool: String::new(),
-                        slots: 0,
-                    })
-                    .collect();
-                let _r = self
-                    .sys_write(&SystemCmd::Genesis {
-                        governance: self.config.governance.clone(),
-                        release: Some(self.own_release()),
-                        operator_key: self.operator_key(),
-                        nodes,
-                    })
-                    .await;
-            }
+        if self.system_status().is_leader {
             self.raise_cluster_version();
             self.admit_registered_nodes();
             self.settle_sign_ups();
+            self.finish_removals();
             self.promote_learners();
             self.auto_update();
         }
@@ -4312,6 +6046,8 @@ impl Node {
             // A group being restored is seeded from its backup, never initialized.
             let needs_init = app.executor == Kind::Component
                 && app.restore.is_none()
+                && g.status().is_leader
+                && !g.installing()
                 && g.read_local(|m, _| {
                     !m.state.initialized
                         && (m.state.bundle.is_none()
@@ -4324,44 +6060,49 @@ impl Node {
             // are still tended. While an entry of ours is still uncommitted in its log (a cut
             // init, or a call's), none is proposed behind it: it would wait out its bound for
             // nothing, every pass.
-            if needs_init && g.status().is_leader && !write_in_flight(&g) {
+            if needs_init && !write_in_flight(&g) {
                 if let Err(e) = self.init_component(&g, &app).await {
                     debug!(app = %app.app_id, error = %e.message, "init not yet possible");
                 }
             }
+            self.take_out_dropped(&app, &g);
         }
+        self.start_stored_groups().await;
+        self.stop_read_groups().await;
         // Stop groups this node no longer replicates.
-        let hosted: Vec<GroupId> = self
-            .apps
-            .read()
-            .map(|a| a.keys().copied().collect())
-            .unwrap_or_default();
-        for group in hosted {
-            // One index probe per hosted group, not a scan of every app.
-            let keep = self.sys_machine(|m| {
-                m.app_of_group(group)
-                    .is_some_and(|a| a.replicas.contains(&self.config.node_id))
-            });
-            #[cfg(feature = "testing")]
-            if !keep && crate::testing::app_groups_kept(&self.config.data_dir) {
+        let left = self.app_groups_left(None).await;
+        let until = tokio::time::Instant::now() + REMOVE_COPIES_FOR;
+        for group in self.out_of(left).await {
+            if tokio::time::Instant::now() >= until {
+                break;
+            }
+            // Read again for each: the app may have come back while the ones before it went.
+            if self.app_groups_left(Some(group)).await.is_empty() {
+                // It came back, or the records cannot be read now: the next pass judges the rest.
+                break;
+            }
+            // Asked again for each too: it may have become a member since.
+            if self.out_of(vec![group]).await.is_empty() {
                 continue;
             }
-            if !keep {
-                let stopped = self.apps.write().ok().and_then(|mut a| a.remove(&group));
-                // A deleted app's files go with it; an app restored into a new
-                // group keeps them, as the restored state names them.
-                let app_id = stopped
-                    .as_ref()
-                    .map(|g| g.read_local(|m, _| m.app_id.clone()));
-                let deleted =
-                    app_id.is_some_and(|id| self.sys(|s| !s.apps.records.contains_key(&id)));
-                if let Some(g) = stopped.filter(|_| deleted) {
-                    self.drop_deleted_files(&g);
+            if self.sys_machine(|m| m.app_of_group(group).is_some()) {
+                if let Err(e) = self.engine.mark_left(group).await {
+                    warn!(group, error = %e, "an app group stays: that it was left is not recorded");
+                    continue;
                 }
-                let _r = self.engine.remove_group(group).await;
-                info!(group, "stopped hosting app group");
             }
+            if self.leave_to_its_seed(group).await {
+                continue;
+            }
+            if let Some(g) = self.app_group(group) {
+                self.write_last_pieces(&[g], self.last_pieces_within())
+                    .await;
+            }
+            let stopped = self.apps.write().ok().and_then(|mut a| a.remove(&group));
+            self.drop_left(group, stopped).await;
         }
+        self.engines
+            .keep_cuts_of(|app| self.hosted_even_empty(app).is_some());
         // Host the tenant system groups this node is a voter of: an
         // organization's own control plane lives in its tenant group, placed on
         // the system voters alongside the root system group. Nothing routes to
@@ -4419,6 +6160,8 @@ impl Node {
             .await;
         }
         self.prune_deleted_tenants().await;
+        // Last: it asks the organizations' groups, which this pass starts.
+        self.drop_noted_groups().await;
     }
 
     /// Stop hosting the tenant groups of organizations root no longer names (deleted), and
@@ -4445,7 +6188,11 @@ impl Node {
             return;
         }
         for org in gone(self) {
-            if let Some(group) = self.stop_hosting_tenant(&org).await {
+            if let Err(e) = self.drop_tenant_restore(&org) {
+                let error_kind = crate::log_safe::kind(e.as_ref());
+                warn!(error_kind = %error_kind, "kept a deleted organization's restore");
+            }
+            if let Some(group) = self.stop_hosting_tenant(&org, false).await {
                 info!(
                     group,
                     "stopped hosting a deleted organization's tenant group"
@@ -4455,8 +6202,12 @@ impl Node {
     }
 
     /// Stop hosting organization `org`'s tenant group and drop its data; the group's id when
-    /// this node hosted it.
-    async fn stop_hosting_tenant(&self, org: &crate::types::OrgId) -> Option<GroupId> {
+    /// this node hosted it. With `unless_voter`, a group that counts its vote goes on instead.
+    async fn stop_hosting_tenant(
+        &self,
+        org: &crate::types::OrgId,
+        unless_voter: bool,
+    ) -> Option<GroupId> {
         let g = self
             .tenants
             .write()
@@ -4464,23 +6215,49 @@ impl Node {
             .remove(org)?;
         let group = g.id();
         drop(g);
-        let _restore = self
-            .tenant_restores
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(org);
+        if unless_voter {
+            let removed = self.engine.remove_group_unless_voter(group).await;
+            if let Err(e) = &removed {
+                let error_kind = crate::log_safe::kind(e.as_ref());
+                warn!(group, error_kind = %error_kind, "could not finish dropping a tenant group");
+            }
+            if !matches!(removed, Ok(true)) {
+                self.start_kept_tenant(org, group).await;
+                return None;
+            }
+        } else {
+            let _r = self.engine.remove_group(group).await;
+        }
         let _gone = self
             .tenant_reads
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(org);
-        let _r = self.engine.remove_group(group).await;
         crate::metrics::forget_family_state("tenant", &org.to_string());
         Some(group)
     }
 
-    /// Drop the tenant groups this node hosts but is no longer meant to (`unmeant`: it neither
-    /// votes in them nor runs an app of their organization), once each has been so for
+    /// Start organization `org`'s tenant group again, which this node stopped and kept; one that
+    /// does not start is tried again at the next reconcile.
+    async fn start_kept_tenant(&self, org: &crate::types::OrgId, group: GroupId) {
+        let started = self.ensure_tenant_group(org, group).await;
+        let mut kept = self
+            .kept_tenants
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Err(e) = started {
+            let error_kind = crate::log_safe::kind(e.as_ref());
+            // Tried on every pass: said once.
+            if kept.insert(org.clone(), group).is_none() {
+                warn!(group, error_kind = %error_kind, "could not start a kept tenant group");
+            }
+        } else {
+            let _started = kept.remove(org);
+        }
+    }
+
+    /// Drop the tenant groups this node hosts but is no longer meant to (`unmeant`,
+    /// [`Node::meant_to_hold`]), once each has been so for
     /// [`TENANT_DROP_GRACE`], so a node a group's voters are moving to, or an app replica
     /// moving off, is not dropped and added back in a turn. `meant` are the ones it keeps.
     async fn drop_unmeant_tenants(
@@ -4488,6 +6265,14 @@ impl Node {
         meant: &[(crate::types::OrgId, GroupId)],
         unmeant: Vec<crate::types::OrgId>,
     ) {
+        let kept = self
+            .kept_tenants
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        for (org, group) in kept {
+            self.start_kept_tenant(&org, group).await;
+        }
         let due: Vec<crate::types::OrgId> = {
             let hosted = self
                 .tenants
@@ -4503,7 +6288,11 @@ impl Node {
             let now = tokio::time::Instant::now();
             unmeant
                 .into_iter()
-                .filter(|org| hosted.contains_key(org))
+                .filter(|org| {
+                    // One that still counts this node's vote goes on, not stopped to be kept.
+                    let copy = hosted.get(org);
+                    copy.is_some_and(|g| !g.counted_voters().contains(&self.config.node_id))
+                })
                 .filter(|org| {
                     now.duration_since(*since.entry(org.clone()).or_insert(now))
                         >= self.config.tenant_drop_grace
@@ -4516,7 +6305,13 @@ impl Node {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&org);
-            if let Some(group) = self.stop_hosting_tenant(&org).await {
+            #[cfg(feature = "testing")]
+            crate::testing::removal_parked(
+                &self.config.public_url,
+                crate::testing::RemovalStep::DroppingCopy,
+            )
+            .await;
+            if let Some(group) = self.stop_hosting_tenant(&org, true).await {
                 info!(
                     group,
                     "stopped hosting a tenant group this node neither votes in nor runs apps of"
@@ -4541,16 +6336,18 @@ impl Node {
         }
     }
 
+    /// The command that brings `org`'s group `g` to root's cluster version, where it is behind.
+    fn tenant_lag(&self, g: &Group<SystemMachine>, org: &str) -> Option<SystemCmd> {
+        g.read_local(|m, _| self.sys(|root| crate::system::tenant_marks_lag(org, &m.state, root)))
+    }
+
     /// What a tenant's leader keeps in step each reconcile. Each step is bounded on its own, so
     /// a slow one does not starve the later ones, and is redone from the groups' state.
     async fn lead_tenant(&self, g: &Group<SystemMachine>, org: &crate::types::OrgId) {
-        let lag = g.read_local(|m, _| {
-            self.sys(|root| crate::system::tenant_marks_lag(org, &m.state, root))
-        });
         // A write of ours still in the log (a cut one) commits before any later entry of the
         // group, so none is proposed behind it (checked before each step): it would wait out
         // its bound for nothing.
-        if let Some(cmd) = lag.filter(|_| !write_in_flight(g)) {
+        if let Some(cmd) = self.tenant_lag(g, org).filter(|_| !write_in_flight(g)) {
             let _cut = self
                 .while_org_lives(org, self.write_tenant(g, org, &cmd))
                 .await;
@@ -4579,6 +6376,9 @@ impl Node {
         let _cut = self
             .while_org_lives(org, self.mirror_tenant(org, g.applied()))
             .await;
+        if !write_in_flight(g) {
+            let _cut = Box::pin(self.while_org_lives(org, self.end_left_moves(g, org))).await;
+        }
     }
 
     /// One tenant group's share of the reconcile: host it, seed it once, and on
@@ -4601,41 +6401,59 @@ impl Node {
         // from the root directory); apply is idempotent, so a re-seed on
         // a later reconcile or another node changes nothing.
         let seeded = g.read_local(|m, _| m.state.orgs.records.contains_key(&org));
-        // A cluster founded again from its backups puts back, once, what the
-        // tenant's own backup held and root's mirror does not.
-        if seeded {
-            self.restore_tenant(&org).await;
-        }
         // Bring the tenant to root's cluster-wide marks (cluster version,
         // rule marks), which its `apply` judges by: without them a
         // tenant applies under the earliest rules.
         if seeded && g.status().is_leader {
             self.lead_tenant(&g, &org).await;
         }
-        if !seeded && g.status().is_leader && !write_in_flight(&g) {
-            if let Some((record, members)) = self.sys(|s| {
+        if !seeded && !self.seeds_held() && g.status().is_leader && !write_in_flight(&g) {
+            // The cluster version before all else, or its first entries are judged by an older one.
+            if let Some(cmd) = self.tenant_lag(&g, &org) {
+                let _cut = self
+                    .while_org_lives(&org, self.write_tenant(&g, &org, &cmd))
+                    .await;
+                if self.tenant_lag(&g, &org).is_some() {
+                    return;
+                }
+            }
+            // Then what only the tenant's own backup held: seeded, it takes changes. Each write
+            // has a bound of its own, all of them together none, so a large restore ends.
+            let restored = tokio::select! {
+                restored = self.restore_tenant(&g, &org) => restored,
+                () = self.org_deleted(&org) => return,
+            };
+            if let Err(e) = restored {
+                let error_kind = crate::log_safe::kind(e.as_ref());
+                warn!(org = %org, group, error_kind = %error_kind, "an organization is not restored yet");
+                return;
+            }
+            if let Some((record, members, app_groups_from)) = self.sys(|s| {
                 s.orgs.records.get(&org).map(|o| {
                     let members: Vec<crate::types::Account> = o
                         .members
                         .keys()
                         .filter_map(|a| s.accounts.records.get(a))
                         .collect();
-                    (o.clone(), members)
+                    (o.clone(), members, s.apps.highest_group_of(group))
                 })
             }) {
-                let apps: Vec<crate::types::AppRecord> = self.sys(|s| {
-                    s.apps
-                        .records
-                        .values()
-                        .filter(|a| a.org == org)
-                        .cloned()
-                        .collect()
+                let (apps, moved_in) = self.sys(|s| {
+                    let ours = s.apps.records.values().filter(|a| a.org == org);
+                    let apps: Vec<crate::types::AppRecord> = ours.cloned().collect();
+                    let by = |a: &crate::types::AppRecord| {
+                        let by = s.apps.moved_in.get(&a.app_id)?;
+                        Some((a.app_id.clone(), by.clone()))
+                    };
+                    let moved_in = apps.iter().filter_map(by).collect();
+                    (apps, moved_in)
                 });
                 let cmd = SystemCmd::SeedTenant {
                     org: Box::new(record),
                     members,
-                    app_groups_from: crate::system::shard::tenant_app_groups(group),
+                    app_groups_from,
                     apps,
+                    moved_in,
                 };
                 match crate::system::encode_cmd(&cmd) {
                     Ok(bytes) => match self
@@ -4661,25 +6479,35 @@ impl Node {
     /// node's root state (`SyncTenantRoot`, `system::tenant_sync`), before a
     /// command the tenant applies against it is routed there. The diff is taken
     /// against this node's view of the tenant; one the tenant refuses as stale
-    /// (another node synced meanwhile) is taken again, until `deadline`.
+    /// (another node synced meanwhile) is taken again, until `deadline`. An error when the group
+    /// could not take a raised cluster version: the command is then not written.
     pub(crate) async fn sync_tenant(
         &self,
         org: &str,
         deadline: tokio::time::Instant,
         named: &std::collections::BTreeSet<String>,
         fresh: bool,
-    ) -> Option<u64> {
+    ) -> Result<Option<u64>, ApiError> {
         use crate::system::tenant_sync;
-        let g = self.hosted_tenant(org)?;
+        let Some(g) = self.hosted_tenant(org) else {
+            return Ok(None);
+        };
         if !self.sys(|s| s.tenant_groups.contains_key(org)) {
-            return None;
+            return Ok(None);
         }
         // Root as of now: a record written through another node a moment ago
         // (an offer, an install) is what the command may be judged by. The
         // reconcile backstop syncs what this node holds, with no read round.
         if fresh {
             let _caught_up = self.sys_fresh().await;
+            // The cluster version first, else the group judges the command by an older one.
+            if let Some(cmd) = self.tenant_lag(&g, org) {
+                let asked = tokio::time::Instant::now();
+                let _synced =
+                    Box::pin(self.sys_propose_until(&cmd, true, asked, deadline, true)).await?;
+            }
         }
+        let mut told = std::collections::BTreeSet::new();
         loop {
             // Root's registries change only by root's entries that may change
             // one: a replica that matched them at root's current registries
@@ -4732,10 +6560,11 @@ impl Node {
             };
             if records.is_empty() {
                 mark();
-                return None;
+                return Ok(None);
             }
             let mut base = base;
             let mut synced = true;
+            let mut sent = false;
             for chunk in tenant_sync::chunks(records) {
                 let cmd = SystemCmd::SyncTenantRoot {
                     org: org.to_owned(),
@@ -4744,18 +6573,33 @@ impl Node {
                     records: chunk,
                     session: None,
                 };
+                if let Some(large) = tenant_sync::oversized(&cmd) {
+                    if told.insert(large.package.map(str::to_owned)) {
+                        error!(
+                            org,
+                            package = large.package,
+                            bytes = large.size,
+                            "a record of root's does not fit one log entry of an organization's group; a package's is left out"
+                        );
+                    }
+                    // Sent once root's registries change and it fits again.
+                    if large.package.is_some() {
+                        continue;
+                    }
+                }
                 if Box::pin(self.sys_propose(&cmd)).await.is_err() {
                     synced = false;
                     break;
                 }
+                sent = true;
                 base = base.max(through);
             }
             if synced {
                 mark();
-                return Some(through);
+                return Ok(sent.then_some(through));
             }
             if tokio::time::Instant::now() >= deadline {
-                return None;
+                return Ok(None);
             }
             // Stale: let this node's view of the tenant catch up, then again.
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -4935,7 +6779,8 @@ impl Node {
     pub(crate) async fn mirror_tenant(&self, org: &str, index: u64) {
         use crate::system::tenant_sync;
         #[cfg(feature = "testing")]
-        if crate::testing::mirror_held(&self.config.public_url) {
+        if crate::testing::mirror_held(&self.config.public_url) || crate::testing::mirror_held(org)
+        {
             return;
         }
         let Some(g) = self.hosted_tenant(org) else {
@@ -4952,19 +6797,36 @@ impl Node {
         let _applied = g.wait_applied(index, self.config.read_wait).await;
         let deadline = tokio::time::Instant::now() + SYSTEM_WRITE_TIMEOUT;
         loop {
-            let (base, through, records) = g.read_local(|m, tenant_index| {
-                self.sys(|root| {
-                    (
-                        root.mirrored.get(org).copied().unwrap_or_default(),
-                        tenant_index,
-                        tenant_sync::mirror_diff(org, root, &m.state),
-                    )
+            let diff = || {
+                g.read_local(|m, tenant_index| {
+                    self.sys(|root| {
+                        (
+                            root.mirrored.get(org).copied().unwrap_or_default(),
+                            tenant_index,
+                            tenant_sync::mirror_diff(org, root, &m.state),
+                        )
+                    })
                 })
-            });
-            if records.is_empty() {
+            };
+            let (read, _, unconfirmed) = diff();
+            if unconfirmed.is_empty() {
                 return;
             }
-            let mut base = base;
+            // A copy behind what root's mirror was made from would undo it, down to an app on its
+            // way here: reported is only what the group's leader confirms after root was read.
+            if self.tenant_fresh_with(org, Duration::ZERO).await != Some(true) {
+                return;
+            }
+            #[cfg(feature = "testing")]
+            crate::testing::park_mirror(&self.config.data_dir, org).await;
+            let (mut base, through, records) = diff();
+            // Another mirror came between: what was confirmed is older than root's now.
+            if base != read {
+                if tokio::time::Instant::now() < deadline {
+                    continue;
+                }
+                return;
+            }
             let mut mirrored = true;
             for chunk in tenant_sync::chunks(records) {
                 let cmd = SystemCmd::MirrorTenant {
@@ -4978,7 +6840,7 @@ impl Node {
                     mirrored = false;
                     break;
                 }
-                base = base.max(through);
+                base = self.sys(|root| tenant_sync::mirrored_after(root, base, through));
             }
             // Read-your-writes: this node's root applies the mirror before the
             // request that changed the tenant is answered.
@@ -5004,6 +6866,29 @@ impl Node {
         })
     }
 
+    /// Public link `link` of `app` while it admits visitors, on the organization's own record.
+    pub(crate) fn admitting_link(&self, app: &AppRecord, link: &str) -> Option<LinkGrant> {
+        let org = self.org_of(&app.org);
+        (app.access.admitting_link(link, org.as_ref(), now_secs())).cloned()
+    }
+
+    /// Whether an instance here has public link `link`, in root's mirror or, made a moment ago, in
+    /// its organization's own group.
+    pub(crate) fn knows_link(&self, link: &str) -> bool {
+        let has = |s: &SystemState| s.public_link(link).is_some();
+        self.sys(has)
+            || self
+                .family_groups()
+                .iter()
+                .any(|g| g.read_local(|m, _| has(&m.state)))
+    }
+
+    /// Whether app `app_id` left the organization root's mirror still names, as this node's copy
+    /// of that organization shows: where it is now, this node cannot say yet.
+    pub(crate) fn left_unseen(&self, app_id: &str) -> bool {
+        self.authoritative_app(app_id).is_none() && self.app_here(app_id).is_some()
+    }
+
     /// App `app_id`'s record from its organization's tenant group, when this
     /// node hosts that group: its organization as root's
     /// mirror names it, else any hosted tenant holding it (an app made a moment
@@ -5011,8 +6896,9 @@ impl Node {
     pub(crate) fn tenant_app(&self, app_id: &str) -> Option<AppRecord> {
         let named = self.sys(|s| s.apps.records.get(app_id).map(|a| a.org.clone()));
         if let Some(app) = named
+            .filter(|org| !self.told_to_read_remotely(org))
             .and_then(|org| self.hosted_tenant(&org))
-            .and_then(|g| g.read_local(|m, _| m.state.apps.records.get(app_id).cloned()))
+            .and_then(|g| g.read_local(|m, _| m.state.apps.in_use(app_id).cloned()))
         {
             return Some(app);
         }
@@ -5020,8 +6906,9 @@ impl Node {
             .tenants
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .values()
-            .cloned()
+            .iter()
+            .filter(|(org, _)| !self.told_to_read_remotely(org))
+            .map(|(_, g)| Arc::clone(g))
             .collect();
         // Only an organization root still names: a deleted one's group (until the reconcile
         // drops it) serves no app.
@@ -5042,7 +6929,7 @@ impl Node {
             .filter(|g| meant.contains(&g.id()))
             .collect();
         live.iter()
-            .find_map(|g| g.read_local(|m, _| m.state.apps.records.get(app_id).cloned()))
+            .find_map(|g| g.read_local(|m, _| m.state.apps.in_use(app_id).cloned()))
     }
 
     /// The system group's members, voters and learners: the nodes that host every tenant and
@@ -5157,7 +7044,7 @@ impl Node {
     /// group while it is founded (`SystemState::founding`), and as voting on `id` once it is
     /// formed, until this node learns its membership. Read as "no voters", it would let a node
     /// go while a group just placed on it still votes on it.
-    pub(crate) fn family_groups_voting_on(&self, id: NodeId) -> Vec<GroupId> {
+    pub fn family_groups_voting_on(&self, id: NodeId) -> Vec<GroupId> {
         // This node may hold no copy of a tenant group, or a copy it was removed from (frozen
         // at the voters it last saw): root's record of each tenant group's voters answers for
         // them, and only the session groups, which every system member holds, are read from
@@ -5185,11 +7072,11 @@ impl Node {
         groups
             .iter()
             .filter(|g| {
-                let st = g.status();
-                if st.voters.is_empty() {
+                let voters = g.counted_voters();
+                if voters.is_empty() {
                     return founding.get(&g.id()).is_none_or(|v| v.contains(&id));
                 }
-                st.voters.contains(&id) || st.leader == Some(id)
+                voters.contains(&id) || g.status().leader == Some(id)
             })
             .map(|g| g.id())
             .chain(voting)
@@ -5206,8 +7093,7 @@ impl Node {
         if !st.is_leader || !st.voters.contains(&self.config.node_id) {
             return;
         }
-        let mut voters = st.voters;
-        voters.sort_unstable();
+        let mut voters = g.counted_voters();
         let group = g.id();
         let recorded = self.sys(|s| {
             s.formed_groups
@@ -5217,35 +7103,28 @@ impl Node {
         let Some(recorded) = recorded else {
             return;
         };
-        if voters.is_empty() || recorded.as_ref() == Some(&voters) {
+        if voters.is_empty() {
             return;
         }
         // A move of the group's voters names the new ones on root before they join
         // (`Node::tend_placed_voters`), so they hold the group; root keeps naming them while
         // one is still a learner catching up, that is while the move is under way: a voter
-        // still has to go (unregistered or draining) or the group is short of voters. Once
-        // the voters are settled, a learner root still names is left from a move that chose
-        // another node (it re-picks by load, which its own naming raised, and names nothing
-        // when the node it picks is a learner already): kept, root would name it, and the node
-        // being drained, for good, and that node's removal would wait forever
+        // still has to go (unregistered or draining) or the group is short of voters. One of
+        // them that has to go itself is named no more, or its removal would wait for the move.
+        // Once the voters are settled, a learner root still names is left from a move that passed
+        // it over because it did not answer: kept, root would name it for good
         // ([placement design](https://github.com/calimero-network/core/blob/master/docs/design/system-group-placement.md)).
-        let settled = voters.len() >= crate::placement::FAMILY_VOTERS
-            && self.sys(|s| {
-                voters
-                    .iter()
-                    .all(|v| s.replica_node(v).is_some() && !s.fleet.draining_nodes.contains(v))
-            });
-        let moving = !settled
-            && recorded.as_ref().is_some_and(|r| {
-                self.sys(|s| {
-                    r.iter().any(|v| {
-                        st.learners.contains(v)
-                            && s.replica_node(v).is_some()
-                            && !s.fleet.draining_nodes.contains(v)
-                    })
-                })
-            });
-        if moving {
+        let stays = |v: &NodeId| {
+            self.sys(|s| s.replica_node(v).is_some() && !s.fleet.draining_nodes.contains(v))
+        };
+        let settled = voters.len() >= crate::placement::FAMILY_VOTERS && voters.iter().all(stays);
+        let mut named = recorded.clone().unwrap_or_default();
+        named.retain(stays);
+        if !settled && named.iter().any(|v| st.learners.contains(v)) {
+            voters.extend(named);
+        }
+        let voters = Vec::from_iter(voters);
+        if recorded.as_ref() == Some(&voters) {
             return;
         }
         let cmd = SystemCmd::NoteGroupVoters { group, voters };
@@ -5261,13 +7140,21 @@ impl Node {
     /// `placement::family_voters` (zones the kept voters do not cover first, then the least
     /// loaded). A voter that is down but registered stays, as an app's replica does: three
     /// voters keep their quorum through one failure, and only a removal moves one. The new
-    /// voters join as learners first (every system member is one already) and are caught up by
-    /// the voter change.
+    /// voters join as learners first and vote once they caught up; one that root names for the
+    /// move is not exchanged for another while it answers.
     async fn tend_placed_voters(&self, g: &Group<SystemMachine>) {
         let st = g.status();
         // A leader that voted itself out leads only until the group elects another: it changes
         // nothing more (openraft takes a membership change from a group's voting leader only).
         if !st.is_leader || !st.voters.contains(&self.config.node_id) {
+            return;
+        }
+        #[cfg(feature = "testing")]
+        if crate::testing::placed_voters_held(&self.config.cluster) {
+            return;
+        }
+        // Until root has it as formed, any founding voter may found it again on those voters.
+        if !self.sys(|s| s.formed_groups.contains(&g.id())) {
             return;
         }
         let mut keep: Vec<NodeId> = self.sys(|s| {
@@ -5290,9 +7177,32 @@ impl Node {
         if keep.len() == st.voters.len() && need == 0 {
             return;
         }
-        let members = self.placeable_members();
-        let added =
-            self.sys(|s| crate::placement::family_voters(s, &members, &keep, &load, need, g.id()));
+        let mut members = self.placeable_members();
+        let recorded = self.sys(|s| s.group_voters.get(&g.id()).cloned());
+        let learns = |id: &NodeId| st.learners.contains(id);
+        // The nodes that this move, on an earlier pass, chose.
+        let mut moving = recorded.clone().unwrap_or_default();
+        moving.retain(|id| learns(id) && members.contains(id));
+        let choose = |members: &[NodeId], keep: &[NodeId]| {
+            let count = crate::placement::FAMILY_VOTERS.saturating_sub(keep.len());
+            self.sys(|s| crate::placement::family_voters(s, members, keep, &load, count, g.id()))
+        };
+        let mut added = choose(&members, &keep);
+        // A learner that does not answer is passed over while enough other members can vote.
+        let answering = self
+            .answering(g, |a| {
+                let asked = added.iter().filter(|id| learns(id)).chain(&moving);
+                asked.copied().all(|id| a.contains(&id))
+            })
+            .await;
+        members.retain(|id| !learns(id) || answering.contains(id));
+        // One chosen earlier goes first: this move raised its load, and it is catching up.
+        let going = Vec::from_iter(moving.iter().copied().filter(|id| answering.contains(id)));
+        let mut heard = choose(&going, &keep);
+        heard.extend(choose(&members, &[&keep[..], &heard].concat()));
+        if heard.len() == added.len() {
+            added = heard;
+        }
         let want: std::collections::BTreeSet<NodeId> = keep.iter().chain(&added).copied().collect();
         let have: std::collections::BTreeSet<NodeId> = st.voters.iter().copied().collect();
         // Never to no voters, and only for a change: a group whose voters all drain with no
@@ -5306,12 +7216,14 @@ impl Node {
             .filter_map(|id| self.sys(|s| s.fleet.nodes.get(id).map(|n| (*id, n.addr.clone()))))
             .collect();
         // The new voters hold the group only once root names them (`Node::meant_to_hold`):
-        // name the old and new voters together first.
+        // name the old and new voters together first. One passed over stays named, and so a learner
+        // known not to answer, until the move ends (`Node::record_group_voters`).
         if !joining.is_empty() {
-            let named: Vec<NodeId> = have.union(&want).copied().collect();
+            let mut named = &have | &want;
+            named.extend(moving);
+            let named = Vec::from_iter(named);
             let group = g.id();
-            let recorded = self.sys(|s| s.group_voters.get(&group).cloned());
-            if recorded.as_ref() != Some(&named) && self.sys(|s| s.formed_groups.contains(&group)) {
+            if recorded.as_ref() != Some(&named) {
                 let cmd = SystemCmd::NoteGroupVoters {
                     group,
                     voters: named,
@@ -5323,8 +7235,8 @@ impl Node {
             }
         }
         // Bounded: a new voter that is down, or slow to catch up, holds this pass no
-        // longer than the deadline, and is made a voter on a later pass once it has caught up,
-        // never before (a learner added on an earlier pass is checked as well).
+        // longer than `PLACED_CATCH_UP`, and is made a voter on a later pass once it has caught
+        // up, never before (a learner added on an earlier pass is checked as well).
         let deadline = system_write_deadline();
         let joined = futures_util::future::join_all(
             joining
@@ -5336,12 +7248,28 @@ impl Node {
             debug!(error = %e, "placed group voters not yet added as learners");
             return;
         }
+        let caught_up_by = tokio::time::Instant::now() + PLACED_CATCH_UP;
         let caught_up = futures_util::future::join_all(
-            added.iter().map(|id| g.wait_caught_up(*id, None, deadline)),
+            added
+                .iter()
+                .map(|id| g.wait_caught_up(*id, None, caught_up_by)),
         )
         .await;
         if let Some(Err(e)) = caught_up.into_iter().find(Result::is_err) {
             debug!(error = %e, "placed group voters not caught up yet");
+            return;
+        }
+        // Only a leader that a majority follows changes the voters.
+        if let Err(e) = g.read_strong(|_, _| ()).await {
+            debug!(error = %e, "placed group did not confirm its leader");
+            return;
+        }
+        if let Err(silent) = self.most_answer(g, &want).await {
+            debug!(
+                group = g.id(),
+                ?silent,
+                "most of the placed group's new voters do not answer"
+            );
             return;
         }
         if let Err(e) = g.change_voters(want, deadline).await {
@@ -5410,38 +7338,6 @@ impl Node {
             {
                 debug!(error = %e, "session group learner not yet added");
             }
-        }
-    }
-
-    /// Write organization `org`'s restore (`RestoreTenant`) when this node, the
-    /// founder of a cluster founded again, holds one; kept for the next
-    /// reconcile when the write does not land.
-    async fn restore_tenant(&self, org: &str) {
-        let pending = self
-            .tenant_restores
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(org);
-        let Some((invites, used_proofs)) = pending else {
-            return;
-        };
-        let cmd = SystemCmd::RestoreTenant {
-            org: org.to_owned(),
-            invites: invites.clone(),
-            used_proofs: used_proofs.clone(),
-        };
-        // Cut only for a deleted org (its restore is dropped); the write itself has a deadline.
-        let written = tokio::select! {
-            w = Box::pin(self.sys_write(&cmd)) => w,
-            () = self.org_deleted(org) => return,
-        };
-        if let Err(e) = written {
-            debug!(org = %org, error = %e.message, "tenant restore not yet written");
-            let _prev = self
-                .tenant_restores
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(org.to_owned(), (invites, used_proofs));
         }
     }
 
@@ -5596,6 +7492,46 @@ impl Node {
         Err(ApiError::unavailable("no peer holds the bundle"))
     }
 
+    /// Why nothing leaves the cluster for `app_id` now, if so: its egress is off
+    /// (`SystemState::egress_off`) as root or its organization's own group says here, or this
+    /// node cannot see which organization it is in.
+    pub(crate) fn no_egress(&self, app_id: &str) -> Option<NoEgress> {
+        let Some(app) = self.authoritative_app(app_id) else {
+            return self.app_here(app_id).map(|_| NoEgress::Unplaced);
+        };
+        self.sys(|s| s.egress_off(s.apps.records.get(app_id)?))
+            .or_else(|| self.sys_org(&app.org, |s| s.egress_off(&app)))
+            .map(|by| NoEgress::Off(by.who()))
+    }
+
+    /// The hosts approved now for `app_id`'s `package` signed by `signer`: by the operator, or by
+    /// its organization as both root and the organization's own group say here.
+    fn outbound_approval(
+        &self,
+        app_id: &str,
+        package: &str,
+        signer: &str,
+    ) -> Option<calimero_outbound::Approval> {
+        let (mut approval, operators) = self.sys(|s| {
+            let app = s.apps.records.get(app_id)?;
+            let a = s.outbound_approval(app, (package, signer))?;
+            let approval = calimero_outbound::Approval {
+                prefixes: a.prefixes.clone(),
+                reviewed: a.reviewed.clone(),
+            };
+            Some((approval, s.operator_approves_outbound(package, signer)))
+        })?;
+        if !operators {
+            let org = self.authoritative_app(app_id)?.org;
+            self.sys_org(&org, |s| {
+                let org = s.orgs.records.get(&org);
+                let now = org.and_then(|o| o.outbound_approvals.get(signer));
+                (approval.prefixes).retain(|p| now.is_some_and(|now| now.prefixes.contains(p)));
+            });
+        }
+        Some(approval)
+    }
+
     /// The outbound client for a writing run of `app_id` on `bundle`, or why it has none:
     /// the operator turned outbound off, the bundle is no signed release, or its release
     /// declares no prefix. A declared prefix not approved for the app
@@ -5632,7 +7568,7 @@ impl Node {
             .and_then(|a| self.release_of_app(&a))
             .or_else(|| self.release_of(bundle))
             .ok_or(NoOutbound::NoSignedRelease)?;
-        let (identity, approval) = self
+        let identity = self
             .sys(|s| {
                 let signer = s
                     .packages
@@ -5640,67 +7576,61 @@ impl Node {
                     .get(&release.at.package)?
                     .signer_id
                     .clone();
-                let approval = s.apps.records.get(app_id).and_then(|app| {
-                    s.outbound_approval(app, (&release.at.package, &signer))
-                        .map(|a| calimero_outbound::Approval {
-                            prefixes: a.prefixes.clone(),
-                            reviewed: a.reviewed.clone(),
-                        })
-                });
-                Some((
-                    calimero_outbound::AppIdentity {
-                        package: release.at.package.clone(),
-                        signer: signer.clone(),
-                        // The credentials the release binds: the outbound gate attaches each
-                        // to its host's requests itself; a release binding none sends none.
-                        secrets: release.version.secrets.clone(),
-                        // The owner's own values, then the deployment's (read from this
-                        // node's system state at run time), for names the release still
-                        // binds and no operator's secret covers; the deployment's only for a
-                        // release of a package it offers, whatever the record says it runs.
-                        own: {
-                            let mut own = crate::component::run_secrets(
-                                own,
-                                s.deployment_secrets_of(app_id, &release.at.package),
-                                &release.version.secrets,
-                            );
-                            own.0.retain(|name, _| {
-                                !s.operator_covers(name, (&release.at.package, &signer))
-                            });
-                            own
-                        },
-                        // Then the cluster operator's, for an instance it grants; then this
-                        // node's own operator values.
-                        operator: s
-                            .operator_secrets_for(
-                                app_id,
-                                (release.at.package.as_str(), signer.as_str()),
-                                &release.version.secrets,
-                            )
-                            .map(|(name, o)| {
-                                // Its ceiling, for the grantees it reaches this run through:
-                                // asked before it is attached, told once a request carried it
-                                // ([The operator's ceiling](https://calimero-network.github.io/core/protocol/secrets/#the-operators-ceiling)).
-                                // Made whenever the secret has limits, even when no grantee it
-                                // names reached the run (a kind of grant the meter does not
-                                // know): the secret's total still counts it.
-                                let meter = (!o.limits.is_empty()).then(|| {
-                                    let grantees = s.operator_grantees(name, app_id);
-                                    calimero_outbound::SecretMeterRef(Arc::new(
-                                        spend.meter(name, grantees),
-                                    ))
-                                });
-                                let secret = calimero_outbound::Secret {
-                                    value: zeroize::Zeroizing::new(o.value.0.clone()),
-                                    hosts: o.hosts.iter().cloned().collect(),
-                                    meter,
-                                };
-                                (name.clone(), secret)
-                            })
-                            .collect(),
+                Some(calimero_outbound::AppIdentity {
+                    package: release.at.package.clone(),
+                    signer: signer.clone(),
+                    // The credentials the release binds: the outbound gate attaches each
+                    // to its host's requests itself; a release binding none sends none.
+                    secrets: release.version.secrets.clone(),
+                    // The owner's own values, then the deployment's (read from this
+                    // node's system state at run time), for names the release still
+                    // binds and no operator's secret covers; the deployment's only for a
+                    // release of a package it offers, whatever the record says it runs.
+                    own: {
+                        let mut own = crate::component::run_secrets(
+                            own,
+                            s.deployment_secrets_of(app_id, &release.at.package),
+                            &release.version.secrets,
+                        );
+                        own.0.retain(|name, _| {
+                            !s.operator_covers(name, (&release.at.package, &signer))
+                        });
+                        own
                     },
-                    approval,
-                ))
+                    // Then the cluster operator's, for an instance it grants; then this
+                    // node's own operator values.
+                    operator: s
+                        .operator_secrets_for(
+                            app_id,
+                            (release.at.package.as_str(), signer.as_str()),
+                            &release.version.secrets,
+                        )
+                        .map(|(name, o)| {
+                            // Its ceiling, for the grantees it reaches this run through:
+                            // asked before it is attached, told once a request carried it
+                            // ([The operator's ceiling](https://calimero-network.github.io/core/protocol/secrets/#the-operators-ceiling)).
+                            // Made whenever the secret has limits, even when no grantee it
+                            // names reached the run (a kind of grant the meter does not
+                            // know): the secret's total still counts it.
+                            let meter = (!o.limits.is_empty()).then(|| {
+                                let reach = crate::secret_use::Reach {
+                                    grantees: s.operator_grantees(name, app_id),
+                                    org: (s.apps.records.get(app_id))
+                                        .map(|a| crate::system::Grantee::Org(a.org.clone())),
+                                };
+                                calimero_outbound::SecretMeterRef(Arc::new(
+                                    spend.meter(name, reach),
+                                ))
+                            });
+                            let secret = calimero_outbound::Secret {
+                                value: zeroize::Zeroizing::new(o.value.0.clone()),
+                                hosts: o.hosts.iter().cloned().collect(),
+                                meter,
+                            };
+                            (name.clone(), secret)
+                        })
+                        .collect(),
+                })
             })
             .ok_or(NoOutbound::NoSignedRelease)?;
         // The bytes its requests send and receive, billed as the run is (`usage::egress`).
@@ -5716,11 +7646,15 @@ impl Node {
             .map_or_else(Arc::default, |billed| {
                 self.usage.outbound_bytes(app_id, &billed)
             });
+        // Weak: a run holds no node past its stop, and a stopped one sends nothing.
+        let node = (self.shared()).map_or_else(Weak::new, |n| Arc::downgrade(&n));
+        let (asked, app) = (node.clone(), app_id.to_owned());
+        let (package, signer) = (identity.package.clone(), identity.signer.clone());
         let gate = service
             .for_run_metered(
                 identity,
                 release.version.outbound.clone(),
-                approval,
+                Arc::new(move || asked.upgrade()?.outbound_approval(&app, &package, &signer)),
                 app_id.to_owned(),
                 sent,
                 bytes,
@@ -5729,22 +7663,12 @@ impl Node {
                 texts,
             )
             .ok_or(NoOutbound::NoPrefix)?;
-        // The egress switch, asked before each request on this node's system state, so one
+        // The egress switch, asked before each request on this node's copies, so one
         // turned off refuses the next request of a run already going, over every approval.
-        let system = Arc::clone(&self.system);
         let app = app_id.to_owned();
         Ok(calimero_outbound::egress_gated(
             gate,
-            Arc::new(move || {
-                system.read_local(|m, _| {
-                    let s = &m.state;
-                    s.apps
-                        .records
-                        .get(&app)
-                        .and_then(|a| s.egress_off(a))
-                        .map(crate::system::EgressOff::who)
-                })
-            }),
+            Arc::new(move || node.upgrade()?.no_egress(&app)),
             Arc::clone(&self.outbound_audit),
             app_id.to_owned(),
         ))
@@ -5923,7 +7847,7 @@ impl Node {
     }
 
     /// Hand `to` (nodes about to become replicas of `app`) the bytes the app
-    /// needs that live outside its log: its bundle and every blob its state
+    /// needs that live outside its log: its bundles and every blob its state
     /// marks. They would otherwise be fetched from a peer on first use, and a
     /// cluster grown from one node holds them only on that node: once it is
     /// gone, nobody could run the app. `held` names what `to` already hold; answers
@@ -5940,12 +7864,16 @@ impl Node {
         if to.is_empty() {
             return Ok(now);
         }
-        let bundle = g
-            .read_local(|m, _| m.state.bundle.clone())
-            .unwrap_or_else(|| app.bundle.clone());
-        if now.insert(bundle.clone()) {
-            let wasm = self.bundle_wasm(&bundle).await?;
-            self.hand_to(&bundle, wasm, to, again_within).await?;
+        let (bundle, compute) = g.read_local(|m, _| {
+            let compute = m.state.component.head.compute_bundle.clone();
+            (m.state.bundle.clone(), compute)
+        });
+        let bundle = bundle.unwrap_or_else(|| app.bundle.clone());
+        for bundle in [Some(bundle), compute].into_iter().flatten() {
+            if now.insert(bundle.clone()) {
+                let wasm = self.bundle_wasm(&bundle).await?;
+                self.hand_to(&bundle, wasm, to, again_within).await?;
+            }
         }
         // One segment in memory at a time: an app may hold many large ones.
         let segments: Vec<String> = g.read_local(|m, _| {
@@ -5993,7 +7921,14 @@ impl Node {
     pub(crate) fn local_segment(&self, hash: &str) -> Option<Vec<u8>> {
         #[cfg(feature = "testing")]
         let _n = (self.probes.segment_reads).fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        match off_workers(|| self.engine.get_segment(hash)) {
+        let get = || {
+            #[cfg(feature = "testing")]
+            if let Some(wait) = crate::testing::DISK_WAIT.get(&self.config.data_dir) {
+                std::thread::sleep(wait);
+            }
+            self.engine.get_segment(hash)
+        };
+        match off_workers(get) {
             Ok(Some(bytes))
                 if off_workers(|| hex::encode(calimero_identity::sha256(&bytes))) == hash =>
             {
@@ -6018,20 +7953,33 @@ impl Node {
             return Ok(bytes);
         }
         for addr in peers {
-            let path = format!("internal/segment/{hash}");
-            let Ok(resp) = self.peer_raw(addr, reqwest::Method::GET, &path, None).await else {
-                continue;
-            };
-            let Ok(bytes) =
-                calimero_sealed::client::read_body_capped(resp, crate::files::SEGMENT_BYTES).await
-            else {
-                continue;
-            };
-            if hex::encode(calimero_identity::sha256(&bytes)) == hash {
+            if let Ok(Some(bytes)) = self.ask_segment(addr, hash).await {
                 return self.keep_segment(hash, bytes).await;
             }
         }
         Err(ApiError::unavailable("no peer holds the segment"))
+    }
+
+    /// Segment `hash` from the node at `addr`, checked; `None` where that says it has none.
+    pub(super) async fn ask_segment(
+        &self,
+        addr: &str,
+        hash: &str,
+    ) -> eyre::Result<Option<Vec<u8>>> {
+        let path = format!("internal/segment/{hash}");
+        let resp = match self.peer_raw(addr, reqwest::Method::GET, &path, None).await {
+            Ok(resp) => resp,
+            Err(e) if (e.downcast_ref::<ApiError>()).is_some_and(|e| e.status == 404) => {
+                return Ok(None)
+            }
+            Err(e) => return Err(e),
+        };
+        let bytes =
+            calimero_sealed::client::read_body_capped(resp, crate::files::SEGMENT_BYTES).await?;
+        if hex::encode(calimero_identity::sha256(&bytes)) != hash {
+            eyre::bail!("{addr} answered other bytes than the segment's");
+        }
+        Ok(Some(bytes))
     }
 
     /// Stores segment `hash` on this node, off the async workers: a synced write of up to a segment.
@@ -6039,6 +7987,12 @@ impl Node {
     where
         B: AsRef<[u8]> + Send + 'static,
     {
+        #[cfg(feature = "testing")]
+        let _keeping = crate::testing::keeping_segment();
+        #[cfg(feature = "testing")]
+        if crate::testing::SEGMENTS_NOT_KEPT.get(&self.config.data_dir) == Some(true) {
+            return Err(ApiError::internal("no space left"));
+        }
         self.disk()
             .put_segment(hash, bytes.as_ref())
             .map(|()| bytes)
@@ -6113,7 +8067,7 @@ impl Node {
         app: &AppRecord,
         strong: bool,
     ) -> Result<crate::app::StorageStats, ApiError> {
-        if let Some(g) = self.hosted(&app.app_id) {
+        if let Some(g) = self.replica_group(app) {
             if !strong {
                 return Ok(g.read_local(|m, _| m.storage_stats()));
             }
@@ -6122,17 +8076,23 @@ impl Node {
             }
         }
         let body = json!({ "app": app.app_id, "strong": strong });
-        for id in &app.replicas {
-            let Some(addr) = self.sys(|s| s.replica_node(id).map(|n| n.addr.clone())) else {
-                continue;
-            };
-            if let Ok(v) = self.peer_forward(&addr, "internal/storage", &body).await {
-                if let Ok(stats) = serde_json::from_value::<StatsWire>(v) {
-                    return Ok(stats.into());
+        let asked = async {
+            for id in &app.replicas {
+                let Some(addr) = self.sys(|s| s.replica_node(id).map(|n| n.addr.clone())) else {
+                    continue;
+                };
+                if let Ok(v) = self.peer_forward(&addr, "internal/storage", &body).await {
+                    if let Ok(stats) = serde_json::from_value::<StatsWire>(v) {
+                        return Some(stats.into());
+                    }
                 }
             }
-        }
-        Err(ApiError::unavailable("no replica answered"))
+            None
+        };
+        (tokio::time::timeout(STATS_WAIT.min(self.request_wait()), asked).await)
+            .ok()
+            .flatten()
+            .ok_or_else(|| ApiError::unavailable("no replica answered"))
     }
 
     /// When `app` last committed a write (Unix milliseconds,
@@ -6146,7 +8106,7 @@ impl Node {
     /// How far a replica of `app` got: this node's own if it hosts the app, else the
     /// first replica that answers `internal/last-write`. `None` when no replica answered.
     pub(crate) async fn replica_progress(&self, app: &AppRecord) -> Option<ReplicaProgress> {
-        if let Some(g) = self.hosted(&app.app_id) {
+        if let Some(g) = self.replica_group(app) {
             return Some(g.read_local(|m, _| ReplicaProgress {
                 applied: Some(m.state.last_index),
                 last_write_ms: m.last_write_ms(),
@@ -6171,10 +8131,10 @@ impl Node {
     /// How far `app`'s group got, as far as its replicas can say: every replica asked at
     /// once (this node's own read if it is one, else `internal/last-write`), the furthest
     /// applied index and the latest write among those that answer. `None` unless a
-    /// majority of the replicas answer ([`furthest_progress`]): any committed entry is
+    /// majority of the replicas answer (`furthest_progress`): any committed entry is
     /// on a majority, so the furthest of a majority holds it, where the first replica to
     /// answer may be behind. For an undo's lost writes (`api::undo::lost_writes`).
-    pub(crate) async fn group_progress(&self, app: &AppRecord) -> Option<ReplicaProgress> {
+    pub async fn group_progress(&self, app: &AppRecord) -> Option<ReplicaProgress> {
         let body = json!({ "app": app.app_id });
         let answers = futures_util::future::join_all(app.replicas.iter().map(|id| {
             let body = &body;
@@ -6207,7 +8167,7 @@ impl Node {
     /// replica's if it hosts the app, else the first replica that answers
     /// `internal/xcalls`, as [`Self::storage_stats`].
     pub async fn app_xcalls(&self, app: &AppRecord) -> Result<Value, ApiError> {
-        if let Some(g) = self.hosted(&app.app_id) {
+        if let Some(g) = self.replica_group(app) {
             return Ok(g.read_local(|m, _| m.xcalls_report()));
         }
         let body = json!({ "app": app.app_id });
@@ -6429,9 +8389,28 @@ impl Node {
         peak: impl FnOnce(&R) -> Option<u64>,
     ) -> R {
         let (out, run) = off_workers(|| crate::usage::measure(f));
-        self.usage.ran(meter, run, peak(&out));
-        crate::metrics::wasm_run(kind, run.wall);
+        self.count_run(meter, kind, run, peak(&out));
         out
+    }
+
+    /// Adds one finished WASM run to `meter`'s app and to the metrics ([`Self::metered`]).
+    pub(crate) fn count_run(
+        &self,
+        meter: &Meter,
+        kind: calimero_app_host::InvocationKind,
+        run: crate::usage::Run,
+        peak: Option<u64>,
+    ) {
+        self.usage.ran(meter, run, peak);
+        crate::metrics::wasm_run(kind, run.wall);
+        #[cfg(feature = "testing")]
+        if kind == calimero_app_host::InvocationKind::Call {
+            self.probes
+                .call_runs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(run.wall);
+        }
     }
 
     /// Sample the state and blob bytes of every app hosted here
@@ -6452,6 +8431,11 @@ impl Node {
             let stats = g.read_local(|m, _| m.storage_stats());
             self.usage
                 .stored(&app, &billed, stats.bytes, stats.blob_bytes);
+            self.usage.on_disk(
+                &app,
+                &billed,
+                self.engine.group_disk_bytes(g.status().group),
+            );
         }
     }
 
@@ -6504,11 +8488,14 @@ impl Node {
         g: &Group<AppMachine>,
         req: &CallRequest,
     ) -> Result<Applied, WriteError> {
-        // The caller's standing (org role, teams, read-only rows) is read from
-        // the system state below; for a client's call it must include every
-        // change committed before the call, wherever it was committed: the
-        // round the API made for the request covers it (`sys_fresh_from`).
-        self.sys_fresh_from(req.sys_index).await;
+        // The caller's standing (org role, teams, read-only rows) and the app's group are read
+        // below: they must include every change committed before the call, wherever it was.
+        let of = (req.sys_index, req.org_index);
+        match self.left_now(&req.app_id, g.id(), of).await {
+            Some(false) => {}
+            Some(true) => return Err(WriteError::Unavailable(ANOTHER_GROUP.into())),
+            None => return Err(WriteError::Unavailable(BEHIND.into())),
+        }
         if req.host && req.method == "__upgrade" {
             return self.upgrade_local(g, req).await;
         }
@@ -6538,7 +8525,8 @@ impl Node {
         }
         let why = match executor {
             Some(Kind::Component) => COMPONENT_REFUSES,
-            _ => crate::app::WASMER_GONE,
+            Some(Kind::Wasmer) => crate::app::WASMER_GONE,
+            None => return Err(WriteError::Unavailable(NOT_STARTED.into())),
         };
         Ok(Applied {
             index: g.applied(),
@@ -6556,6 +8544,14 @@ impl Node {
         g: &Group<AppMachine>,
         req: &CallRequest,
     ) -> Result<Applied, WriteError> {
+        // A group a restore still fills takes no code: naming some there would pass for the backup's
+        // state. One the app left takes none either, nor one the upgrade was not judged on.
+        let named = req.args.get("group").and_then(Value::as_u64);
+        let takes_code = |a: &AppRecord| a.group == g.id() && a.restore.is_none();
+        let present = self.sys(|s| s.apps.records.get(&req.app_id).is_some_and(takes_code));
+        if !present || named.is_some_and(|group| group != g.id()) {
+            return Err(WriteError::Unavailable(ANOTHER_GROUP.into()));
+        }
         let bundle = req
             .args
             .get("bundle")
@@ -6601,6 +8597,8 @@ impl Node {
                 conflict: false,
             });
         }
+        let restore_point = (req.args.get("restorePoint"))
+            .and_then(|point| serde_json::from_value(point.clone()).ok());
         let strict = true;
         let judged_on = match req
             .args
@@ -6626,6 +8624,7 @@ impl Node {
             compute_bundle.as_deref(),
             migrate.as_deref(),
             judged_on.as_ref(),
+            restore_point,
         )
         .await
     }
@@ -6647,7 +8646,7 @@ impl Node {
             keyed = r;
             &keyed
         };
-        let app = self.app(&req.app_id).await?;
+        let mut app = self.app(&req.app_id).await?;
         if app.executor == Kind::Wasmer {
             return Err(ApiError::unsupported_engine());
         }
@@ -6669,10 +8668,15 @@ impl Node {
         // Every try is bounded, but 30 of them that each wait on a peer that does not answer
         // (a forward's `FORWARD_TIMEOUT`) held the request for minutes: the tries stop at
         // `APP_WRITE_TIMEOUT`.
-        let until = tokio::time::Instant::now() + APP_WRITE_TIMEOUT;
+        let until = tokio::time::Instant::now() + self.request_wait();
+        let mut last = ApiError::unavailable("the call could not be logged in time; try again");
+        let mut tried = Vec::new();
         for _attempt in 0..30 {
             if tokio::time::Instant::now() >= until {
                 break;
+            }
+            if self.left_for(&req.app_id, app.group) {
+                app = self.app(&req.app_id).await?;
             }
             // A conflict (the diff was built on state a leader change replaced)
             // applied nothing and recorded no idempotency key: run it again.
@@ -6691,30 +8695,32 @@ impl Node {
                     Err(e @ WriteError::TimedOut { .. }) => return Err(status_of(&e)),
                     Err(e) => {
                         debug!(error = %e, "call not yet possible here");
+                        last = status_of(&e);
                         None
                     }
                 }
             } else {
-                self.other_replica(&app)
+                self.next_replica(&app, &mut tried)
             };
             if let Some(addr) = target {
                 match self.peer_forward(&addr, "internal/call", &body).await {
                     Ok(v) => {
                         let a: Applied = serde_json::from_value(v)
                             .map_err(|e| ApiError::internal(&e.to_string()))?;
-                        if !a.conflict {
+                        if !a.conflict && !from_empty_copy(&a) {
                             return Ok(a);
                         }
                     }
                     Err(e) => match e.downcast::<ApiError>() {
                         Ok(api) if api.code != "UNAVAILABLE" => return Err(api),
-                        _ => {}
+                        Ok(api) => last = api,
+                        Err(_) => {}
                     },
                 }
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
-        Err(ApiError::unavailable("the app has no leader"))
+        Err(last)
     }
 
     /// Answer an internal call (from a peer): run it here, without forwarding
@@ -6740,8 +8746,22 @@ impl Node {
     /// Answer an internal call (from a peer): run it here, without forwarding further.
     pub async fn call_here(&self, req: &CallRequest) -> Result<Applied, ApiError> {
         let app = self.app(&req.app_id).await?;
+        #[cfg(feature = "testing")]
+        if crate::testing::empty_copies_answer_as_earlier(&self.config.data_dir)
+            && self.replica_group(&app).is_none()
+        {
+            return Ok(Applied {
+                index: 0,
+                status: Status::AppError,
+                result: Value::Null,
+                error: Value::String(crate::app::WASMER_GONE.into()),
+                events: Vec::new(),
+                conflict: false,
+            });
+        }
         let g = self
             .app_group(app.group)
+            .filter(|g| has_copy(g))
             .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
         match self.call_local(&g, req).await {
             Ok(a) => Ok(a),
@@ -6760,23 +8780,19 @@ impl Node {
         }
     }
 
-    /// The app's leader's applied index, asked of the leader at `addr`
-    /// (`internal/app/index`): `None` when it does not answer one.
-    async fn app_read_index(&self, addr: &str, app_id: &str) -> Option<u64> {
-        self.peer_forward(addr, "internal/app/index", &json!({ "appId": app_id }))
-            .await
-            .ok()
-            .and_then(|v| v["index"].as_u64())
+    /// The applied index of the leader of `group`, `app_id`'s, asked of the leader at `addr`
+    /// (`internal/app/index`): `None` when it does not answer one, or answers for the group of
+    /// before a restore.
+    async fn app_read_index(&self, addr: &str, app_id: &str, group: GroupId) -> Option<u64> {
+        let asked = json!({ "appId": app_id });
+        let answer = self.peer_forward(addr, "internal/app/index", &asked).await;
+        index_of(&answer.ok()?, group)
     }
 
     /// App group `group`'s read-index rounds, shared by the strong views of its app on this
     /// node (`ReadRounds`).
     fn app_round(&self, group: GroupId) -> Arc<ReadRounds> {
-        let mut rounds = self
-            .app_reads
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Arc::clone(rounds.entry(group).or_default())
+        rounds_of(&self.app_reads, group)
     }
 
     /// A read index of `g`, the group of `app_id`, begun after this caller arrived and shared
@@ -6799,20 +8815,111 @@ impl Node {
                         crate::testing::misled_read_round(&self.config.public_url)
                     {
                         tokio::time::sleep(delay).await;
-                        return self.app_read_index(&leader, app_id).await;
+                        return self.app_read_index(&leader, app_id, g.id()).await;
                     }
                     match g.read_strong(|_, applied| applied).await {
                         Ok(i) => Some(i),
                         Err(WriteError::NotLeader {
                             leader: Some((id, addr)),
                         }) if id != self.config.node_id && !addr.is_empty() => {
-                            self.app_read_index(&addr, app_id).await
+                            self.app_read_index(&addr, app_id, g.id()).await
                         }
                         Err(_) => None,
                     }
                 }),
             )
             .await
+    }
+
+    /// The app's read index from whichever other replica leads: a replica that just joined does
+    /// not know which.
+    async fn ask_leader_index(&self, app_id: &str, group: GroupId) -> Option<u64> {
+        let addrs: Vec<String> = self.sys(|s| {
+            let app = s.apps.records.get(app_id)?;
+            let others = app.replicas.iter().filter(|r| **r != self.config.node_id);
+            Some(
+                others
+                    .filter_map(|r| s.replica_node(r).map(|n| n.addr.clone()))
+                    .collect(),
+            )
+        })?;
+        let mut asked: FuturesUnordered<_> = addrs
+            .iter()
+            .map(|a| self.app_read_index(a, app_id, group))
+            .collect();
+        while let Some(answer) = asked.next().await {
+            if answer.is_some() {
+                return answer;
+            }
+        }
+        None
+    }
+
+    /// The newest entry of `g`, the group of `app_id`, as its leader confirms it: one question for
+    /// all the streams that ask at the same moment.
+    async fn newest_entry(&self, g: &Group<AppMachine>, app_id: &str) -> Option<u64> {
+        rounds_of(&self.newest_reads, g.id())
+            .round(Duration::ZERO, async {
+                let others = || async { self.ask_leader_index(app_id, g.id()).await.ok_or(()) };
+                let known = async {
+                    match self.app_read_round(g, app_id).await {
+                        Some(index) => Ok(index),
+                        None => others().await,
+                    }
+                };
+                // One remembered as the leader may never answer: the others are asked beside it.
+                let beside = async {
+                    tokio::time::sleep(KNOWN_LEADER_WAIT).await;
+                    others().await
+                };
+                let first = futures_util::future::select_ok([known.boxed(), beside.boxed()]).await;
+                first.ok().map(|(index, _other)| index)
+            })
+            .await
+    }
+
+    /// Whether this node shows, within `Config::read_wait`, that it applied all that `g`, the group
+    /// of `app_id`, had confirmed when this was asked. `false` too when no leader answered.
+    pub(crate) async fn applied_confirmed(&self, g: &Group<AppMachine>, app_id: &str) -> bool {
+        let wait = self.config.read_wait;
+        let applied = async {
+            let index = self.newest_entry(g, app_id).await?;
+            g.wait_applied(index, wait).await.then_some(())
+        };
+        matches!(tokio::time::timeout(wait, applied).await, Ok(Some(())))
+    }
+
+    /// Where a stream of `app_id`'s events from entry `from` on starts in `g`'s ring. A `from`
+    /// past every entry ([`LIVE_EVENTS`], or an index of before a restore) is only the
+    /// events after what the group's leader confirms now, or none would ever reach it.
+    pub(crate) async fn event_place(
+        &self,
+        g: &Group<AppMachine>,
+        app_id: &str,
+        from: u64,
+    ) -> Result<EventPlace, ApiError> {
+        let (ring, applied) = g.read_local(|m, applied| (m.subscribe_events(), applied));
+        let all = |from| EventPlace {
+            from,
+            next: 0,
+            ring: ring.clone(),
+            other_log: false,
+        };
+        if from <= applied + 1 {
+            return Ok(all(from));
+        }
+        let end = *ring.borrow();
+        let newest = (self.newest_entry(g, app_id).await)
+            .ok_or_else(|| ApiError::unavailable("the app's leader did not answer"))?;
+        if from <= newest + 1 {
+            return Ok(all(from));
+        }
+        Ok(EventPlace {
+            from: newest + 1,
+            next: end,
+            ring,
+            other_log: from < LIVE_EVENTS,
+        })
     }
 
     /// What `key` of `caller` was spent on, read at the app's read index; none when this node
@@ -6832,8 +8939,8 @@ impl Node {
     }
 
     /// This node's applied index of `app_id`'s group, once it confirmed it
-    /// leads it: what `internal/app/index` answers.
-    pub async fn app_read_index_here(&self, app_id: &str) -> Result<u64, ApiError> {
+    /// leads it, and that group: what `internal/app/index` answers.
+    pub async fn app_read_index_here(&self, app_id: &str) -> Result<(GroupId, u64), ApiError> {
         let app = self.app(app_id).await?;
         let g = self.replica_group(&app).ok_or_else(|| {
             ApiError::new(421, "NOT_LEADER", "this node holds no replica of the app")
@@ -6857,9 +8964,9 @@ impl Node {
             )
             .await;
         if let Some(index) = shared {
-            return Ok(index);
+            return Ok((g.id(), index));
         }
-        g.read_strong(|_, applied| applied)
+        g.read_strong(|_, applied| (g.id(), applied))
             .await
             .map_err(|e| match e {
                 WriteError::NotLeader { .. } => {
@@ -6874,16 +8981,27 @@ impl Node {
         g: &Group<AppMachine>,
         req: &ViewRequest,
     ) -> Result<ViewAnswer, ApiError> {
-        if g.read_local(|m, _| m.state.executor()) == Some(Kind::Component) {
-            return self.view_local_component(g, req).await;
+        if req.own_round && !self.caught_up_for(&req.app_id, None, None).await {
+            return Err(not_caught_up());
         }
-        Err(ApiError::unsupported_engine())
+        if req.own_round && self.left_for(&req.app_id, g.id()) {
+            return Err(ApiError::unavailable(ANOTHER_GROUP));
+        }
+        // An install may have begun while the view waited for its index.
+        if g.installing() {
+            return Err(ApiError::unavailable("this replica installs a snapshot"));
+        }
+        match g.read_local(|m, _| m.state.executor()) {
+            Some(Kind::Component) => self.view_local_component(g, req).await,
+            Some(Kind::Wasmer) => Err(ApiError::unsupported_engine()),
+            None => Err(ApiError::unavailable(NOT_STARTED)),
+        }
     }
 
     /// Run a read-only method. Its writes, if any, are discarded. A view that answers a stream
     /// is refused: only the routes that serve one ask for it (`Node::view_streamed`).
     pub async fn view(&self, req: &ViewRequest) -> Result<ViewAnswer, ApiError> {
-        let answer = self.view_answering(req).await?;
+        let answer = self.view_answering(req, false).await?;
         if answer.stream.is_empty() {
             return Ok(answer);
         }
@@ -6896,10 +9014,16 @@ impl Node {
 
     /// [`Node::view`] that passes a stream answer on, for the routes that serve it.
     pub(crate) async fn view_streamed(&self, req: &ViewRequest) -> Result<ViewAnswer, ApiError> {
-        self.view_answering(req).await
+        self.view_answering(req, false).await
     }
 
-    pub(crate) async fn view_answering(&self, req: &ViewRequest) -> Result<ViewAnswer, ApiError> {
+    /// Runs a view here or on another replica. One a peer passed on (`passed_on`) goes no
+    /// further from a node without a copy: the peer tries the next replica.
+    pub(crate) async fn view_answering(
+        &self,
+        req: &ViewRequest,
+        passed_on: bool,
+    ) -> Result<ViewAnswer, ApiError> {
         // Every view (`/views`, `/intents` and `/methods` naming one, a forwarded
         // one, a synchronous xcall's) comes through here: refuse oversize
         // arguments before any lookup, forward or run.
@@ -6917,13 +9041,24 @@ impl Node {
         ) {
             crate::types::require_app_component(&app)?;
         }
+        // Before the ABI check: a node without a copy may have to fetch and compile the app for it.
+        if passed_on {
+            self.refuse_without_copy(&app)?;
+        }
         if !answered_by_node(req) {
             self.abi_gate_view(&app, req).await?;
         }
         // Like calls, ride out an election (e.g. right after the leader moved off).
-        let mut last = None;
+        let until = tokio::time::Instant::now() + self.request_wait();
+        let (mut last, mut tried) = (None, Vec::new());
         for _attempt in 0..30 {
-            match self.view_once(req).await {
+            if tokio::time::Instant::now() >= until {
+                break;
+            }
+            if passed_on {
+                self.refuse_without_copy(&app)?;
+            }
+            match self.view_once(req, &mut tried).await {
                 Err(e) if e.code == "UNAVAILABLE" => last = Some(e),
                 other => return other,
             }
@@ -6932,7 +9067,23 @@ impl Node {
         Err(last.unwrap_or_else(|| ApiError::unavailable("the app has no leader")))
     }
 
-    async fn view_once(&self, req: &ViewRequest) -> Result<ViewAnswer, ApiError> {
+    /// `503` while this node holds no copy of `app` that can answer.
+    pub(crate) fn refuse_without_copy(&self, app: &AppRecord) -> Result<(), ApiError> {
+        if self.replica_group(app).is_some() {
+            return Ok(());
+        }
+        #[cfg(feature = "testing")]
+        if crate::testing::empty_copies_answer_as_earlier(&self.config.data_dir) {
+            return Err(ApiError::unsupported_engine());
+        }
+        Err(ApiError::unavailable("app not hosted here"))
+    }
+
+    async fn view_once(
+        &self,
+        req: &ViewRequest,
+        tried: &mut Vec<NodeId>,
+    ) -> Result<ViewAnswer, ApiError> {
         let app = self.app(&req.app_id).await?;
         if let Some(g) = self.replica_group(&app) {
             if req.strong {
@@ -6966,7 +9117,7 @@ impl Node {
                         // the view goes to the leader.
                         let again = match round {
                             Some(_) => None,
-                            None => self.app_read_index(&addr, &req.app_id).await,
+                            None => self.app_read_index(&addr, &req.app_id, g.id()).await,
                         };
                         if let Some(index) = again {
                             if g.wait_applied(index, self.config.read_wait).await {
@@ -6976,16 +9127,7 @@ impl Node {
                                 return self.view_local(&g, req).await;
                             }
                         }
-                        let v = self
-                            .peer_forward(
-                                &addr,
-                                "internal/view",
-                                &serde_json::to_value(req).unwrap_or_default(),
-                            )
-                            .await
-                            .map_err(forwarded_view_error)?;
-                        return serde_json::from_value(v)
-                            .map_err(|e| ApiError::internal(&e.to_string()));
+                        return self.forward_view(&app, req, addr).await;
                     }
                     Err(e) => return Err(status_of(&e)),
                 }
@@ -6993,29 +9135,73 @@ impl Node {
             if req.min_index > 0 && !g.wait_applied(req.min_index, Duration::from_secs(2)).await {
                 return Err(ApiError::new(
                     503,
-                    "NOT_CAUGHT_UP",
+                    NOT_CAUGHT_UP,
                     "this replica has not caught up to minIndex",
                 ));
             }
             return self.view_local(&g, req).await;
         }
         let addr = self
-            .other_replica(&app)
+            .next_replica(&app, tried)
             .ok_or_else(|| ApiError::unavailable("no replica known"))?;
-        let v = self
-            .peer_forward(
-                &addr,
-                "internal/view",
-                &serde_json::to_value(req).unwrap_or_default(),
-            )
-            .await
-            .map_err(forwarded_view_error)?;
-        serde_json::from_value(v).map_err(|e| ApiError::internal(&e.to_string()))
+        self.forward_view(&app, req, addr).await
     }
 
-    /// A hosted app group, for event streaming.
+    /// Send `req` to the replica of `app` at `addr`, and, when that one could not catch up, to
+    /// the others in turn. A view already forwarded here goes to one replica only, except an
+    /// action's: it names no index, so a node that no longer has the app may try each once more.
+    async fn forward_view(
+        &self,
+        app: &AppRecord,
+        req: &ViewRequest,
+        addr: String,
+    ) -> Result<ViewAnswer, ApiError> {
+        let body = self.view_to_forward(app, req);
+        let send = |addr: String| {
+            let body = &body;
+            async move {
+                let v = self
+                    .peer_forward(&addr, "internal/view", body)
+                    .await
+                    .map_err(forwarded_view_error)?;
+                serde_json::from_value(v).map_err(|e| ApiError::internal(&e.to_string()))
+            }
+        };
+        let mut answer = send(addr.clone()).await;
+        if req.sys_index.is_none() {
+            for other in self.other_replicas(app).into_iter().filter(|a| *a != addr) {
+                if !matches!(&answer, Err(e) if e.code == NOT_CAUGHT_UP) {
+                    break;
+                }
+                answer = send(other).await;
+            }
+        }
+        answer
+    }
+
+    /// `req` as another replica of `app` takes it: with how far this node, which admitted the
+    /// caller, applied root and the app's organization, for that replica to be as far.
+    fn view_to_forward(&self, app: &AppRecord, req: &ViewRequest) -> Value {
+        let admitted = !req.own_round;
+        let req = ViewRequest {
+            sys_index: admitted.then(|| self.system.applied()),
+            org_index: self.org_index(&app.org).filter(|_| admitted),
+            ..req.clone()
+        };
+        serde_json::to_value(req).unwrap_or_default()
+    }
+
+    /// The app's group, if this node holds a copy of the app; `None` while it is still getting it
+    /// or installs a newer one.
     #[must_use]
     pub fn hosted(&self, app_id: &str) -> Option<Arc<Group<AppMachine>>> {
+        self.hosted_even_empty(app_id).filter(|g| has_copy(g))
+    }
+
+    /// The app's group on this node, though its copy may be empty or held by an install: only for
+    /// what asks who the replicas or the leader are.
+    #[must_use]
+    pub fn hosted_even_empty(&self, app_id: &str) -> Option<Arc<Group<AppMachine>>> {
         let group = self.sys(|s| s.apps.records.get(app_id).map(|a| a.group))?;
         self.app_group(group)
     }
@@ -7068,356 +9254,26 @@ impl Node {
         self.sys(|s| crate::placement::replicas(s, &allowed, &voters, self.config.replicas))
     }
 
-    /// Write encrypted snapshots of the app groups this node leads, and of
-    /// the system group when it leads it (`Self::back_up`).
-    pub async fn backup(&self) -> eyre::Result<crate::backup::BackupReport> {
-        self.back_up(false).await
-    }
-
-    /// [`Self::backup`] of every group this node holds, leader or not: what a
-    /// node of a cluster that lost a majority (no leader anywhere) still has,
-    /// for founding the cluster again (`node::restore`).
-    pub async fn backup_everything(&self) -> eyre::Result<crate::backup::BackupReport> {
-        self.back_up(true).await
-    }
-
-    /// Write backups into `--backup-dir`: a snapshot of each group this node
-    /// leads (all of them with `everything`), each with its manifest
-    /// ([`crate::backup`]), and beside them K_c wrapped under this node's K_r
-    /// (once per release, `backup::keep_cluster_key`) and, with the system
-    /// group's, the code its state names (`backup::keep_code`). Answers what
-    /// it did with each group ([`crate::backup::BackupReport`]).
-    ///
-    /// It lists the groups first, then backs each up in turn. A group the node
-    /// stopped holding meanwhile (an organization's tenant group it is no longer
-    /// meant to hold, an app deleted or moved off) fails its snapshot with the
-    /// group stopped: that group is skipped and named, and the rest are backed
-    /// up. Any other group's failure fails the backup, once the rest have been tried: a group
-    /// that fails every time (its Raft core stopped on an entry this release cannot decode) did
-    /// not keep every group listed after it from being backed up
-    /// ([operator](https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/operator.mdx#backups)).
-    ///
-    /// A backup is the group's snapshot file as the log wrote it: streamed
-    /// from disk, sealed frame by frame, never the whole state in memory.
-    /// Its file work (the copy, the kept code and cluster key, each synced)
-    /// runs off the async workers ([`off_workers`]).
-    async fn back_up(&self, everything: bool) -> eyre::Result<crate::backup::BackupReport> {
-        let mut report = crate::backup::BackupReport::default();
-        let Some(dir) = self.config.backup_dir.clone() else {
-            return Ok(report);
-        };
-        // One backup at a time on this node: two of one snapshot share its temporary file.
-        let _one = self.backing_up.lock().await;
-        let release = self.own_release();
-        let _kept = off_workers(|| {
-            crate::backup::keep_cluster_key(
-                &dir,
-                &release,
-                &self.config.storage_key,
-                &self.cluster_key,
-            )
-        })?;
-        let listed = self.backup_groups(everything);
-        #[cfg(feature = "testing")]
-        crate::testing::backup_listed(&dir).await;
-        let mut failed: Vec<(String, eyre::Report)> = Vec::new();
-        for item in listed {
-            let subject = item.subject();
-            let done = match &item {
-                Listed::Root => {
-                    let done = self.back_up_group(&dir, &subject, &self.system).await;
-                    if done.is_ok() {
-                        if let Err(e) = off_workers(|| self.keep_code(&dir)) {
-                            failed.push(("code".to_owned(), e));
-                        }
-                    }
-                    done
-                }
-                // Each session group from this node's replica brought up to its
-                // group's leader (whoever leads it: the session groups' leadership
-                // moves as it spreads over the voters, and a group backed up only by
-                // its leader could be backed up by no one). A cluster founded again
-                // folds their sessions into root's state (`Node::refound`).
-                Listed::Session(k, g) => {
-                    let _caught_up = self.session_group_fresh(*k).await;
-                    self.back_up_group(&dir, &subject, g).await
-                }
-                Listed::Tenant(_, g) => self.back_up_group(&dir, &subject, g).await,
-                // Checked again here: a restore or an undo may have moved the app to a new
-                // group since the list was taken, and this group's snapshot is not the app's.
-                Listed::App(_, g) if !self.serves_app(g) => {
-                    Err(eyre::eyre!("the app moved to another group"))
-                }
-                Listed::App(_, g) => self.back_up_group(&dir, &subject, g).await,
-            };
-            match done {
-                Ok(b) => {
-                    if b.written {
-                        report.written += 1;
-                    }
-                    // A group with no snapshot at all has no backup to name.
-                    let has_backup = b.behind.as_ref().is_none_or(|x| x.index.is_some());
-                    if let Some(behind) = b.behind {
-                        warn!(
-                            group = item.group(),
-                            index = ?behind.index,
-                            applied = behind.applied,
-                            "backed up a snapshot behind what this node applied"
-                        );
-                        report.behind.push(crate::backup::BehindGroup {
-                            subject: subject.clone(),
-                            ..behind
-                        });
-                    }
-                    if has_backup {
-                        report.backed_up.push(subject);
-                    }
-                }
-                Err(e) if !self.still_holds(&item) => {
-                    let error_kind = crate::log_safe::kind(e.as_ref());
-                    info!(
-                        group = item.group(),
-                        error_kind = %error_kind,
-                        "skipped backing up a group this node stopped holding"
-                    );
-                    report.skipped.push(subject);
-                }
-                Err(e) => {
-                    let error_kind = crate::log_safe::kind(e.as_ref());
-                    warn!(group = item.group(), error_kind = %error_kind, "a group was not backed up; the backup goes on");
-                    failed.push((subject, e));
-                }
-            }
-        }
-        let mut failures = failed.into_iter();
-        let Some((first, e)) = failures.next() else {
-            return Ok(report);
-        };
-        let others: Vec<String> = failures.map(|(subject, _)| subject).collect();
-        let also = if others.is_empty() {
-            String::new()
-        } else {
-            format!(" (and {}: {})", others.len(), others.join(", "))
-        };
-        Err(e.wrap_err(format!(
-            "backing up {first}{also}; {} other groups were backed up",
-            report.backed_up.len()
-        )))
-    }
-
-    /// The groups a backup takes, in the order it takes them: with `everything`
-    /// or as the system group's leader, the system group, each session group and
-    /// each tenant group (its pending invites and used proofs are in no other
-    /// backup: root mirrors its records, not those); then the app groups this
-    /// node leads (every one with `everything`), each only while it is the group its
-    /// app is in here ([`Self::serves_app`]). A group a restore or an undo moved its
-    /// app out of is held until the next reconcile drops it, beside the app's new
-    /// group: its snapshot is not the app's state, and is not backed up under the app.
-    fn backup_groups(&self, everything: bool) -> Vec<Listed> {
-        let mut listed = Vec::new();
-        if everything || self.system.status().is_leader {
-            listed.push(Listed::Root);
-            listed.extend(
-                self.hosted_sessions_by_shard()
-                    .into_iter()
-                    .map(|(k, g)| Listed::Session(k, g)),
-            );
-            listed.extend(
-                self.tenants
-                    .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .iter()
-                    .map(|(o, g)| Listed::Tenant(o.clone(), Arc::clone(g))),
-            );
-        }
-        let groups: Vec<Arc<Group<AppMachine>>> = self
-            .apps
-            .read()
-            .map(|a| a.values().cloned().collect())
-            .unwrap_or_default();
-        for g in groups {
-            if (!everything && !g.status().is_leader) || !self.serves_app(&g) {
-                continue;
-            }
-            let app_id = g.read_local(|m, _| m.app_id.clone());
-            listed.push(Listed::App(app_id, g));
-        }
-        listed
-    }
-
-    /// Whether app group `g` is the group its app is in, with this node one of its
-    /// replicas: what keeps it held here (`Node::reconcile`).
-    fn serves_app(&self, g: &Group<AppMachine>) -> bool {
-        self.sys_machine(|m| {
-            m.app_of_group(g.id())
-                .is_some_and(|a| a.replicas.contains(&self.config.node_id))
-        })
-    }
-
-    /// Whether this node still holds the group a backup listed, as that same
-    /// replica: one dropped (and maybe hosted again since) is not, nor an app
-    /// group its app moved out of ([`Self::serves_app`]).
-    fn still_holds(&self, item: &Listed) -> bool {
-        match item {
-            Listed::Root => true,
-            Listed::Session(k, g) => self
-                .sessions
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(k)
-                .is_some_and(|h| Arc::ptr_eq(h, g)),
-            Listed::Tenant(org, g) => self
-                .tenants
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(org)
-                .is_some_and(|h| Arc::ptr_eq(h, g)),
-            Listed::App(_, g) => {
-                self.apps
-                    .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get(&g.id())
-                    .is_some_and(|h| Arc::ptr_eq(h, g))
-                    && self.serves_app(g)
-            }
-        }
-    }
-
-    /// Group `g`'s snapshot file, first brought up to what this node has
-    /// applied (waiting up to 5 s for it): `(index, snapshot id, path)`, or
-    /// `None` while it has none.
+    /// A sealed file of what this node has applied of group `g`: its last entry, the snapshot id and
+    /// the lease that keeps it. Never an older one: a seal that fails or takes too long is an error.
     pub(crate) async fn fresh_snapshot<M: calimero_log::Machine>(
         &self,
         g: &Group<M>,
-    ) -> eyre::Result<Option<(u64, String, PathBuf)>> {
-        let applied = g.applied();
-        let fresh = |s: &Option<(u64, String, PathBuf)>| s.as_ref().is_some_and(|s| s.0 >= applied);
-        let mut snap = self.engine.snapshot_file(g.id())?;
-        if !fresh(&snap) {
-            g.snapshot_now().await?;
-            for _ in 0..100 {
-                snap = self.engine.snapshot_file(g.id())?;
-                if fresh(&snap) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        }
-        Ok(snap)
+    ) -> eyre::Result<(Option<LogId>, String, SnapshotLease)> {
+        let bytes = self.engine.state_bytes(g.id())?;
+        g.sealed_snapshot(seal_wait(bytes)).await
     }
 
-    /// Back up group `g` of `subject` (an app id, or `backup::SYSTEM`) into
-    /// `dir`, first bringing its snapshot up to what this node has applied:
-    /// whether it wrote one (`false`: that snapshot is there already, or the
-    /// group has none), and how far behind what this node applied the snapshot
-    /// is when [`Self::fresh_snapshot`] gave up waiting for a fresh one.
-    async fn back_up_group<M: calimero_log::Machine>(
+    /// [`Self::fresh_snapshot`] of an app's group; `None` while it holds no app's state, as
+    /// that of a replica still getting its copy.
+    pub(crate) async fn app_snapshot(
         &self,
-        dir: &std::path::Path,
-        subject: &str,
-        g: &Group<M>,
-    ) -> eyre::Result<GroupBackedUp> {
-        let applied = g.applied();
-        let snap = self.fresh_snapshot(g).await?;
-        let behind = match &snap {
-            Some((index, ..)) if *index >= applied => None,
-            snap => Some(crate::backup::BehindGroup {
-                subject: String::new(),
-                index: snap.as_ref().map(|s| s.0),
-                applied,
-            }),
-        };
-        let Some((index, snapshot_id, file)) = snap else {
-            return Ok(GroupBackedUp {
-                written: false,
-                behind,
-            });
-        };
-        let manifest = crate::backup::Manifest {
-            format: crate::backup::FORMAT,
-            merod: env!("CARGO_PKG_VERSION").to_owned(),
-            release: self.own_release(),
-            app: subject.to_owned(),
-            group: g.id(),
-            index,
-            snapshot_id,
-            sha256: String::new(),
-            written_at: crate::types::now_secs(),
-            node: self.config.node_id,
-        };
-        let written =
-            off_workers(|| crate::backup::write(dir, &self.cluster_key, &file, &manifest))?;
-        Ok(GroupBackedUp { written, behind })
+        g: &Group<AppMachine>,
+    ) -> eyre::Result<Option<(u64, String, SnapshotLease)>> {
+        let (last, id, file) = self.fresh_snapshot(g).await?;
+        let holds = off_workers(|| restore::holds_app(&self.cluster_key, g.id(), &id, &file))?;
+        Ok(holds.then_some((last.map_or(0, |l| l.index), id, file)))
     }
-
-    /// Keep in `dir` the code the system state names that this node holds:
-    /// every bundle and package, by hash ([`crate::backup::keep_code`]).
-    fn keep_code(&self, dir: &std::path::Path) -> eyre::Result<()> {
-        let hashes: BTreeSet<String> = self.sys(|s| {
-            s.packages
-                .bundles
-                .keys()
-                .cloned()
-                .chain(
-                    s.packages
-                        .records
-                        .values()
-                        .flat_map(|p| p.versions.values().map(|v| v.mpk.clone())),
-                )
-                .collect()
-        });
-        let code = dir.join(crate::backup::CODE);
-        for hash in hashes {
-            if code.join(&hash).exists() {
-                continue;
-            }
-            if let Some(bytes) = self.engine.get_blob(&hash)? {
-                let _kept = crate::backup::keep_code(dir, &self.cluster_key, &hash, &bytes)?;
-            }
-        }
-        Ok(())
-    }
-}
-
-/// A group [`Node::back_up`] listed, and what tells whether the node still holds it.
-enum Listed {
-    /// The system group (root), which a node never stops holding.
-    Root,
-    /// The session group of shard `k`.
-    Session(u32, Arc<Group<SystemMachine>>),
-    /// An organization's tenant group.
-    Tenant(crate::types::OrgId, Arc<Group<SystemMachine>>),
-    /// An app's group, under the app's id.
-    App(String, Arc<Group<AppMachine>>),
-}
-
-impl Listed {
-    /// The subject its backup is written under in `--backup-dir`.
-    fn subject(&self) -> String {
-        match self {
-            Self::Root => crate::backup::SYSTEM.to_owned(),
-            Self::Session(k, _) => crate::backup::session_subject(*k),
-            Self::Tenant(org, _) => crate::backup::tenant_subject(org),
-            Self::App(app, _) => app.clone(),
-        }
-    }
-
-    /// The group's id, for the operator's log (`None`: the system group).
-    fn group(&self) -> Option<GroupId> {
-        match self {
-            Self::Root => None,
-            Self::Session(_, g) | Self::Tenant(_, g) => Some(g.id()),
-            Self::App(_, g) => Some(g.id()),
-        }
-    }
-}
-
-/// What [`Node::back_up_group`] did with one group.
-struct GroupBackedUp {
-    /// Whether it wrote a backup (`false`: the directory holds that snapshot already).
-    written: bool,
-    /// Set when the snapshot it backed up (or found none of) is behind what the node applied.
-    behind: Option<crate::backup::BehindGroup>,
 }
 
 /// The key this cluster's nodes prove an identified sealed handshake a peer's
@@ -7529,9 +9385,9 @@ pub(crate) fn furthest_progress(
     })
 }
 
-/// How far a replica of an app got ([`Node::replica_progress`]).
+/// How far a replica of an app got (`Node::replica_progress`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ReplicaProgress {
+pub struct ReplicaProgress {
     /// The index of the app's last entry it applied (`AppState::last_index`); `None` from
     /// a replica on a release before that answers without it.
     pub applied: Option<u64>,
@@ -7569,6 +9425,28 @@ mod retry_within_tests {
             })
             .await;
         assert!(failed.is_err() && (2..=4).contains(&calls), "{calls} calls");
+    }
+}
+
+#[cfg(test)]
+mod says_out_tests {
+    use std::collections::BTreeSet;
+
+    use super::{says_out, Members};
+
+    #[test]
+    fn a_node_is_out_only_where_every_answer_names_the_same_others() {
+        let of = |ids: &[u64]| ids.iter().map(|id| (*id, true)).collect::<Members>();
+        let (others, with_me, unknown) = (of(&[2, 3]), of(&[1, 2]), of(&[4]));
+        let out = |said: &[&Members]| says_out(1, Some(&[1, 2].into()), said.iter().copied());
+        assert!(out(&[&others, &others]));
+        assert!(!out(&[]));
+        assert!(!out(&[&others, &with_me]));
+        assert!(!out(&[&others, &unknown]));
+        assert!(!out(&[&unknown]), "another group of the id");
+        assert!(says_out(1, None, [&unknown].into_iter()), "no log");
+        let nobody = says_out(1, Some(&BTreeSet::new()), [&unknown].into_iter());
+        assert!(!nobody, "a log that names no member");
     }
 }
 
@@ -7634,6 +9512,20 @@ mod old_search_indexes_tests {
 }
 
 #[cfg(test)]
+mod pass_on_order_tests {
+    use super::pass_on_order;
+
+    #[test]
+    fn the_leader_comes_first_then_the_voters_then_the_rest() {
+        assert_eq!(
+            pass_on_order(&[1, 2, 3, 4, 5], 4, Some(3), &[2, 3, 5]),
+            [3, 2, 5, 1]
+        );
+        assert_eq!(pass_on_order(&[1, 2, 3], 1, None, &[]), [2, 3]);
+    }
+}
+
+#[cfg(test)]
 mod cluster_secret_tests {
     use super::cluster_secret;
 
@@ -7643,6 +9535,28 @@ mod cluster_secret_tests {
             cluster_secret(&[7; 32], "test"),
             "DMlHI6sAvDPbCJbzsN0QduVwNi6MriMe5KHoRHrNkB4"
         );
+    }
+}
+
+#[cfg(test)]
+mod repeated_tests {
+    use super::*;
+
+    /// Due once its wait has passed, then at intervals that double to an hour.
+    #[test]
+    fn a_repeated_warning_is_due_less_and_less_often() {
+        for wait in [Duration::ZERO, UNFOUNDED_WAIT] {
+            let started = tokio::time::Instant::now();
+            let (mut warning, mut at) = (Repeated::default(), Vec::new());
+            // Passes each 500 ms for four hours.
+            for pass in 0..4 * 7200 {
+                let now = started + Duration::from_millis(500) * pass;
+                if warning.due(now, wait) {
+                    at.push((now - started - wait).as_secs());
+                }
+            }
+            assert_eq!(at, [0, 30, 90, 210, 450, 930, 1890, 3810, 7410, 11010]);
+        }
     }
 }
 
@@ -7846,21 +9760,6 @@ pub struct OutboundLog {
     pub partial: bool,
 }
 
-/// Whether this node's clock source is the CPU's own time-stamp counter (`tsc`): under TDX the
-/// host cannot change its rate, while a paravirtual clock (`kvm-clock`) is the host's to set.
-/// The read lease (`Config::app_read_lease`) is on by default only then.
-pub(crate) fn trusted_clock(public_url: &str) -> bool {
-    // A test gives each node of an in-process cluster its own (`testing::report_clock_source`).
-    #[cfg(feature = "testing")]
-    if let Some(source) = crate::testing::reported_clock_source(public_url) {
-        return source == "tsc";
-    }
-    #[cfg(not(feature = "testing"))]
-    let _ = public_url;
-    std::fs::read_to_string("/sys/devices/system/clocksource/clocksource0/current_clocksource")
-        .is_ok_and(|s| s.trim() == "tsc")
-}
-
 /// Whether `cmd` is one the node writes to keep root and the tenant groups in
 /// step (`system::tenant_sync`): never synced or mirrored around itself.
 pub(crate) const fn keeps_shards_in_step(cmd: &SystemCmd) -> bool {
@@ -7877,7 +9776,8 @@ pub(crate) const fn keeps_shards_in_step(cmd: &SystemCmd) -> bool {
 /// is judged: every account it names, but the one it carries whole (a
 /// redemption's redeemer, a new member's account), which the tenant registers
 /// from the entry, so a sign-up through an organization invite costs no sync
-/// write.
+/// write. A joint account is synced all the same: the tenant keeps the copy it has,
+/// which may be from before a member accepted.
 fn tenant_accounts(cmd: &SystemCmd, root: &SystemState) -> std::collections::BTreeSet<String> {
     let mut named = crate::system::tenant_sync::named_accounts(cmd, root);
     match cmd {
@@ -7890,7 +9790,7 @@ fn tenant_accounts(cmd: &SystemCmd, root: &SystemState) -> std::collections::BTr
             account,
             member: Some(_),
             ..
-        } => {
+        } if !root.is_joint(account) => {
             let _carried = named.remove(account);
         }
         _ => {}
@@ -7909,6 +9809,12 @@ fn session_accounts(cmd: &SystemCmd, root: &SystemState) -> std::collections::BT
     } else {
         std::collections::BTreeSet::new()
     }
+}
+
+/// Whether the node that asks for `cmd` reads what it wrote: not after an exchange, whose token
+/// is that node's own answer.
+fn reads_here(cmd: &SystemCmd) -> bool {
+    !matches!(cmd, SystemCmd::UseRefresh { .. })
 }
 
 /// `cmd` (a `SyncTenantMarks`) addressed to session group `k`.
@@ -7966,6 +9872,67 @@ pub fn check_sys_read_lease(lease: Duration, raft: &calimero_log::Config) -> eyr
 }
 
 #[cfg(test)]
+mod index_of_tests {
+    use serde_json::json;
+
+    use super::index_of;
+
+    /// A replica still on the group of before a restore names an index of another log.
+    #[test]
+    fn an_index_counts_only_for_the_group_asked_about() {
+        assert_eq!(index_of(&json!({ "group": 7, "index": 3 }), 7), Some(3));
+        assert_eq!(index_of(&json!({ "group": 5, "index": 100 }), 7), None);
+        let earlier_release = json!({ "index": 3 });
+        assert_eq!(index_of(&earlier_release, 7), Some(3));
+        assert_eq!(index_of(&json!({}), 7), None);
+    }
+}
+
+#[cfg(test)]
+mod paced_rounds_tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::{Duration, PacedRounds, REFUSAL_ROUND_EVERY};
+
+    /// Ask `paced` for a round that counts itself in `began` and takes `takes`.
+    async fn ask(paced: &PacedRounds, began: &AtomicU32, takes: Duration) -> Option<u64> {
+        let read = async {
+            let n = began.fetch_add(1, Ordering::SeqCst) + 1;
+            tokio::time::sleep(takes).await;
+            Some(n.into())
+        };
+        paced.round(read).await
+    }
+
+    #[tokio::test]
+    async fn callers_waiting_together_share_a_round() {
+        let (paced, began) = (PacedRounds::default(), AtomicU32::new(0));
+        let asked = (0..100).map(|_| ask(&paced, &began, Duration::from_millis(5)));
+        let answers = futures_util::future::join_all(asked).await;
+        assert_eq!(answers[0], Some(1));
+        assert!(answers[1..].iter().all(|a| *a == Some(2)), "{answers:?}");
+    }
+
+    #[tokio::test]
+    async fn rounds_begin_apart_whether_callers_stay_or_leave() {
+        let (paced, began) = (PacedRounds::default(), AtomicU32::new(0));
+        let start = std::time::Instant::now();
+        // Each leaves while its round is under way, or before it may begin.
+        for _ in 0..50 {
+            let asked = ask(&paced, &began, Duration::from_millis(50));
+            let _left = tokio::time::timeout(Duration::from_millis(10), asked).await;
+        }
+        // One that stays gets its answer.
+        assert!(ask(&paced, &began, Duration::ZERO).await.is_some());
+        let rounds = began.load(Ordering::SeqCst);
+        assert!(
+            REFUSAL_ROUND_EVERY * (rounds - 1) <= start.elapsed(),
+            "{rounds}"
+        );
+    }
+}
+
+#[cfg(test)]
 mod sys_read_lease_tests {
     use super::*;
 
@@ -7998,6 +9965,84 @@ mod stats_wire_tests {
         });
         let stats: StorageStats = serde_json::from_value::<StatsWire>(new).unwrap().into();
         assert_eq!(stats.hidden_files, 4);
+    }
+}
+
+#[cfg(test)]
+mod read_round_tests {
+    use calimero_log::testing::move_lease_clock;
+
+    use super::*;
+
+    const LEASE: Duration = Duration::from_secs(60);
+    const SECOND: Duration = Duration::from_secs(1);
+
+    /// The index a caller gets with the lease clock `ahead`: 8 when it costs a round.
+    async fn index_at(rounds: &ReadRounds, ahead: Option<Duration>) -> Option<u64> {
+        move_lease_clock(ahead);
+        rounds.round(LEASE, async { Some(8) }).await
+    }
+
+    /// A lease counts from the start of its round, on the clock that counts suspended time: the
+    /// index a slow answer names is reused for no longer than the lease after the leader could
+    /// have named it.
+    #[tokio::test]
+    async fn a_lease_counts_from_the_start_of_its_round() {
+        let rounds = ReadRounds::default();
+        let slow = async {
+            move_lease_clock(Some(LEASE - 2 * SECOND));
+            Some(7)
+        };
+        assert_eq!(rounds.round(LEASE, slow).await, Some(7));
+        let within = index_at(&rounds, Some(LEASE - SECOND)).await;
+        assert_eq!(within, Some(7), "within the lease");
+        assert_eq!(index_at(&rounds, Some(LEASE)).await, Some(8), "past it");
+    }
+
+    /// Without the clock, no index is reused: neither one read before nor one read meanwhile.
+    #[tokio::test]
+    async fn a_lease_clock_that_cannot_be_read_costs_each_caller_a_round() {
+        let rounds = ReadRounds::default();
+        assert_eq!(rounds.round(LEASE, async { Some(7) }).await, Some(7));
+        assert_eq!(index_at(&rounds, None).await, Some(8));
+        let next = rounds.round(LEASE, async { Some(9) }).await;
+        assert_eq!(next, Some(9), "the clock is still unreadable");
+        move_lease_clock(Some(Duration::ZERO));
+        let next = rounds.round(LEASE, async { Some(10) }).await;
+        assert_eq!(next, Some(10), "the last round has no start");
+    }
+
+    /// Peers on either side of an upgrade read each other's requests: a field neither carries
+    /// is left out, and one that is absent reads as none.
+    #[test]
+    fn an_index_not_carried_is_left_out_and_read_as_none() {
+        let caller = Caller::Public;
+        let call = CallRequest::new("app".into(), "m".into(), Value::Null, caller.clone());
+        let mut sent = serde_json::to_value(&call).unwrap();
+        assert!(sent.get("orgIndex").is_none(), "{sent}");
+        let read: CallRequest = serde_json::from_value(sent.clone()).unwrap();
+        assert_eq!(read.org_index, None);
+        sent["fieldOfALaterRelease"] = serde_json::json!(1);
+        assert!(serde_json::from_value::<CallRequest>(sent).is_ok());
+
+        let view = ViewRequest::new("app".into(), "m".into(), Value::Null, caller);
+        let sent = serde_json::to_value(&view).unwrap();
+        assert!(sent.get("orgIndex").is_none() && sent.get("sysIndex").is_none());
+        let read: ViewRequest = serde_json::from_value(sent).unwrap();
+        assert_eq!((read.sys_index, read.org_index), (None, None));
+    }
+}
+
+#[cfg(test)]
+mod seal_wait_tests {
+    use super::*;
+
+    #[test]
+    fn a_small_group_that_hangs_is_given_up_long_before_a_large_one() {
+        let secs = |bytes| seal_wait(bytes).as_secs();
+        assert_eq!(secs(Some(0)), 60);
+        assert_eq!(secs(Some(10 << 30)), 60 + 512);
+        assert_eq!(secs(None), 600);
     }
 }
 

@@ -1,5 +1,8 @@
 //! Secrets: a deployment's and an instance's own, and where each may go.
 
+use crate::harness::poll::{self, EVENTUALLY};
+
+use super::joining::node;
 use super::*;
 
 /// A deployment's managers set a value of a secret the release it offers declares: every
@@ -218,6 +221,22 @@ async fn a_deployments_secret_reaches_its_instances_unless_they_set_their_own() 
         echoed_secret(&alice, &app, &mut round).await,
         json!([OWN.len()])
     );
+    // It does too when the leader's copy is installed again as the action starts.
+    let leader = c.app_leader(&app).unwrap();
+    let (at, g) = (&c.urls[leader], node(&c, leader).hosted(&app).unwrap());
+    calimero_node::testing::hold_actions(at);
+    let install = async {
+        poll::until(EVENTUALLY, "the action starts", || {
+            calimero_node::testing::action_held(at)
+        })
+        .await;
+        let installing = g.hold_state();
+        calimero_node::testing::release_actions(at);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        drop(installing);
+    };
+    let (sent, ()) = tokio::join!(echoed_secret(&alice, &app, &mut round), install);
+    assert_eq!(sent, json!([OWN.len()]));
     let _ = alice
         .apps()
         .secret_clear(&app, "ECHO_KEY", Some(&mut pk))
@@ -727,7 +746,7 @@ async fn a_deployment_sets_a_secret_its_offers_use_and_their_apps_send_it() {
     let mut member = node
         .sys(|s| s.apps.records.get(&member_id).cloned())
         .expect("the member's record");
-    member.app_id = format!("{member_id}-carried");
+    member.app_id = "carriedAAAAAAAAAAAAAAA".to_owned();
     member.name = "notes.echo-carried".to_owned();
     member.group = 0;
     member.deployment = Some(d.clone());
@@ -1570,7 +1589,8 @@ async fn enrich_spending(
 /// limit and never the value, and nothing goes out; another organization is unaffected, and
 /// its instance, whose app reports no usage at all, is stopped by the node's own count of the
 /// requests it sent. The ops route answers what each grantee spent this month once the nodes
-/// logged it, and no answer carries the value.
+/// logged it, and no answer carries the value. `perOrg` stops an organization too, one the
+/// secret reaches through another grant.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_operator_secret_stops_at_its_ceiling_for_the_grantee_that_reached_it() {
     const PREFIX: &str = "https://echo.outbound.test/v1/";
@@ -1717,6 +1737,35 @@ async fn an_operator_secret_stops_at_its_ceiling_for_the_grantee_that_reached_it
     assert_eq!(ours["requests"], json!(1), "{usage}");
     assert_eq!(ours["units"]["tokens_in:*"], json!(150), "{usage}");
     assert_eq!(usage["limits"], limits, "{usage}");
+
+    // Granted to the instance alone, `perOrg` still stops its organization: one request was
+    // spent above, so one more goes out.
+    let limits = json!({ "perOrg": { "requests": 2 } });
+    let set = put(
+        "ops/secrets/ECHO_KEY",
+        json!({ "value": OPERATORS, "packages": [PACKAGE], "signers": [signer],
+            "hosts": [HOST], "limits": limits }),
+    )
+    .await;
+    assert_eq!(set["limits"], limits, "{set}");
+    let _ = put(
+        &format!("ops/secrets/ECHO_KEY/grants/app:{metered}"),
+        json!({}),
+    )
+    .await;
+    let org = format!("ops/secrets/ECHO_KEY/grants/org:{home}");
+    let _ = common::ops_signed_delete(&ops, &org).await.unwrap();
+    let sent = enrich_spending(&alice, metered, "enrich", 0, &mut round).await;
+    assert_eq!(sent, Ok(json!([OPERATORS.len()])));
+    let refused = enrich_spending(&alice, metered, "enrich", 0, &mut round)
+        .await
+        .unwrap_err();
+    assert!(
+        refused.contains("SecretLimitReached")
+            && refused.contains("2 requests a month for its organization"),
+        "{refused}"
+    );
+    assert!(!refused.contains(OPERATORS), "{refused}");
     answers.push(usage);
     for answer in &answers {
         assert!(!answer.to_string().contains(OPERATORS), "{answer}");
@@ -1822,6 +1871,9 @@ async fn an_operator_secrets_total_stops_every_grantee_once_they_reach_it_togeth
     }
     // The instances may run on different nodes: once every node logged what it sent, each
     // reads the same total.
+    for r in c.nodes.iter().flatten() {
+        r.node.flush_secret_use().await;
+    }
     let usage = crate::harness::poll::eventually(
         crate::harness::poll::EVENTUALLY,
         "the nodes logged the total",

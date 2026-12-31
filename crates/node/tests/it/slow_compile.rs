@@ -187,3 +187,40 @@ async fn one_account_filling_the_compile_queue_leaves_room_for_another() {
         "every compile of the account that filled the queue was taken"
     );
 }
+
+/// `wasm` under another hash: the same component with a custom section named `name`.
+fn renamed(wasm: &[u8], name: &str) -> (String, Vec<u8>) {
+    let mut wasm = wasm.to_vec();
+    let len = u8::try_from(name.len()).unwrap();
+    wasm.extend([0, 1 + len, len]);
+    wasm.extend_from_slice(name.as_bytes());
+    (hex::encode(calimero_identity::sha256(&wasm)), wasm)
+}
+
+/// A node that takes many apps over at once compiles their components in turn: all at once they
+/// share its cores and end together, so the first app asked for waits as long as the last. One
+/// compiled before waits for none of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_first_app_asked_for_does_not_wait_until_every_other_is_compiled() {
+    let wasm = common::component("fixture-kv");
+    let c = Cluster::start(1).await;
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let (known, known_wasm) = renamed(&wasm, "known");
+    let _compiled = node.prepare_bytes(&known, known_wasm.clone()).await;
+    let others: Vec<_> = (0..12).map(|n| renamed(&wasm, &format!("v{n}"))).collect();
+    let asked = Instant::now();
+    let compiles =
+        futures_util::future::join_all(others.into_iter().map(|(hash, wasm)| async move {
+            let _prepared = node.prepare_bytes(&hash, wasm).await.unwrap();
+            asked.elapsed()
+        }));
+    let cached = async {
+        tokio::task::yield_now().await; // Asked for behind the others
+        let _prepared = node.prepare_bytes(&known, known_wasm).await.unwrap();
+        asked.elapsed()
+    };
+    let (compiled, cached) = tokio::join!(compiles, cached);
+    let last = compiled.iter().max().unwrap();
+    assert!(compiled[0] < *last / 2, "{compiled:?}");
+    assert!(cached < *last / 2, "{cached:?} of {last:?}");
+}

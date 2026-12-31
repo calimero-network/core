@@ -38,7 +38,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use calimero_collections::encoding::key::{self, FromKey, KeyPart, ToKey};
 use calimero_collections::encoding::value;
-use calimero_collections::store::RangeCursor;
+use calimero_collections::store::{RangeCursor, MAX_SDK_KEY_BYTES};
 use calimero_collections::table::FieldSet;
 use calimero_collections::{FindOpts, Record, StorageError, Table};
 use serde::de::DeserializeOwned;
@@ -532,6 +532,8 @@ impl Store {
 
 impl calimero_collections::Store for Store {
     type Range = Cursor;
+    /// None: the host's limit is the apps'; what a command may name is held to its own.
+    const KEY_LIMIT: usize = usize::MAX;
 
     fn get(&self, k: &[u8]) -> Option<Vec<u8>> {
         self.lock().get(k)
@@ -609,7 +611,7 @@ impl RangeCursor for Cursor {
 }
 
 /// The encoded key of `parts`.
-fn encoded(parts: &[KeyPart]) -> Vec<u8> {
+pub(super) fn encoded(parts: &[KeyPart]) -> Vec<u8> {
     key::encode(parts)
 }
 
@@ -1574,7 +1576,8 @@ impl<C: Collection> Rows<C> {
             .failed(self.table.get(parts.as_slice()))
             .flatten()
             .map(|r| r.value);
-        if cached {
+        // Absent ids are kept too, so none longer than the ids in use.
+        if cached && encoded(&parts).len() <= MAX_SDK_KEY_BYTES {
             self.cache
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -1803,6 +1806,24 @@ impl<C: Collection> Rows<C> {
                 return;
             }
         }
+    }
+
+    /// Up to `max` entries after key `after` (from the first when none, whether `after` is still
+    /// there or not), in the table's order: a read of those records, nothing else.
+    #[must_use]
+    pub fn page_after(&self, after: Option<&C::Key>, max: usize) -> Vec<(C::Key, C::Value)> {
+        let table = [name_part(C::NAME), KeyPart::Str("r".into())];
+        let after = after.map(|k| encoded(&[&table[..], &led(C::FAMILY, k.to_key())].concat()));
+        let rows = (self.store).rows_under_page(&encoded(&table), after.as_deref(), max);
+        rows.iter()
+            .filter_map(|(_, v)| match value::from_slice::<Row<C>>(v) {
+                Ok(row) => Some((row.key, row.value)),
+                Err(_) => {
+                    (self.store).fault(format_args!("a row of table {} does not decode", C::NAME));
+                    None
+                }
+            })
+            .collect()
     }
 
     /// Whether any entry of `index` under `prefix` satisfies `f`, reading entries only until one

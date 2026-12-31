@@ -776,7 +776,6 @@ pub(super) async fn cancel(
 
 #[cfg(test)]
 mod tests {
-    use calimero_app_host::Abi;
 
     use super::*;
     use crate::job_wire::sample_assignment;
@@ -807,7 +806,7 @@ mod tests {
         a.run = name.to_owned();
         let prepared = Arc::new(Prepared {
             hash: String::new(),
-            abi: Abi::default(),
+            abi: Arc::default(),
             inner: Arc::new(()),
         });
         Arc::new(Run::new(

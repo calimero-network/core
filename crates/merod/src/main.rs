@@ -7,8 +7,10 @@
 //! Crate guide: [`crates/merod/AGENTS.md`](https://github.com/calimero-network/core/blob/master/crates/merod/AGENTS.md).
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use calimero_client::Measurements;
 use calimero_node::attest::Mode;
@@ -16,10 +18,12 @@ use calimero_node::system::{Authority, Governance};
 use calimero_node::{kms, run, run_job, Config};
 use clap::{Args, Parser, Subcommand};
 use serde::{Deserialize, Serialize};
+use tokio::signal::unix::{signal, Signal, SignalKind};
+use tokio::sync::oneshot;
 
 mod node_config;
 
-use node_config::NodeArgs;
+use node_config::{AppReadLease, NodeArgs};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -147,6 +151,66 @@ fn release_claim(
     })
 }
 
+/// The signals that ask this process to stop: SIGINT (a terminal) and SIGTERM (systemd, Docker).
+struct StopSignals {
+    int: Signal,
+    term: Signal,
+}
+
+impl StopSignals {
+    fn new() -> std::io::Result<Self> {
+        Ok(Self {
+            int: signal(SignalKind::interrupt())?,
+            term: signal(SignalKind::terminate())?,
+        })
+    }
+
+    /// The number of the next signal.
+    async fn next(&mut self) -> i32 {
+        tokio::select! {
+            _ = self.int.recv() => SignalKind::interrupt().as_raw_value(),
+            _ = self.term.recv() => SignalKind::terminate().as_raw_value(),
+        }
+    }
+
+    /// Waits for the first signal; from then on another one ends the process at once.
+    async fn first(mut self) {
+        let _first = self.next().await;
+        drop(tokio::spawn(async move {
+            std::process::exit(128 + self.next().await)
+        }));
+    }
+}
+
+/// How long a start asked to stop may still take: a node answers a moment before its start is over.
+const START_GRACE: Duration = Duration::from_secs(2);
+
+/// Runs `start` and answers what it started once a signal asks for a stop, listening from before
+/// the start. A start still under way [`START_GRACE`] after the first signal ends the process, as
+/// a second signal always does.
+async fn until_stopped<T>(start: impl Future<Output = eyre::Result<T>>) -> eyre::Result<T> {
+    let mut signals = StopSignals::new()?;
+    let (up, is_up) = oneshot::channel::<()>();
+    let (ask, asked) = oneshot::channel::<()>();
+    // A task of its own: a start may hold its thread, opening the store for instance.
+    drop(tokio::spawn(async move {
+        let first = signals.next().await;
+        let _asked = ask.send(());
+        let code = tokio::select! {
+            second = signals.next() => second,
+            up = tokio::time::timeout(START_GRACE, is_up) => match up {
+                Ok(_) => signals.next().await,
+                Err(_) => first,
+            },
+        };
+        std::process::exit(128 + code)
+    }));
+    let started = start.await?;
+    let _up = up.send(());
+    let _asked = asked.await;
+    Ok(started)
+}
+
 async fn attest(home: Option<&PathBuf>, args: AttestArgs) -> eyre::Result<()> {
     let config = effective(home, NodeArgs::default())?;
     let mode = if args.dev.or(config.dev).unwrap_or(false) {
@@ -156,20 +220,7 @@ async fn attest(home: Option<&PathBuf>, args: AttestArgs) -> eyre::Result<()> {
     };
     let claim = release_claim(&args, &config)?;
     if let Some(listen) = args.serve {
-        let stop = async {
-            let mut term =
-                match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-                    Ok(term) => term,
-                    Err(_) => {
-                        let _ = tokio::signal::ctrl_c().await;
-                        return;
-                    }
-                };
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
-                _ = term.recv() => {}
-            }
-        };
+        let stop = StopSignals::new()?.first();
         eprintln!("serving GET /attestation/release on {listen}");
         return calimero_node::attest::serve_release(listen, mode, claim, stop).await;
     }
@@ -249,6 +300,39 @@ struct LocalArgs {
     /// fixed cadence. As `merod run --snapshot-scale-bytes`.
     #[arg(long, env = "MEROD_SNAPSHOT_SCALE_BYTES")]
     snapshot_scale_bytes: Option<u64>,
+    /// Job nodes to start and register, so compute runs end. The cluster is then founded with an
+    /// operator key, kept in `<dir>/operator.key` for `meroctl ops` (`--operator-key-file`).
+    #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u64).range(0..=8))]
+    job_nodes: u64,
+}
+
+/// The operator key file of the cluster kept in `dir`: its seed, as `--operator-key-file` reads it.
+const OPERATOR_KEY_FILE: &str = "operator.key";
+
+/// `merod local`'s operator seed: the one kept in `dir`, or with job nodes asked for a new one,
+/// written owner-only. A cluster kept without one was founded with no operator, and genesis
+/// fixed that: it takes no job node.
+fn local_operator_seed(args: &LocalArgs, kept: bool) -> eyre::Result<Option<[u8; 32]>> {
+    let path = args.dir.join(OPERATOR_KEY_FILE);
+    if path.exists() {
+        let seed: [u8; 32] = hex::decode(std::fs::read_to_string(&path)?.trim())?
+            .try_into()
+            .map_err(|_| eyre::eyre!("{} is not a 32-byte hex seed", path.display()))?;
+        return Ok(Some(seed));
+    }
+    if args.job_nodes == 0 {
+        return Ok(None);
+    }
+    if kept {
+        eyre::bail!(
+            "the cluster in {} was founded without an operator key, so it takes no job node: pass --fresh to start over with job nodes",
+            args.dir.display()
+        );
+    }
+    let seed = calimero_identity::random::<32>();
+    std::fs::create_dir_all(&args.dir)?;
+    calimero_utils_fs::write_owner_only(&path, hex::encode(seed).as_bytes())?;
+    Ok(Some(seed))
 }
 
 /// `merod inspect`: read offline. Without the storage key it reads the raw
@@ -280,7 +364,10 @@ fn inspect(data_dir: &Path, args: &InspectArgs) -> eyre::Result<()> {
 }
 
 /// The cluster `merod local`'s flags describe, every node on one snapshot schedule.
-fn local_options(args: &LocalArgs) -> calimero_node::local::Options {
+fn local_options(
+    args: &LocalArgs,
+    operator_seed: Option<[u8; 32]>,
+) -> calimero_node::local::Options {
     calimero_node::local::Options {
         bind: args.bind,
         nodes: args.nodes,
@@ -290,6 +377,9 @@ fn local_options(args: &LocalArgs) -> calimero_node::local::Options {
         apps_domain: args.apps_domain.clone(),
         registry: args.registry_url.clone(),
         raft: node_config::raft_config(args.snapshot_every, args.snapshot_scale_bytes),
+        refresh_rotate_after: calimero_node::api::REFRESH_ROTATE_AFTER,
+        operator_seed,
+        job_nodes: args.job_nodes,
     }
 }
 
@@ -326,21 +416,31 @@ async fn local(args: LocalArgs) -> eyre::Result<()> {
         .ops_token
         .clone()
         .unwrap_or_else(|| hex::encode(calimero_identity::random::<16>()));
-    let cluster = calimero_node::local::start_on(&args.dir, &token, local_options(&args)).await?;
-    println!(
-        "Local cluster \"{}\" (development: mock attestation, dev storage key)",
-        calimero_node::local::CLUSTER
-    );
-    for (i, url) in cluster.urls.iter().enumerate() {
-        println!("  node {}  {url}", i + 1);
-    }
-    println!("  state     {}", args.dir.display());
-    println!("  ops token {token}");
-    println!();
-    println!("  meroctl node add local {} --allow-mock", cluster.urls[0]);
-    println!("  meroctl --node local login --dev-passkey ./dev-passkey.json");
-    tokio::signal::ctrl_c().await?;
-    cluster.stop().await;
+    let seed = local_operator_seed(&args, kept > 0)?;
+    let start = async {
+        let cluster =
+            calimero_node::local::start_on(&args.dir, &token, local_options(&args, seed)).await?;
+        println!(
+            "Local cluster \"{}\" (development: mock attestation, dev storage key)",
+            calimero_node::local::CLUSTER
+        );
+        for (i, url) in cluster.urls.iter().enumerate() {
+            println!("  node {}  {url}", i + 1);
+        }
+        for j in &cluster.job_nodes {
+            println!("  job node  http://127.0.0.1:{}/", j.addr.port());
+        }
+        println!("  state     {}", args.dir.display());
+        if seed.is_some() {
+            println!("  operator  {}", args.dir.join(OPERATOR_KEY_FILE).display());
+        }
+        println!("  ops token {token}");
+        println!();
+        println!("  meroctl node add local {} --allow-mock", cluster.urls[0]);
+        println!("  meroctl --node local login --dev-passkey ./dev-passkey.json");
+        Ok(cluster)
+    };
+    until_stopped(start).await?.stop().await;
     Ok(())
 }
 
@@ -601,9 +701,7 @@ async fn start_job(home: Option<PathBuf>, args: NodeArgs) -> eyre::Result<()> {
         disk,
         seal_scratch: true,
     };
-    let running = run_job(config).await?;
-    tokio::signal::ctrl_c().await?;
-    running.stop().await;
+    until_stopped(run_job(config)).await?.stop().await;
     Ok(())
 }
 
@@ -666,6 +764,7 @@ async fn start(home: Option<PathBuf>, args: NodeArgs, accept_rollback: bool) -> 
         .map(|d| d.trim_matches('.').to_ascii_lowercase());
     node_config::check_rp_id(&rp_id, &origins, apps_domain.as_deref())
         .map_err(|e| eyre::eyre!("--rp-id {rp_id:?} does not cover a passkey host: {e}"))?;
+    let records_on_disk = args.records_on_disk.unwrap_or(false);
     let config = Config {
         node_id,
         public_url,
@@ -688,11 +787,26 @@ async fn start(home: Option<PathBuf>, args: NodeArgs, accept_rollback: bool) -> 
         metrics_listen: args.metrics_listen,
         replicas: args.replicas.unwrap_or(3),
         backup_dir: args.backup_dir.clone(),
+        backup_upload_state: args.backup_upload_state.clone(),
+        backup_upload_url: args.backup_upload_url.clone(),
         recovery_dir: args.recovery_dir.clone(),
         recover_from: args.recover_from.clone(),
         restore_from: args.restore_from.clone(),
         raft: calimero_log::Config {
-            memory: node_config::memory_budget(args.block_cache_mib, args.write_buffer_mib),
+            memory: node_config::memory_budget(
+                (args.block_cache_mib).or_else(|| {
+                    records_on_disk
+                        .then(node_config::quarter_of_memory)
+                        .flatten()
+                }),
+                args.write_buffer_mib,
+                args.max_wal_mib,
+            ),
+            ordered_tags: if records_on_disk {
+                calimero_node::component::records::ON_DISK
+            } else {
+                &[]
+            },
             ..node_config::raft_config(args.snapshot_every, args.snapshot_scale_bytes)
         },
         read_wait: std::time::Duration::from_secs(2),
@@ -701,10 +815,10 @@ async fn start(home: Option<PathBuf>, args: NodeArgs, accept_rollback: bool) -> 
             calimero_node::node::DEFAULT_SYS_READ_LEASE,
             std::time::Duration::from_millis,
         ),
-        app_read_lease: match args.app_read_lease.as_deref() {
-            Some("on") => Some(true),
-            Some("off") => Some(false),
-            _ => None,
+        app_read_lease: match args.app_read_lease {
+            Some(AppReadLease::On) => Some(true),
+            Some(AppReadLease::Off) => Some(false),
+            Some(AppReadLease::Auto) | None => None,
         },
         refresh_rotate_after: calimero_node::api::REFRESH_ROTATE_AFTER,
         sign_ups_per_minute: args
@@ -745,9 +859,7 @@ async fn start(home: Option<PathBuf>, args: NodeArgs, accept_rollback: bool) -> 
         rollback,
         accept_rollback,
     };
-    let running = run(config).await?;
-    tokio::signal::ctrl_c().await?;
-    running.stop().await;
+    until_stopped(run(config)).await?.stop().await;
     Ok(())
 }
 
@@ -857,7 +969,51 @@ mod local_tests {
         let Cmd::Local(args) = cli.cmd else {
             panic!("not `local`: {:?}", cli.cmd);
         };
-        local_options(&args)
+        local_options(&args, None)
+    }
+
+    fn args(flags: &[&str]) -> super::LocalArgs {
+        let cli = Cli::try_parse_from(["merod", "local"].iter().chain(flags)).unwrap();
+        let Cmd::Local(args) = cli.cmd else {
+            panic!("not `local`: {:?}", cli.cmd);
+        };
+        args
+    }
+
+    /// `--job-nodes` founds a new cluster with a seed kept owner-only in its directory, the same
+    /// one on every restart; a cluster kept without one takes no job node.
+    #[test]
+    fn job_nodes_found_the_cluster_with_an_operator_key_kept_in_its_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c");
+        let dir_flag = path.to_str().unwrap();
+        let none = super::local_operator_seed(&args(&["--dir", dir_flag]), false).unwrap();
+        assert_eq!(none, None, "no job nodes, no operator");
+
+        let refused =
+            super::local_operator_seed(&args(&["--dir", dir_flag, "--job-nodes", "1"]), true)
+                .unwrap_err()
+                .to_string();
+        assert!(refused.contains("--fresh"), "{refused}");
+
+        let job = args(&["--dir", dir_flag, "--job-nodes", "1"]);
+        let seed = super::local_operator_seed(&job, false).unwrap().unwrap();
+        assert_eq!(options(&["--job-nodes", "1"]).job_nodes, 1);
+        let again = super::local_operator_seed(&args(&["--dir", dir_flag]), true).unwrap();
+        assert_eq!(
+            again,
+            Some(seed),
+            "a restart keeps the key genesis recorded"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(path.join("operator.key"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o077, 0, "owner-only");
+        }
     }
 
     /// `merod local` takes `merod run`'s snapshot flags: left out, the log's

@@ -85,6 +85,7 @@ impl SignUpLimit {
 /// cluster's policy and which invites it takes, so a frontend shows "invite
 /// only" instead of failing at the end of a passkey ceremony.
 async fn sign_up_public(State(node): State<Arc<Node>>) -> ApiResult<Json<SignUpPublic>> {
+    // As this node has it when it cannot catch up: refuses nobody, and answers without a majority.
     node.sys_fresh().await;
     Ok(Json(SignUpPublic {
         state: node.sys(|s| sign_up_json(s.governance().sign_up)),
@@ -526,6 +527,7 @@ async fn sign_up_invite_list(
     let (limit, after) = (q.limit()?, q.after()?);
     if operator(&node, &headers).is_err() {
         let p = signed_in(&node, &headers).await?;
+        p.unbound()?;
         p.beyond_instance(&node)?;
         let account = p.account()?;
         let _caught_up = node.sys_fresh().await;

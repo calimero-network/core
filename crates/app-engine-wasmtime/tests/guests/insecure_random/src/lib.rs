@@ -8,7 +8,7 @@ wit_bindgen::generate!({
         package test:insecure-random;
 
         world insecure-random {
-            include calimero:app/app@1.1.0;
+            include calimero:app/app@1.1.1;
             import wasi:random/insecure@0.2.12;
         }
     "#,
@@ -17,7 +17,7 @@ wit_bindgen::generate!({
     generate_all,
 });
 
-const ABI_JSON: &[u8] = br#"{"abiVersion":1,"world":"calimero:app@1.1.0","methods":{"roll":{"kind":"call"}}}"#;
+const ABI_JSON: &[u8] = br#"{"abiVersion":1,"world":"calimero:app@1.1.1","methods":{"roll":{"kind":"call"}}}"#;
 
 #[link_section = "calimero:abi"]
 #[used]

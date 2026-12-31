@@ -3,15 +3,20 @@ visitors, xcall, presence, transfer and move, usage and storage figures."""
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import json
+import socket
 import time
+import urllib.error
+import urllib.request
 import uuid
 
 import ed25519_sign
 from rv2 import HttpError, items
 from upgrade_deep import (VOLATILE, _http, DeepCase, Failed, anyone, check, decision, decisions, eq, events, host,
-                          hosts, install, join, kv_wasm, new_org, ops, people, person, same_decisions, same_read, scrub, snap,
-                          subset, team_id, until)
+                          hosts, install, into_new_org, join, kv_component, kv_wasm, new_org, ops, pack, people, person,
+                          same_decisions, same_read, scrub, snap, subset, team_id, until)
 from upgrade_deep import OLD_RUN_TRIES, _retry_after, _timed_out, not_covered, release_key
 from upgrade_path import case
 
@@ -168,6 +173,91 @@ class RingReplay(NodeKeyReplay):
     def populate(self, w):
         until("the cluster version brings ringReplayEvents", lambda: check(_ring_gate_on(w), "not yet"), timeout=120)
         return super().populate(w)
+
+
+EVENT_BYTES = "1.0.14"  # the cluster version that brings `Feature::EventByteBudget`
+EVENT_LIMIT = 8 * 1024 * 1024
+
+
+@case
+class EventRingBytes(DeepCase):
+    name = "event-ring-bytes"
+    since = "1.0.0-rc.42"
+    group = "event-ring-bytes"
+    area = "Apps"
+    seeds = "10 MB of events in one app, which a release without the byte limit keeps whole"
+    verifies = ("every event is still served while a node of a release without the limit is in the cluster; the "
+                "writes after the cluster version brings `eventByteBudget` leave the newest 8 MiB on every node alike, "
+                "and a subscriber asking for the rest is told `events-reset` first")
+    FILLS, EACH = 22, 30
+    WRITES_TO_TRIM = 180  # a write counts or drops 64 KiB of an old ring
+
+    def populate(self, w):
+        yuri = person(w, "yuri")
+        s = {"app": yuri.deploy(kv_wasm(w), "event-ring-bytes")}
+        for n in range(self.FILLS):
+            # A key of the caller's own: a `node:` key's receipt would hold the events past the limit.
+            self.write(yuri, s, "fill", {"n": self.EACH, "size": 15_000}, f"fill-{n}")
+        self.tell(yuri, s, "seeded")
+        s["whole"] = not self.limited(w)
+        return s
+
+    def limited(self, w):
+        version = ops(w, "GET", "ops/placement")["clusterVersion"] or "0.0.0"
+        return release_key(version) >= release_key(EVENT_BYTES)
+
+    def write(self, yuri, s, method, args, key):
+        for attempt in range(OLD_RUN_TRIES):
+            try:
+                return yuri.http("POST", f"apps/{s['app']}/intents", {"method": method, "args": args, "idempotencyKey": key})
+            except HttpError as e:
+                if not _timed_out(e) or attempt == OLD_RUN_TRIES - 1:
+                    raise
+                time.sleep(_retry_after(e))
+
+    def tell(self, yuri, s, text):
+        s["newest"] = self.write(yuri, s, "tell", {"to": "all", "text": text}, f"tell-{text}")["index"]
+        s["told"] = s.get("told", 0) + 1
+
+    def check(self, w, s):
+        yuri = person(w, "yuri")
+        for n in w.members():
+            newest = until(f"node {n} has the newest event", lambda n=n: self.newest(yuri, s, n), timeout=30)
+            check("text" in newest[0], f"the newest event through node {n}: {newest}")
+            if s["whole"]:
+                want = self.FILLS * self.EACH + s["told"]
+                got = events(yuri, s["app"], 0, want, node=n)
+                check(len(got) == want and {} not in got, f"every event through node {n}: {len(got)}, want {want}")
+
+    def newest(self, yuri, s, n):
+        got = events(yuri, s["app"], s["newest"], 1, node=n, timeout=5)
+        check(got, "not yet")
+        return got
+
+    def during_mix(self, w, s):
+        self.tell(person(w, "yuri"), s, "mixed")
+        s["whole"] = s["whole"] and not self.limited(w)
+        self.check(w, s)
+
+    def exercise(self, w, s):
+        until("the cluster version brings eventByteBudget", lambda: check(self.limited(w), "not yet"), timeout=120)
+        yuri = person(w, "yuri")
+        s["whole"] = False
+        for n in range(self.WRITES_TO_TRIM):
+            self.tell(yuri, s, f"more-{n}")
+        self.tell(yuri, s, "limited")
+        self.check(w, s)
+        first = None
+        for n in w.members():
+            # The stream stays open, so a read ends at the newest event; 8 MiB takes a while under load.
+            got = events(yuri, s["app"], 0, self.FILLS * self.EACH + s["told"], node=n, timeout=30,
+                         last={"text": "limited"})
+            eq(got[-1], {"text": "limited"}, f"the last event through node {n}")
+            eq(got[0], {}, f"the first frame through node {n} is events-reset")
+            size = sum(len(json.dumps(e)) for e in got)
+            check(EVENT_LIMIT * 0.9 < size <= EVENT_LIMIT, f"{size} bytes of events through node {n}")
+            first = first or got
+            check(got == first, f"node {n} serves the same events as the others")
 
 
 @case
@@ -448,6 +538,188 @@ class PublicLinks(DeepCase):
         s["listed"] = items(scrub(pella.get(f"apps/{s['app']}/public-links")), "links")
 
 
+def visitor_texts(w, v: Visitor, app, node, timeout=4.0):
+    """The `text` of every `Told` event visitor `v` hears on `app`'s `/events` stream from index 0
+    through `node`, read for `timeout` seconds."""
+    req = urllib.request.Request(w.fleet.url(node) + f"apps/{app}/events?from=0")
+    req.add_header("authorization", f"Bearer {v.bearer()}")
+    out = []
+    deadline = time.time() + timeout
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            for raw in r:
+                line = raw.decode(errors="replace").rstrip("\r\n")
+                if line.startswith("data:"):
+                    out.append(json.loads(line[5:].strip()).get("text"))
+                if time.time() > deadline:
+                    break
+    except (socket.timeout, TimeoutError):
+        pass
+    except urllib.error.HTTPError as e:
+        raise HttpError(e.code, e.read().decode(errors="replace")) from None
+    return out
+
+
+VISITOR_EVENTS = "com.test.visitor-events"
+
+
+@case
+class VisitorEvents(DeepCase):
+    name = "visitor-events"
+    area = "Apps"
+    since = "1.0.3"
+    seeds = ("an instance of a release declaring `visitors.events` with a public link; its member addressed one "
+             "event to one visitor's key (`visitors` audience, logged once the cluster brings `visitorEvents`), "
+             "one to another visitor and one to everyone, and the first visitor's own call emitted a `caller` event")
+    verifies = ("each visitor's `/events` replay from index 0 through every node: its own events only, never "
+                "`all` or the other visitor's; on the new release another event addressed to the first visitor "
+                "extends its replay")
+
+    def populate(self, w):
+        vesna = person(w, "vesna")
+        mpk = pack(vesna, w, VISITOR_EVENTS, "1.0.0", kv_component(w, "visitor-events", self.since),
+                   {"visitors": {"events": True}})
+        package, version = w.registry.publish(mpk)
+        vesna.raw("post", "packages/install", {"package": package, "version": version})
+        org = new_org(vesna, "Visitor Events Org")
+        app = vesna.raw("post", "apps", {"name": "listeners", "package": package, "version": version,
+                                        "org": org})["appId"]
+        made = vesna.raw("post", f"apps/{app}/public-links", {"label": "Listeners", "ratePerMinute": 60})
+        one, two = Visitor(made["token"], 1), Visitor(made["token"], 2)
+        # The rolled cluster logs the version that brings `visitorEvents` within seconds.
+        until("an event addressed to a visitor is taken",
+              lambda: vesna.call(app, "tell", {"to": f"visitors:{one.key}", "text": "for one"}), 60)
+        vesna.call(app, "tell", {"to": f"visitors:{two.key}", "text": "for two"})
+        vesna.call(app, "tell", {"to": "all", "text": "everyone"})
+        one.call(w, app, "tellPublic", {"to": "caller", "text": "mine"}, w.members()[0])
+        return {"app": app, "token": made["token"], "heard": {"1": ["for one", "mine"], "2": ["for two"]}}
+
+    def check(self, w, s):
+        for seed, texts in s["heard"].items():
+            v = Visitor(s["token"], int(seed))
+            for n in w.members():
+                until(f"visitor {seed}'s events through node {n}",
+                      lambda v=v, n=n, texts=texts: eq(visitor_texts(w, v, s["app"], n), texts, "what it hears"))
+
+    def exercise(self, w, s):
+        vesna = person(w, "vesna")
+        one = Visitor(s["token"], 1)
+        vesna.call(s["app"], "tell", {"to": f"visitors:{one.key}", "text": "again"})
+        s["heard"]["1"].append("again")
+
+
+VISITOR_BODIES = "com.test.visitor-bodies"
+
+
+def visitor_body(owner, w, v: Visitor, app, data: bytes, node=None):
+    """`data` as the byte body visitor `v` sends to the kv fixture's `putVisitorBody`, which keeps
+    it; the file's id ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors))."""
+    h = {"idempotency-key": f"upgrade-{uuid.uuid4().hex}",
+         "x-calimero-args": base64.urlsafe_b64encode(json.dumps({"keep": True}).encode()).rstrip(b"=").decode()}
+    answer = owner.a.raw_bytes("POST", f"apps/{app}/methods/putVisitorBody", data, key=v.bearer(), node=node,
+                             headers=h)
+    file_id, who = (answer or {}).get("result", " ").split(" ", 1)
+    eq(who, v.name(), "the body's sender, as the app sees it")
+    return file_id
+
+
+@case
+class VisitorBodies(DeepCase):
+    name = "visitor-bodies"
+    area = "Apps"
+    since = "1.0.3"
+    seeds = ("an instance of a release declaring `visitors.bodies`; a public link made with `maxBodyBytes` (logged "
+             "once the cluster brings `visitorBodies`) and one whose `maxBodyBytes` was set later "
+             "(`SetPublicLinkBodies`); a visitor of each sent a byte body the method kept (`CallBody::visitor`)")
+    verifies = ("each link's `maxBodyBytes` as its owner lists it; each kept file's size and hash, as its owner "
+                "reads it through every node; on the new release a visitor sends another body through each link")
+
+    def populate(self, w):
+        bodo = person(w, "bodo")
+        mpk = pack(bodo, w, VISITOR_BODIES, "1.0.0", kv_component(w, "visitor-bodies", self.since),
+                   {"visitors": {"bodies": True}})
+        package, version = w.registry.publish(mpk)
+        bodo.raw("post", "packages/install", {"package": package, "version": version})
+        org = new_org(bodo, "Visitor Bodies Org")
+        app = bodo.raw("post", "apps", {"name": "intake", "package": package, "version": version,
+                                       "org": org})["appId"]
+        # The rolled cluster logs the version that brings `visitorBodies` within seconds.
+        made = until("a link that takes bodies is made",
+                     lambda: bodo.raw("post", f"apps/{app}/public-links",
+                                      {"label": "Intake", "maxBodyBytes": 65536}), 60)
+        later = bodo.raw("post", f"apps/{app}/public-links", {"label": "Later"})
+        bodo.raw("post", f"apps/{app}/public-links/{later['link']}", {"maxBodyBytes": 4096})
+        s = {"app": app, "tokens": [made["token"], later["token"]],
+             "limits": {made["link"]: 65536, later["link"]: 4096}, "files": {}}
+        for seed, token in enumerate(s["tokens"], start=1):
+            self._send(w, s, Visitor(token, seed), f"from visitor {seed}".encode() * 32)
+        return s
+
+    def _send(self, w, s, v, data):
+        file_id = visitor_body(person(w, "bodo"), w, v, s["app"], data, node=w.members()[0])
+        s["files"][file_id] = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+    def check(self, w, s):
+        bodo = person(w, "bodo")
+        listed = items(scrub(bodo.get(f"apps/{s['app']}/public-links")), "links")
+        eq({x["link"]: x.get("maxBodyBytes") for x in listed}, s["limits"], "each link's maxBodyBytes")
+        for file_id, info in s["files"].items():
+            for n in w.members():
+                eq(bodo.a.file_info(s["app"], file_id, node=n), info, f"the visitor's file through node {n}")
+
+    def exercise(self, w, s):
+        for seed, token in enumerate(s["tokens"], start=1):
+            self._send(w, s, Visitor(token, seed + 10), f"again from {seed}".encode() * 16)
+
+
+@case
+class EmbedSites(DeepCase):
+    name = "embed-sites"
+    area = "Apps"
+    since = "1.0.13"
+    seeds = ("an instance whose owner named two websites that may frame its marked pages (`SetEmbedSites`, logged "
+             "once the cluster brings `embedSites`), one whose list was named then emptied, and an organization that "
+             "switched embedding off (`allowEmbedding`)")
+    verifies = ("each instance's `embedSites` as `GET /apps/{app}/embed-sites` and its record answer them, with "
+                "its organization's `allowEmbedding`; on the new release the owner names another list and the "
+                "organization switches embedding back on")
+
+    SITES = ["https://shop.example.com", "https://*.example.org"]
+
+    def populate(self, w):
+        ella = person(w, "ella")
+        on, off = new_org(ella, "Embedding Org"), new_org(ella, "No Embedding Org")
+        framed = ella.deploy(kv_wasm(w), "framed", org=on)
+        emptied = ella.deploy(kv_wasm(w), "emptied", org=off)
+        # The rolled cluster logs the version that brings `embedSites` within seconds.
+        until("an instance's websites are named",
+              lambda: ella.raw("put", f"apps/{framed}/embed-sites", {"sites": self.SITES}), 60)
+        ella.raw("put", f"apps/{emptied}/embed-sites", {"sites": self.SITES[:1]})
+        ella.raw("put", f"apps/{emptied}/embed-sites", {"sites": []})
+        ella.raw("post", f"orgs/{off}/settings", {"allowEmbedding": False})
+        return {"apps": {framed: {"sites": self.SITES, "allowEmbedding": True},
+                         emptied: {"sites": [], "allowEmbedding": False}},
+                "orgs": {on: True, off: False}}
+
+    def check(self, w, s):
+        ella = person(w, "ella")
+        for app, want in s["apps"].items():
+            eq(ella.get(f"apps/{app}/embed-sites"), want, f"{app}'s embed sites")
+            eq(ella.get(f"apps/{app}").get("embedSites", []), want["sites"], f"{app}'s record")
+        for org, allowed in s["orgs"].items():
+            eq(ella.get(f"orgs/{org}").get("allowEmbedding"), allowed, f"{org}'s allowEmbedding")
+
+    def exercise(self, w, s):
+        ella = person(w, "ella")
+        framed, emptied = list(s["apps"])
+        ella.raw("put", f"apps/{framed}/embed-sites", {"sites": ["https://new.example.com"]})
+        s["apps"][framed]["sites"] = ["https://new.example.com"]
+        off = next(org for org, allowed in s["orgs"].items() if not allowed)
+        ella.raw("post", f"orgs/{off}/settings", {"allowEmbedding": True})
+        s["orgs"][off] = True
+        s["apps"][emptied]["allowEmbedding"] = True
+
+
 def _xcalls(w, s, node=None):
     """`GET /apps/{a}/xcalls`, from a node that holds the app (only one answers it)."""
     return scrub(person(w, "xan").get(f"apps/{s['a']}/xcalls", node=node or host(w, s["a"])))
@@ -596,7 +868,7 @@ class TransferMove(DeepCase):
         join(tess, src, mae)
         moved = tess.deploy(kv_wasm(w), "moved", org=src)
         mae.call(moved, "set", {"key": "k", "value": "moved"})
-        tess.raw("post", f"apps/{moved}/move", {"toOrg": dst, "bringMembers": True})
+        into_new_org(lambda: tess.raw("post", f"apps/{moved}/move", {"toOrg": dst, "bringMembers": True}))
         s = {"given": given, "moved": moved, "src": src, "dst": dst, "owner": "ted"}
         s["records"] = {"given": snap(ted, f"apps/{given}"), "moved": snap(tess, f"apps/{moved}")}
         eq(s["records"]["moved"].get("org"), dst, "the moved app's organization")
@@ -675,6 +947,69 @@ class Usage(DeepCase):
         same_read(una, "auth/usage", s["me"], "the account's usage", USAGE_VOLATILE)
         same_read(una, f"orgs/{s['org']}/usage", s["org_usage"], "the organization's usage", USAGE_VOLATILE | {"apps"})
         subset(una.result(s["app"], "len"), 10, "the metered app")
+
+
+CALL_UNITS = "1.0.14"  # the cluster version that brings `Feature::CallUnits`
+
+
+@case
+class CallUnits(DeepCase):
+    name = "call-units"
+    since = "1.0.0-rc.42"
+    area = "Metering"
+    seeds = "an app with writes, whose usage book a release without call units keeps"
+    verifies = ("the book holds no `callUnits` while a node of a release without them is in the cluster; once the "
+                "cluster version brings `callUnits`, a small write adds one and a 20 KB write several, the same "
+                "through every node, and the runs counted before stay")
+
+    def populate(self, w):
+        umi = person(w, "umi")
+        s = {"app": umi.deploy(kv_wasm(w), "call-units")}
+        for i in range(3):
+            umi.call(s["app"], "set", {"key": f"k{i}", "value": "v"})
+        s["runs"], s["units"] = self.total(umi, s, w.members()[0])
+        return s
+
+    def total(self, umi, s, node):
+        book = umi.http("GET", f"apps/{s['app']}/usage", node=node)
+        days = [*book["days"], book["today"]]
+        return tuple(sum(int(d.get(f, "0")) for d in days) for f in ("runs", "callUnits"))
+
+    def on_every_node(self, w, s):
+        totals = {n: self.total(person(w, "umi"), s, n) for n in w.members()}
+        check(len(set(totals.values())) == 1, f"every node answers the same runs and call units: {totals}")
+        return next(iter(totals.values()))
+
+    def counted(self, w):
+        version = ops(w, "GET", "ops/placement")["clusterVersion"] or "0.0.0"
+        return release_key(version) >= release_key(CALL_UNITS)
+
+    def check(self, w, s):
+        runs, units = self.on_every_node(w, s)
+        check(runs >= s["runs"], f"runs shrank: {runs} < {s['runs']}")
+        check(units >= s["units"], f"call units shrank: {units} < {s['units']}")
+
+    def during_mix(self, w, s):
+        person(w, "umi").call(s["app"], "set", {"key": "mixed", "value": "v"})
+        runs, units = self.on_every_node(w, s)
+        check(runs > s["runs"], f"the write is a run: {runs} after {s['runs']}")
+        if not self.counted(w):
+            eq(units, 0, "call units while an old node is in the cluster")
+        s["runs"], s["units"] = runs, units
+
+    def exercise(self, w, s):
+        until("the cluster version brings callUnits", lambda: check(self.counted(w), "not yet"), timeout=120)
+        umi = person(w, "umi")
+        self.check(w, s)
+        before = self.on_every_node(w, s)
+        umi.call(s["app"], "set", {"key": "small", "value": "v"})
+        small = self.on_every_node(w, s)
+        eq(small, (before[0] + 1, before[1] + 1), "runs and call units after a small write")
+        umi.call(s["app"], "put", {"key": "large", "value": "v" * 20_000})
+        runs, units = self.on_every_node(w, s)
+        eq(runs, small[0] + 1, "runs after a large write")
+        check(units >= small[1] + 5, f"a 20 KB write is at least 5 units: {units - small[1]}")
+        s["runs"], s["units"] = runs, units
 
 
 # What no case in this file seeds yet, and why (the matrix lists it as not covered).
@@ -803,6 +1138,13 @@ not_covered("Apps", "The consent page's install sheet (`install`), update sheets
             "`an_install_sheet_shows_what_gets_created_and_where_data_can_go` (`consent_page/install.rs`) and "
             "`an_update_shows_its_class_and_takes_two_approvers_on_the_pages` (`consent_page/update_classes.rs`) "
             "cover them on one build")
+not_covered("Apps", "A public link that takes visitors' bodies made from an app's frontend on the consent page "
+            "(`createPublicLink { maxBodyBytes }`, the sheet stating the limit)",
+            "a page stores nothing of its own: a consent request lives in one node's memory for minutes, and "
+            "approving it runs `POST /apps/{app}/public-links`'s own function, which logs the same "
+            "`CreatePublicLink` with `maxBodyBytes` that the `visitor-bodies` case seeds and reads back. "
+            "`an_apps_frontend_makes_a_link_that_takes_visitors_bodies_on_the_page` "
+            "(`consent_page/public_links.rs`) covers the page on one build")
 not_covered("Apps", "A view's arguments held to `MAX_ARGS_BYTES` (`413 ARGS_TOO_LARGE` before it runs, as a call's)",
             "it adds a refusal of a request, not a stored shape: a view logs nothing, and the API refuses before any "
             "node runs it, so there is no data to carry across releases. "
@@ -844,3 +1186,11 @@ not_covered("Apps", "An action started by a delivered xcall (`env::start_action`
 not_covered("Apps", ("The TXT record that proves an origin's domain (`422 ORIGIN_NOT_PROVEN`)"),
             "the upgrade path runs `--dev` nodes, which ask for no proof; the check is the proposing node's and "
             "changes no stored data or entry, and `origin_proof.rs` (`tests/it`) covers it on one build")
+
+not_covered("Apps", "Visitors on the presence routes (`visitors.presence` in the manifest, since 1.0.3): a visitor's "
+            "entry members see, a member's entry addressed to visitors (`to`), and a visitor's snapshot and stream "
+            "of what is addressed to it",
+            "presence is node memory, never logged or stored, so a roll has nothing to carry (the `presence` case "
+            "says the same of a member's), and the routes refuse visitors (`409 FEATURE_NOT_ACTIVE`) until the "
+            "cluster version brings `visitorPresence`; the manifest field is read from the signed `.mpk`, never "
+            "recorded. `public_links::presence` (`tests/it`) covers it, the refusals included, on one build")

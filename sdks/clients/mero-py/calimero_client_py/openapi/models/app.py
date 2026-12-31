@@ -42,7 +42,8 @@ class App:
     declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST
     /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned`
     pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to
-    releases of that package, never one older than `floor`.
+    releases of that package, never one older than `floor`; `embedSites`: the websites its owner or an admin named that
+    may frame the pages its release marks (`PUT /apps/{app}/embed-sites`), absent while none.
 
         Attributes:
             app_id (str):
@@ -66,7 +67,9 @@ class App:
                 upgrade key that made it. `class` and `reasons`: what the update classifier said of it, judged again where it
                 applied (absent for a raw bundle and a failed upgrade); `approvedBy`: the first approver of a red update whose
                 policy asks for a second. `auto`: it applied on its own under the app's update policy (`by` is `policy:auto-
-                update`); `undo`: it undid the upgrade before it (`fromRelease` the release undone).
+                update`); `undo`: it undid the upgrade before it (`fromRelease` the release undone), with `useBackupSecrets`
+                where the restore point's secret values were chosen. `afterUndo`: on an upgrade that failed after an undo, when
+                that was and the release undone.
             owner_seen_at (Union[Unset, int]):
             deployment (Union[Unset, str]):
             release (Union[Unset, PackageRef]): One service of one package release: `service` is absent for a single-service
@@ -82,6 +85,10 @@ class App:
             egress_epoch (Union[Unset, int]):
             egress_off (Union[Unset, bool]):
             lineage (Union[Unset, AppLineage]):
+            moving (Union[Unset, str]):
+            replicas_epoch (Union[Unset, int]):
+            secrets_as_of (Union[Unset, int]):
+            embed_sites (Union[Unset, list[str]]):
     """
 
     app_id: str
@@ -119,6 +126,10 @@ class App:
     egress_epoch: Union[Unset, int] = UNSET
     egress_off: Union[Unset, bool] = UNSET
     lineage: Union[Unset, "AppLineage"] = UNSET
+    moving: Union[Unset, str] = UNSET
+    replicas_epoch: Union[Unset, int] = UNSET
+    secrets_as_of: Union[Unset, int] = UNSET
+    embed_sites: Union[Unset, list[str]] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -223,6 +234,16 @@ class App:
         if not isinstance(self.lineage, Unset):
             lineage = self.lineage.to_dict()
 
+        moving = self.moving
+
+        replicas_epoch = self.replicas_epoch
+
+        secrets_as_of = self.secrets_as_of
+
+        embed_sites: Union[Unset, list[str]] = UNSET
+        if not isinstance(self.embed_sites, Unset):
+            embed_sites = self.embed_sites
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -270,6 +291,14 @@ class App:
             field_dict["egressOff"] = egress_off
         if lineage is not UNSET:
             field_dict["lineage"] = lineage
+        if moving is not UNSET:
+            field_dict["moving"] = moving
+        if replicas_epoch is not UNSET:
+            field_dict["replicasEpoch"] = replicas_epoch
+        if secrets_as_of is not UNSET:
+            field_dict["secretsAsOf"] = secrets_as_of
+        if embed_sites is not UNSET:
+            field_dict["embedSites"] = embed_sites
 
         return field_dict
 
@@ -454,6 +483,14 @@ class App:
         else:
             lineage = AppLineage.from_dict(_lineage)
 
+        moving = d.pop("moving", UNSET)
+
+        replicas_epoch = d.pop("replicasEpoch", UNSET)
+
+        secrets_as_of = d.pop("secretsAsOf", UNSET)
+
+        embed_sites = cast(list[str], d.pop("embedSites", UNSET))
+
         app = cls(
             app_id=app_id,
             name=name,
@@ -481,6 +518,10 @@ class App:
             egress_epoch=egress_epoch,
             egress_off=egress_off,
             lineage=lineage,
+            moving=moving,
+            replicas_epoch=replicas_epoch,
+            secrets_as_of=secrets_as_of,
+            embed_sites=embed_sites,
         )
 
         app.additional_properties = d

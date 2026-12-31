@@ -32,7 +32,7 @@ subtle.workspace = true
 time.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["full"] }
-tokio-stream = { workspace = true, features = ["sync"] }
+tokio-stream.workspace = true
 tokio-util.workspace = true
 borsh.workspace = true
 tower-http = { workspace = true, features = ["cors"] }
@@ -91,6 +91,8 @@ rocksdb.workspace = true
 tracing-subscriber.workspace = true
 # The cluster scenario runner reads `cluster.settings` (TOML) and crate manifests.
 toml.workspace = true
+# Paused time.
+tokio = { workspace = true, features = ["test-util"] }
 rand_chacha.workspace = true
 # A TLS server signed by its own CA, for the peer client's extra roots (`peer_tls`).
 rcgen.workspace = true
@@ -132,6 +134,11 @@ harness = false
 # Not criterion: bytes on disk per billed byte of app state on a 3-node cluster.
 [[bench]]
 name = "state_on_disk"
+harness = false
+
+# Not criterion: the state column's SST bytes per billed byte for each app kind's records.
+[[bench]]
+name = "state_compression"
 harness = false
 
 [features]

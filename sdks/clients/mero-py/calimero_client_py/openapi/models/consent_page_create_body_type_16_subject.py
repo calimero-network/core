@@ -6,7 +6,7 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
-from typing import Union
+from typing import cast
 
 T = TypeVar("T", bound="ConsentPageCreateBodyType16Subject")
 
@@ -16,38 +16,26 @@ class ConsentPageCreateBodyType16Subject:
     """
     Attributes:
         org (str):
-        capabilities (int):
-        account (Union[Unset, str]):
-        team (Union[Unset, str]):
+        packages (list[str]):
     """
 
     org: str
-    capabilities: int
-    account: Union[Unset, str] = UNSET
-    team: Union[Unset, str] = UNSET
+    packages: list[str]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         org = self.org
 
-        capabilities = self.capabilities
-
-        account = self.account
-
-        team = self.team
+        packages = self.packages
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
                 "org": org,
-                "capabilities": capabilities,
+                "packages": packages,
             }
         )
-        if account is not UNSET:
-            field_dict["account"] = account
-        if team is not UNSET:
-            field_dict["team"] = team
 
         return field_dict
 
@@ -56,17 +44,11 @@ class ConsentPageCreateBodyType16Subject:
         d = dict(src_dict)
         org = d.pop("org")
 
-        capabilities = d.pop("capabilities")
-
-        account = d.pop("account", UNSET)
-
-        team = d.pop("team", UNSET)
+        packages = cast(list[str], d.pop("packages"))
 
         consent_page_create_body_type_16_subject = cls(
             org=org,
-            capabilities=capabilities,
-            account=account,
-            team=team,
+            packages=packages,
         )
 
         consent_page_create_body_type_16_subject.additional_properties = d

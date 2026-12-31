@@ -14,6 +14,8 @@ use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::attest::Mode;
 use calimero_node::{run, run_job, Config, JobConfig, Running, RunningJob};
 
+use crate::harness::poll;
+
 pub mod egress;
 pub mod paging;
 
@@ -113,6 +115,16 @@ pub async fn ops_signed_delete(
         .await
 }
 
+/// The operator's statement as a signer makes it now: it expires in a day.
+pub fn operator_statement(
+    subject: &str,
+    method: &str,
+    args: &serde_json::Value,
+) -> calimero_node::proof::Statement {
+    let expires = calimero_node::types::now_secs() + calimero_node::proof::OPERATOR_STATEMENT_SECS;
+    calimero_node::proof::Statement::for_operator(subject, method, args, expires)
+}
+
 /// The operator key's signature over `message`.
 pub fn operator_sign(message: &[u8]) -> Vec<u8> {
     use ed25519_dalek::Signer;
@@ -142,6 +154,7 @@ impl Cluster {
     }
 
     pub async fn start_with(n: u64, configure: impl Fn(&mut Config)) -> Self {
+        let deadline = tokio::time::Instant::now() + crate::harness::FORMS_WITHIN;
         // `free_port` hands the port back before a node binds it, so another test
         // can take it meanwhile: a cluster that loses that race starts again on
         // other ports, as `tests/harness/cluster.rs` does.
@@ -158,7 +171,7 @@ impl Cluster {
                 .enumerate()
                 .map(|(i, u)| (i as u64 + 1, u.clone()))
                 .collect();
-            let mut nodes = Vec::new();
+            let mut nodes: Vec<Option<Running>> = Vec::new();
             let mut dirs = Vec::new();
             let mut configs = Vec::new();
             // `c` keeps these apart from `harness::cluster_name`'s, whose counter is its own
@@ -192,6 +205,8 @@ impl Cluster {
                     metrics_listen: None,
                     replicas: 3,
                     backup_dir: Some(dir.path().join("backups")),
+                    backup_upload_state: None,
+                    backup_upload_url: None,
                     recovery_dir: Some(dir.path().join("recovery")),
                     recover_from: None,
                     restore_from: None,
@@ -201,6 +216,7 @@ impl Cluster {
                         election_max_ms: 1000,
                         snapshot_every: 200,
                         snapshot_scale_bytes: None,
+                        ordered_tags: calimero_node::component::records::as_tested(),
                         ..calimero_log::Config::default()
                     },
                     read_wait: Duration::from_secs(2),
@@ -235,7 +251,7 @@ impl Cluster {
                 };
                 configure(&mut config);
                 configs.push(config.clone());
-                match run(config).await {
+                match crate::harness::start_by(deadline, config, nodes.iter().flatten()).await {
                     Ok(r) => nodes.push(Some(r)),
                     Err(e) => {
                         failed = Some(e);
@@ -261,14 +277,7 @@ impl Cluster {
             configs,
             _dirs: dirs,
         };
-        // Wait for the system group to elect and every node to know them all.
-        crate::harness::poll::until(Duration::from_secs(30), "the cluster formed", || {
-            c.nodes
-                .iter()
-                .flatten()
-                .all(|r| r.node.sys(|s| s.fleet.nodes.len() == n as usize))
-        })
-        .await;
+        crate::harness::formed(deadline, c.nodes.iter().flatten(), n as usize).await;
         c
     }
 
@@ -287,6 +296,12 @@ impl Cluster {
         if let Some(r) = self.nodes[i].take() {
             r.stop().await;
         }
+    }
+
+    /// Stop node `i` as a crash does: its groups first, so it hands no lead on.
+    pub async fn crash(&mut self, i: usize) {
+        self.nodes[i].as_ref().unwrap().node.engine.shutdown().await;
+        self.stop(i).await;
     }
 
     /// Start node `i` again from its data directory, its configuration changed by `configure`.
@@ -330,6 +345,27 @@ impl Cluster {
     }
 }
 
+/// Hands the lead of organization `org`'s group on where node `i` has it: a write to the group waits
+/// until its leader applied root, so one made while `i` is behind on root must not be `i`'s.
+pub async fn another_leads_org(nodes: &[Option<Running>], i: usize, org: &str) {
+    let node = &nodes[i].as_ref().unwrap().node;
+    poll::eventually(poll::EVENTUALLY, "another node leads the group", || async {
+        // No copy here: one of its holders leads it.
+        let Some(group) = node.tenant_replica(org) else {
+            return Ok(());
+        };
+        let (status, me) = (group.status(), node.config.node_id);
+        if !status.is_leader && status.leader.is_some_and(|l| l != me) {
+            return Ok(());
+        }
+        if let Some(to) = status.voters.iter().find(|v| status.is_leader && **v != me) {
+            group.hand_lead_to(*to).await.map_err(|e| e.to_string())?;
+        }
+        Err(format!("{status:?}"))
+    })
+    .await;
+}
+
 /// The caller's own organization, as a person's was before sign-ups stopped making one:
 /// its only organization, else one made now ("Home").
 #[allow(dead_code, reason = "a helper each test binary uses or not")]
@@ -359,15 +395,55 @@ impl Cluster {
         }
     }
 
+    /// Deletes `segments` on every node, which store none they are given until
+    /// [`Cluster::keep_segments`]: an upload's late push or an entry's fetch would bring one back.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "a test drops the nodes' stored bytes directly, off any runtime path"
+    )]
+    pub fn forget_segments(&self, segments: &[String]) {
+        let nodes = || self.nodes.iter().flatten().map(|n| &n.node);
+        for n in nodes() {
+            calimero_node::testing::keep_no_segments(&n.config.data_dir, true);
+        }
+        for n in nodes() {
+            for h in segments {
+                n.engine.delete_segment(h).unwrap();
+            }
+        }
+    }
+
+    /// The nodes store the segments they are given again.
+    pub fn keep_segments(&self) {
+        for n in self.nodes.iter().flatten() {
+            calimero_node::testing::keep_no_segments(&n.node.config.data_dir, false);
+        }
+    }
+
     /// The applied index of `app` on node `i`.
     pub fn applied_on(&self, i: usize, app: &str) -> u64 {
         self.nodes[i]
             .as_ref()
             .unwrap()
             .node
-            .hosted(app)
+            .hosted_even_empty(app)
             .unwrap()
             .applied()
+    }
+
+    /// Waits until node `i` has applied what `app`'s leader has, and answers its index:
+    /// a call is answered once a majority holds it, which may leave node `i` out.
+    pub async fn caught_up_on(&self, i: usize, app: &str) -> u64 {
+        poll::found(
+            poll::EVENTUALLY,
+            &format!("node {i} applied what the leader has"),
+            || {
+                let target = self.applied_on(self.app_leader(app)?, app);
+                let group = self.nodes[i].as_ref()?.node.hosted(app)?;
+                Some(group.applied()).filter(|applied| *applied >= target)
+            },
+        )
+        .await
     }
 }
 
@@ -624,6 +700,7 @@ fn mpk_build(
         services: None,
         files,
         bytes,
+        visitors: None,
         recipes: Vec::new(),
         signature: None,
     };
@@ -735,6 +812,47 @@ fn a_free_port_is_below_the_range_the_os_gives_outgoing_connections() {
     }
 }
 
+// A cluster's later nodes bind their ports seconds after `free_port` chose them, and a
+// node that restarts frees its port for a while: a port handed out stays handed out.
+// (`restore::each_node_of_a_cluster_founded_again_holds_the_founders_state` lost node 2's
+// port to another test this way: `Address already in use`.)
+#[test]
+fn a_process_never_hands_out_one_port_twice() {
+    let ports: Vec<u16> = (0..500)
+        .map(|_| crate::harness::free_port_in(Some(3)))
+        .collect();
+    let distinct: std::collections::BTreeSet<u16> = ports.iter().copied().collect();
+    assert_eq!(distinct.len(), ports.len(), "a port was handed out twice");
+}
+
+// nextest runs each test in a process of its own, numbered by its slot: two slots never
+// choose among the same ports, so no other test's process can take one meanwhile.
+#[test]
+fn two_tests_running_at_once_choose_among_different_ports() {
+    use crate::harness::{free_port_in, ports_of, PORTS_FROM};
+    for slot in 0..20 {
+        let ports = ports_of(Some(slot));
+        assert!(
+            PORTS_FROM <= ports.start && ports.end <= 32_768,
+            "{slot}: {ports:?}"
+        );
+        for other in 0..slot {
+            let theirs = ports_of(Some(other));
+            assert!(
+                ports.end <= theirs.start || theirs.end <= ports.start,
+                "{slot} and {other}"
+            );
+        }
+        for _ in 0..10 {
+            let port = free_port_in(Some(slot));
+            assert!(
+                ports.contains(&port),
+                "slot {slot} was handed {port}, outside {ports:?}"
+            );
+        }
+    }
+}
+
 /// The node's refusal as `(status, code)`.
 pub fn code(e: &calimero_client::Error) -> (u16, String) {
     match e {
@@ -762,6 +880,34 @@ pub fn stream(len: usize, seed: u64) -> Vec<u8> {
     out
 }
 
+/// The call units in `app`'s usage book, as its `owner` reads them, and the nodes' counters
+/// summed by kind.
+pub async fn call_units(c: &Cluster, owner: &Client, app: &str) -> (u64, BTreeMap<String, u64>) {
+    let usage = owner.apps().usage(app).await.map(wire).unwrap();
+    let days = usage["days"].as_array().unwrap().iter();
+    let units = days
+        .chain([&usage["today"]])
+        .filter_map(|d| d["callUnits"].as_str())
+        .map(|n| n.parse::<u64>().unwrap())
+        .sum();
+    let mut kinds = BTreeMap::new();
+    for i in (0..c.nodes.len()).filter(|i| c.nodes[*i].is_some()) {
+        let ops = c.client(i);
+        ops.use_api_key("ops-secret").await;
+        let text = ops.ops().metrics().await.unwrap();
+        let ours = text.lines().filter(|l| {
+            l.starts_with("calimero_app_call_units_total{") && l.contains(&format!("app=\"{app}\""))
+        });
+        for line in ours {
+            let kind = line.split("kind=\"").nth(1).unwrap();
+            let kind = kind.split('"').next().unwrap().to_owned();
+            let n: u64 = line.rsplit(' ').next().unwrap().parse().unwrap();
+            *kinds.entry(kind).or_default() += n;
+        }
+    }
+    (units, kinds)
+}
+
 /// Reads the rest of `resp`: its bytes and whether the body ended without an error.
 pub async fn drain(mut resp: reqwest::Response) -> (usize, bool) {
     let mut bytes = 0;
@@ -771,6 +917,45 @@ pub async fn drain(mut resp: reqwest::Response) -> (usize, bool) {
             Ok(None) => return (bytes, true),
             Err(_) => return (bytes, false),
         }
+    }
+}
+
+/// The record of an upgrade of `app` to `version` of its package by its owner, whose passkey `pk`
+/// is, with a restore point without a file: logged, it runs nothing on the app's group.
+pub fn upgrade_only_recorded(
+    node: &calimero_node::node::Node,
+    app: &str,
+    version: &str,
+    pk: &mut SoftAuthenticator,
+) -> calimero_node::system::SystemCmd {
+    let record = node.sys(|s| s.apps.records[app].clone());
+    let mut to = record.release.unwrap();
+    to.version = version.to_owned();
+    let (bundle, compute_bundle) = node.sys(|s| {
+        let v = &s.packages.records[&to.package].versions[version];
+        (v.app_parts()[""].clone(), v.compute.get("").cloned())
+    });
+    let args = serde_json::json!({ "bundle": bundle });
+    let statement = calimero_node::proof::Statement::new(app, "__upgrade", &args);
+    let consent = calimero_node::proof::Consent {
+        assertion: pk.assert(&statement.challenge().unwrap()),
+        statement,
+        at: 0,
+    };
+    calimero_node::system::SystemCmd::UpgradeApp {
+        app_id: app.to_owned(),
+        bundle,
+        compute_bundle,
+        by_operator: false,
+        actor: record.owner,
+        at: calimero_node::types::now_secs(),
+        run: None,
+        consent: serde_json::to_value(consent).unwrap(),
+        release: Some(to),
+        class: None,
+        auto: false,
+        restore_point: Some(calimero_node::types::TakenRestorePoint::default()),
+        group: None,
     }
 }
 
@@ -820,4 +1005,44 @@ pub fn run_error(run: &serde_json::Value, app: &str) -> serde_json::Value {
         .as_array()
         .and_then(|items| items.iter().find(|i| i["app"] == app))
         .map_or(serde_json::Value::Null, |i| i["error"].clone())
+}
+
+/// Cut `g`'s log on its node through `index`, so a replica behind it needs a snapshot.
+pub async fn cut_log<M: calimero_log::Machine>(g: &calimero_log::Group<M>, index: u64) {
+    assert!(g.wait_applied(index, Duration::from_secs(10)).await);
+    let within = Duration::from_secs(30);
+    g.snapshot_through(index, within).await.unwrap();
+    g.purge_log_through(index, within).await.unwrap();
+}
+
+/// Reads the state of `g`, which holds up an install as it begins to take that state's place, until
+/// the answer is called.
+pub fn read_until_told(
+    g: std::sync::Arc<calimero_log::Group<calimero_node::app::AppMachine>>,
+) -> impl FnOnce() {
+    let (end, ended) = std::sync::mpsc::channel::<()>();
+    let (reads, reading) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        g.read_local(|_, _| {
+            reads.send(()).unwrap();
+            let _dropped = ended.recv();
+        });
+    });
+    reading.recv().unwrap();
+    move || {
+        drop(end);
+        reader.join().unwrap();
+    }
+}
+
+/// `client`, using the API key `body` asks for, which `person` approves with `pk`.
+pub async fn with_key(
+    client: Client,
+    person: &Client,
+    pk: &mut SoftAuthenticator,
+    body: serde_json::Value,
+) -> Client {
+    let made = person.auth().apikey_create(typed(body), Some(pk)).await;
+    client.use_api_key(&made.unwrap().key).await;
+    client
 }

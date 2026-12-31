@@ -132,6 +132,31 @@ meroctl instance presence stream my-doc --limit 10
 Rust: `client.apps().presence_publish(..)`, `presence_get(..)` and
 `Client::presence_stream(app)`, which yields `(id, kind, data)`.
 
+## Visitors
+
+A public link's visitors (mero-js `useVisitor`) take part when the release
+declares it in its crate's `Cargo.toml`:
+
+```toml
+[package.metadata.calimero.visitors]
+presence = true
+```
+
+A visitor then publishes with the same call; members see its entry as
+`{ account: "visitor:<key>", device: "link:<link>" }`, and no other visitor
+does. A member answers one visitor by addressing an entry to its key (`to`, at
+most 16 keys), which that visitor's `presence_get` and stream show, as every
+member's do; a visitor sees nothing else:
+
+```json
+POST /apps/{app}/presence
+{ "seq": 4, "state": "7479706967", "to": ["<visitor key, 64 hex>"] }
+```
+
+Without the declaration, or on a cluster not yet on 1.0.3, the routes refuse a
+visitor (`403 VISITOR_ONLY`, `409 FEATURE_NOT_ACTIVE`). The rules and limits are
+in [Visitors](/protocol/presence/#visitors).
+
 ## Limits
 
 | Limit | Value | What happens past it |
@@ -143,9 +168,9 @@ Rust: `client.apps().presence_publish(..)`, `presence_get(..)` and
 | Event and presence streams per account per node (`MAX_EVENT_STREAMS_PER_ACCOUNT`) | 64, sessions and API keys together | `429 RATE_LIMITED`: close one or try another node |
 | Event and presence streams per app per node (`MAX_EVENT_STREAMS_PER_APP`) | 1,024 | `429 RATE_LIMITED`: try another node or later |
 
-The stream holds a short buffer per app (256 changes). A client too slow to
-read it loses the changes it missed without a sign, so reconnect (a new
-`snapshot`) when a view looks stale, and on any disconnect.
+The stream holds a short buffer per app (256 changes).
+A client too slow to read it gets a new `snapshot` in place of the changes it missed, so replace the whole view on every `snapshot`, as above.
+When the stream ends, open it again; it starts with a new snapshot.
 
 <Aside type="caution">
   Presence is best effort and unverified history: it is not in any log or

@@ -64,7 +64,7 @@ fn abi_of_reads_a_compute_components_abi_without_compiling_it() {
     assert_eq!(engine.compiles(), 0, "read without compiling");
     let prepared = engine.prepare("probe", &component).expect("prepare");
     assert_eq!(engine.compiles(), 1);
-    assert_eq!(abi, prepared.abi);
+    assert_eq!(abi, *prepared.abi);
 
     let err = engine.abi_of(&guest("compute_runs")).unwrap_err();
     assert!(matches!(err, PrepareError::ForbiddenImport(_)), "{err:?}");
@@ -141,7 +141,7 @@ fn each_engine_refuses_an_abi_of_the_other_world() {
     });
     let compute_abi = json!({
         "abiVersion": 1,
-        "world": "calimero:app/compute@1.1.0",
+        "world": "calimero:app/compute@1.1.1",
         "methods": {},
     });
     let job = calimero_app_build::with_abi(&guest("compute_probe"), &plain).expect("patch");

@@ -28,14 +28,14 @@ Changing a number is a change to this page, to `MIN_DEPRECATION_RELEASES` and `M
 
 | Surface | Version now | Where it is declared | Who reads it |
 | --- | --- | --- | --- |
-| Node release (`merod`, `meroctl`, the SDK) | `1.0.0`, cut `1.0.0-rc.47` | the release `X.Y.Z` in `[workspace.metadata.workspaces] version` in `Cargo.toml`; each cut is named `X.Y.Z-rc.N` by `release.yml` ([RELEASING.md](https://github.com/calimero-network/core/blob/master/RELEASING.md#how-a-release-is-cut)); `--version` prints the cut as build metadata, `1.0.0+rc.47` | mdma (`release_compat`), the attestation (`--min-release`), a bundle's `minRuntimeVersion` |
-| App world (WIT) | `calimero:app@1.1.0` | `crates/app-wit/wit/calimero-app.wit` | The engine: a component importing `calimero:app/*@1.1.z` with `z` up to the world's links, or `calimero:app/*@1.0.z` up to `1.0.8` except `rebuild`; anything else is refused at install |
+| Node release (`merod`, `meroctl`, the SDK) | `1.0.0`, cut `1.0.0-rc.49` | the release `X.Y.Z` in `[workspace.metadata.workspaces] version` in `Cargo.toml`; each cut is named `X.Y.Z-rc.N` by `release.yml` ([RELEASING.md](https://github.com/calimero-network/core/blob/master/RELEASING.md#how-a-release-is-cut)); `--version` prints the cut as build metadata, `1.0.0+rc.48` | mdma (`release_compat`), the attestation (`--min-release`), a bundle's `minRuntimeVersion` |
+| App world (WIT) | `calimero:app@1.1.1` | `crates/app-wit/wit/calimero-app.wit` | The engine: a component importing `calimero:app/*@1.1.z` with `z` up to the world's links, or `calimero:app/*@1.0.z` up to `1.0.8` except `rebuild`; anything else is refused at install |
 | App ABI | `abiVersion` 1 | the SDK's `ABI_VERSION` (`crates/sdk-macros`), the host's `SUPPORTED_ABI_VERSIONS` (`crates/app-host`) | The host, when it loads a component's ABI |
 | App package (`.mpk`) | manifest `version` `1.0`, `minRuntimeVersion` | the bundle's `manifest.json` (`crates/bundle`) | The node at install: it refuses a package whose `minRuntimeVersion` is above its release |
 | Node API | none in the path | the routes of `crates/node/src/api.rs` and `api/`; deprecations in `crates/node/api-deprecations.toml` | mero-js, calimero-client-py, `meroctl`, app frontends |
 | Sealed channel and attestation | the envelope's version | `crates/sealed`, `crates/client/src/attest.rs` (mirrored by mero-js) | Every client and every peer |
 | Peer protocol | the node release | `/internal/*` and a job node's `/job/*` routes, Raft RPCs | The other nodes of a cluster, on this release or the one before |
-| Stored formats | store 1, snapshot 1, app entry 2, app files' segment list v2 (`calimero.file.segments.v2`) | `calimero_log::STORE_FORMAT`, `SNAPSHOT_FORMAT`, `component::ENTRY_FORMAT`, the file domain strings ([Storage schema](/protocol/storage/)) | The node that opens a data directory, installs a snapshot or applies an entry |
+| Stored formats | store 1 (2 on a node that keeps records in order), snapshot 1, app entry 2, app files' segment list v2 (`calimero.file.segments.v2`) | `calimero_log::STORE_FORMAT`, `SNAPSHOT_FORMAT`, `component::ENTRY_FORMAT`, the file domain strings ([Storage schema](/protocol/storage/)) | The node that opens a data directory, installs a snapshot or applies an entry |
 | Clients | mero-js `35.x`, calimero-client-py | their own repositories | Developers; `e2e.yml`'s `clients` job runs both against every PR's `merod` |
 | Operator tooling | mdma | `shared/mdma_common/release_compat.py` (`CUTOVERS`, `FEATURES`) | mdma, which refuses a rollout across a cutover |
 

@@ -488,8 +488,9 @@ async fn package_capabilities(
     Ok(Json(card))
 }
 
-/// Refuses, as apply refuses a missing one, an uninstall of releases `account` may not use:
-/// `version`, or with none, every release of `package`.
+/// Refuses, as apply refuses a missing one, an uninstall of `version`, or with none of `package`,
+/// where the account may use no such release. With none, apply takes every release root's mirror
+/// shows the account: `503` while it may use only some of them.
 async fn refuse_unusable(
     node: &Node,
     p: &Principal,
@@ -497,19 +498,18 @@ async fn refuse_unusable(
     version: Option<&str>,
 ) -> Result<String, ApiError> {
     let account = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
-    let refusal = node.sys(|s| {
-        if s.package_used(package, &account, false).is_none() {
-            return Some("no such package");
-        }
-        version
-            .is_some_and(|v| s.release_used(package, v, &account).is_none())
-            .then_some("no such version")
-    });
-    match refusal {
-        Some(why) => Err(crate::node::rejected(why)),
-        None => Ok(account),
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
+    // No command carries this standing, so the node judges it on the organizations as of now.
+    let taken = version.map_or(Releases::Shown, Releases::Named);
+    if node.package_used_now(package, taken, &account).await? {
+        return Ok(account);
     }
+    let other = (node.package_used_now(package, Releases::Any, &account)).await?;
+    Err(match version {
+        _ if !other => crate::node::rejected("no such package"),
+        Some(_) => crate::node::rejected("no such version"),
+        None => crate::node::behind(),
+    })
 }
 
 async fn package_uninstall(
@@ -606,7 +606,7 @@ async fn ops_package_get(
 ) -> ApiResult<Json<PackageVersions>> {
     let (limit, after) = (q.limit()?, q.after()?);
     operator(&node, &headers)?;
-    node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     package_page(
         &node,
         &package,
@@ -676,7 +676,7 @@ async fn org_publisher(
 ) -> ApiResult {
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     let (member, holds, generation) = node.sys_with_org(&org, |s, o| {
         (
             o.is_some_and(|o| o.role(&account).is_some()),
@@ -705,6 +705,8 @@ async fn org_publisher(
             "the proof is not that key's signature over this binding",
         ));
     }
+    // Before the passkey step-up: a `503` here must not use the approval up.
+    let standing = node.carried_standing(&org, &account, &[]).await?;
     let consent = consent(
         &node,
         &p,
@@ -722,6 +724,7 @@ async fn org_publisher(
             proof,
             actor: account,
             consent,
+            standing,
         })
         .await?,
     ))
@@ -801,7 +804,7 @@ async fn package_handover(
 ) -> ApiResult<Json<PackageHandover>> {
     let p = installer(&node, &headers).await?;
     let account = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     let state = handover_state(&node, &package, &account, false)
         .ok_or_else(|| ApiError::not_found("no such package"))?;
     let cluster = state.cluster.clone();
@@ -825,6 +828,24 @@ async fn package_handover(
             "the proofs are not the current key's and the new key's signatures over this handover",
         ));
     }
+    let governing = node.sys(|s| {
+        let org = s.publisher_for_package(&package, &state.signer_id);
+        org.cloned()
+    });
+    let standing = match governing {
+        Some(org) => {
+            // Judged here too: the command carries the standing once every node applies it.
+            let now = node.standing(&org, &[&account]).await?;
+            if !node.sys(|s| s.holds_approve_releases_at(now.as_deref(), &account)) {
+                let refused = crate::system::HANDOVER_NEEDS_APPROVE_RELEASES;
+                return Err(crate::node::rejected(refused));
+            }
+            now.filter(|_| {
+                node.feature_logged(crate::system::cluster_version::Feature::CarriedStandings)
+            })
+        }
+        None => None,
+    };
     let _done = node
         .sys_write(&SystemCmd::HandOverPackage {
             package: package.clone(),
@@ -834,6 +855,7 @@ async fn package_handover(
             proof,
             to_proof,
             actor: account.clone(),
+            standing,
         })
         .await?;
     node.sys_fresh().await;
@@ -931,7 +953,8 @@ pub(super) struct PackageList {
 }
 
 /// `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release,
-/// its signer, outbound prefixes, the origins its page may connect to, secrets, `uses` and ABI, as the consent page shows each side
+/// its signer, outbound prefixes, the origins its page may connect to, the pages other websites
+/// may frame, secrets, `uses` and ABI, as the consent page shows each side
 /// of an upgrade), and where an instance of it could send data (`null`: a member release is
 /// not installed here).
 #[derive(Debug, Serialize, Deserialize)]
@@ -950,6 +973,10 @@ pub(super) struct CapabilityCard {
     /// Left out when the release's page connects nowhere else, as a node before it sends it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     connect: Vec<String>,
+    /// The pages of its frontend other websites may frame (`frontend.embed`); left out when
+    /// it marks none, as a node before it sends it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    embed: Vec<String>,
     secret_bindings: Vec<String>,
     secrets: Value,
     uses: Value,

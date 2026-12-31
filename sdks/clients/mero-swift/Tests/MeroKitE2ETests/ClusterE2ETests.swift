@@ -125,6 +125,8 @@ final class ClusterE2ETests: XCTestCase {
         XCTAssertEqual(still["accountId"], mine["accountId"])
 
         try await alice.signOutEverywhere()
+        // Another node may serve it for the access lease (50 ms).
+        await pause()
         let error = await refusal { _ = try await laptop.auth.me() }
         XCTAssertEqual((error as? CalimeroError)?.status, 401, "\(String(describing: error))")
     }
@@ -150,6 +152,8 @@ final class ClusterE2ETests: XCTestCase {
 
         let otherId = try XCTUnwrap(other?["session"]?.stringValue)
         _ = try await laptop.auth.sessionRevoke(session: otherId)
+        // Another node may serve it for the access lease (50 ms).
+        await pause()
         let ended = await refusal { _ = try await phone.auth.me() }
         XCTAssertTrue(ended is LoginRequired, "\(String(describing: ended))")
         let again = await refusal { _ = try await laptop.auth.sessionRevoke(session: otherId) }

@@ -49,8 +49,8 @@ cargo test --manifest-path apps/compute-redact/Cargo.toml
 meroctl app build apps/compute-redact --out app.wasm --compute-out compute.wasm
 ```
 
-`tests/harness.rs` runs the real component for the roles.
-The harness runs no compute, so the queue and the runs' outcomes are tested in `src/lib.rs` with a fake starter, and the rules in `src/rules.rs`.
+`tests/harness.rs` runs the real component for the roles and for a job's life: it takes the runs a call started (`take_compute_starts`) and ends each one (`deliver_compute`), as a node's final would, so the preview, the parts and a failed part go through the real component.
+The queue's edge cases are tested in `src/lib.rs` with a fake starter, and the rules in `src/rules.rs`.
 
 ## Test the compute component alone
 

@@ -121,7 +121,7 @@ async fn require_admin(
 ) -> Result<(), ApiError> {
     // The org is in the body, so the relay never passes this route to a node holding a copy.
     let role = if node.reads_org_remotely(org) {
-        node.org_from_leader(org, &[account])
+        node.org_from_leader(org, &[account], true)
             .await
             .ok_or_else(|| ApiError::unavailable("no holder of the organization answered"))?
             .and_then(|o| o.role(account))

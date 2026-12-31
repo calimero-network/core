@@ -126,6 +126,23 @@ export function createRoutes(api: RouteClient) {
       egress: (args: operations['app_egress']['parameters']['path'], options?: MethodOptions): Promise<operations['app_egress']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"GET","path":"/apps/{app}/egress","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_egress']['responses'][200]['content']['application/json']>,
       /**
+       * The websites that may frame an instance's pages.
+       *
+       * `GET /apps/{app}/embed-sites` (`embed_sites_get`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      embedSitesGet: (args: operations['embed_sites_get']['parameters']['path'], options?: MethodOptions): Promise<operations['embed_sites_get']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/apps/{app}/embed-sites","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['embed_sites_get']['responses'][200]['content']['application/json']>,
+      /**
+       * Name the websites that may frame an instance's pages.
+       *
+       * `PUT /apps/{app}/embed-sites` (`embed_sites_set`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      embedSitesSet: (args: operations['embed_sites_set']['parameters']['path'] & operations['embed_sites_set']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['embed_sites_set']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"PUT","path":"/apps/{app}/embed-sites","pathParams":["app"],"query":[],"body":"fields","optionalBody":false,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['embed_sites_set']['responses'][200]['content']['application/json']>,
+      /**
        * Export the whole app.
        *
        * `POST /apps/{app}/export` (`export_app`). **Who:** an account holder (a passkey session not bound to an app's frontend).
@@ -146,10 +163,11 @@ export function createRoutes(api: RouteClient) {
        * Export one file of the app.
        *
        * `POST /apps/{app}/export/{reference}` (`export_ref`). **Who:** signed in (a session or an API key).
+       * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
-      exportRef: (args: operations['export_ref']['parameters']['path'], options?: MethodOptions): Promise<Blob> =>
-        route(api, {"method":"POST","path":"/apps/{app}/export/{reference}","pathParams":["app","reference"],"query":[],"body":"none","optionalBody":false,"reply":"bytes"}, args as unknown as Record<string, unknown>, options) as Promise<Blob>,
+      exportRef: (args: operations['export_ref']['parameters']['path'] & Partial<NonNullable<operations['export_ref']['requestBody']>['content']['application/json']>, options?: MethodOptions): Promise<Blob> =>
+        route(api, {"method":"POST","path":"/apps/{app}/export/{reference}","pathParams":["app","reference"],"query":[],"body":"fields","optionalBody":true,"reply":"bytes","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<Blob>,
       /**
        * One app.
        *
@@ -327,6 +345,15 @@ export function createRoutes(api: RouteClient) {
        */
       presencePublish: (args: operations['presence_publish']['parameters']['path'] & operations['presence_publish']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['presence_publish']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/apps/{app}/presence","pathParams":["app"],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['presence_publish']['responses'][200]['content']['application/json']>,
+      /**
+       * Set the bodies a public link takes.
+       *
+       * `POST /apps/{app}/public-links/{link}` (`public_link_bodies`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      publicLinkBodies: (args: operations['public_link_bodies']['parameters']['path'] & operations['public_link_bodies']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['public_link_bodies']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/apps/{app}/public-links/{link}","pathParams":["app","link"],"query":[],"body":"fields","optionalBody":false,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['public_link_bodies']['responses'][200]['content']['application/json']>,
       /**
        * Make a public link of an instance.
        *
@@ -665,6 +692,50 @@ export function createRoutes(api: RouteClient) {
       changeFinish: (args: operations['change_finish']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['change_finish']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/auth/changes/finish","pathParams":[],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['change_finish']['responses'][200]['content']['application/json']>,
       /**
+       * Accept a joint account.
+       *
+       * `POST /joint-accounts/{account}/accept` (`joint_accept`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      jointAccept: (args: operations['joint_accept']['parameters']['path'] & Partial<NonNullable<operations['joint_accept']['requestBody']>['content']['application/json']>, options?: MethodOptions): Promise<operations['joint_accept']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/joint-accounts/{account}/accept","pathParams":["account"],"query":[],"body":"fields","optionalBody":true,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['joint_accept']['responses'][200]['content']['application/json']>,
+      /**
+       * Approve a waiting action.
+       *
+       * `POST /joint-accounts/{account}/approve` (`joint_approve`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      jointApprove: (args: operations['joint_approve']['parameters']['path'] & operations['joint_approve']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['joint_approve']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/joint-accounts/{account}/approve","pathParams":["account"],"query":[],"body":"fields","optionalBody":false,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['joint_approve']['responses'][200]['content']['application/json']>,
+      /**
+       * Make a joint account.
+       *
+       * `POST /joint-accounts` (`joint_create`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      jointCreate: (args: operations['joint_create']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['joint_create']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/joint-accounts","pathParams":[],"query":[],"body":"fields","optionalBody":false,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['joint_create']['responses'][200]['content']['application/json']>,
+      /**
+       * Your joint accounts.
+       *
+       * `GET /joint-accounts` (`joint_list`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      jointList: (args: Record<string, never> = {}, options?: MethodOptions): Promise<operations['joint_list']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/joint-accounts","pathParams":[],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['joint_list']['responses'][200]['content']['application/json']>,
+      /**
+       * Take back your approval.
+       *
+       * `POST /joint-accounts/{account}/withdraw` (`joint_withdraw`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      jointWithdraw: (args: operations['joint_withdraw']['parameters']['path'] & operations['joint_withdraw']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['joint_withdraw']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/joint-accounts/{account}/withdraw","pathParams":["account"],"query":[],"body":"fields","optionalBody":false,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['joint_withdraw']['responses'][200]['content']['application/json']>,
+      /**
        * Start a sign-in.
        *
        * `POST /auth/passkey/login/begin` (`login_begin`). **Who:** anyone.
@@ -830,6 +901,14 @@ export function createRoutes(api: RouteClient) {
        */
       accountPageCreate: (args: operations['account_page_create']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['account_page_create']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/account/requests","pathParams":[],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['account_page_create']['responses'][200]['content']['application/json']>,
+      /**
+       * Open an app from a session that may.
+       *
+       * `POST /account/requests/{request}/open` (`account_page_open_app`). **Who:** anyone.
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      accountPageOpenApp: (args: operations['account_page_open_app']['parameters']['path'] & operations['account_page_open_app']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['account_page_open_app']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/account/requests/{request}/open","pathParams":["request"],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['account_page_open_app']['responses'][200]['content']['application/json']>,
       /**
        * Create a deployment.
        *
@@ -1032,6 +1111,21 @@ export function createRoutes(api: RouteClient) {
     },
     ops: {
       /**
+       * The names packages are served at.
+       *
+       * `GET /ops/app-names` (`ops_app_names_get`). **Who:** the ops token.
+       */
+      appNamesGet: (args: Record<string, never> = {}, options?: MethodOptions): Promise<operations['ops_app_names_get']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/app-names","pathParams":[],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_app_names_get']['responses'][200]['content']['application/json']>,
+      /**
+       * Set the names packages are served at.
+       *
+       * `PUT /ops/app-names` (`ops_app_names_set`). **Who:** the ops token.
+       * Answers `428 OPERATOR_SIGNATURE_REQUIRED` first: give `operatorProof` (here or on the client).
+       */
+      appNamesSet: (args: operations['ops_app_names_set']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['ops_app_names_set']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"PUT","path":"/ops/app-names","pathParams":[],"query":[],"body":"fields","optionalBody":false,"reply":"json","operator":true}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_app_names_set']['responses'][200]['content']['application/json']>,
+      /**
        * What each app runs.
        *
        * `GET /ops/apps` (`ops_apps`). **Who:** the ops token.
@@ -1052,6 +1146,20 @@ export function createRoutes(api: RouteClient) {
        */
       backupKey: (args: Record<string, never> = {}, options?: MethodOptions): Promise<operations['ops_backup_key']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"GET","path":"/ops/backup-key","pathParams":[],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_backup_key']['responses'][200]['content']['application/json']>,
+      /**
+       * Build the state an app had at a minute.
+       *
+       * `POST /ops/apps/{app}/build` (`ops_build`). **Who:** the ops token.
+       */
+      build: (args: operations['ops_build']['parameters']['path'] & operations['ops_build']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['ops_build']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/ops/apps/{app}/build","pathParams":["app"],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_build']['responses'][200]['content']['application/json']>,
+      /**
+       * How the last build of an app's state went.
+       *
+       * `GET /ops/apps/{app}/build` (`ops_build_status`). **Who:** the ops token.
+       */
+      buildStatus: (args: operations['ops_build_status']['parameters']['path'], options?: MethodOptions): Promise<operations['ops_build_status']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/apps/{app}/build","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_build_status']['responses'][200]['content']['application/json']>,
       /**
        * The cluster's identity.
        *
@@ -1107,6 +1215,29 @@ export function createRoutes(api: RouteClient) {
       deploymentsGranted: (args: Partial<NonNullable<operations['ops_deployments_granted']['requestBody']>['content']['application/json']> = {}, options?: MethodOptions): Promise<operations['ops_deployments_granted']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/ops/deployments/granted","pathParams":[],"query":[],"body":"fields","optionalBody":true,"reply":"json","operator":true}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_deployments_granted']['responses'][200]['content']['application/json']>,
       /**
+       * The differences between apps' replicas.
+       *
+       * `GET /ops/differences` (`ops_differences`). **Who:** the ops token.
+       */
+      differences: (args: Record<string, never> = {}, options?: MethodOptions): Promise<operations['ops_differences']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/differences","pathParams":[],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_differences']['responses'][200]['content']['application/json']>,
+      /**
+       * Decide which state was right where an app's replicas differed.
+       *
+       * `POST /ops/apps/{app}/digest-difference` (`ops_digest_difference`). **Who:** the ops token.
+       * Answers `428 OPERATOR_SIGNATURE_REQUIRED` first: give `operatorProof` (here or on the client).
+       */
+      digestDifference: (args: operations['ops_digest_difference']['parameters']['path'] & operations['ops_digest_difference']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['ops_digest_difference']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/ops/apps/{app}/digest-difference","pathParams":["app"],"query":[],"body":"fields","optionalBody":false,"reply":"json","operator":true}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_digest_difference']['responses'][200]['content']['application/json']>,
+      /**
+       * Drain a node before its apps move.
+       *
+       * `POST /ops/nodes/{id}/drain` (`ops_drain_node`). **Who:** the ops token.
+       * Answers `428 OPERATOR_SIGNATURE_REQUIRED` first: give `operatorProof` (here or on the client).
+       */
+      drainNode: (args: operations['ops_drain_node']['parameters']['path'] & Partial<NonNullable<operations['ops_drain_node']['requestBody']>['content']['application/json']>, options?: MethodOptions): Promise<operations['ops_drain_node']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/ops/nodes/{id}/drain","pathParams":["id"],"query":[],"body":"fields","optionalBody":true,"reply":"json","operator":true}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_drain_node']['responses'][200]['content']['application/json']>,
+      /**
        * The control-plane groups on this node.
        *
        * `GET /ops/groups` (`ops_groups`). **Who:** the ops token.
@@ -1135,6 +1266,21 @@ export function createRoutes(api: RouteClient) {
        */
       jobNodeAttestation: (args: operations['ops_job_node_attestation']['parameters']['path'], options?: MethodOptions): Promise<operations['ops_job_node_attestation']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"GET","path":"/ops/job-nodes/{id}/attestation","pathParams":["id"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_job_node_attestation']['responses'][200]['content']['application/json']>,
+      /**
+       * Whether joint accounts are on.
+       *
+       * `GET /ops/joint-accounts` (`ops_joint_accounts_get`). **Who:** the ops token.
+       */
+      jointAccountsGet: (args: Record<string, never> = {}, options?: MethodOptions): Promise<operations['ops_joint_accounts_get']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/joint-accounts","pathParams":[],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_joint_accounts_get']['responses'][200]['content']['application/json']>,
+      /**
+       * Turn joint accounts on or off.
+       *
+       * `POST /ops/joint-accounts` (`ops_joint_accounts_set`). **Who:** the ops token.
+       * Answers `428 OPERATOR_SIGNATURE_REQUIRED` first: give `operatorProof` (here or on the client).
+       */
+      jointAccountsSet: (args: operations['ops_joint_accounts_set']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['ops_joint_accounts_set']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/ops/joint-accounts","pathParams":[],"query":[],"body":"fields","optionalBody":false,"reply":"json","operator":true}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_joint_accounts_set']['responses'][200]['content']['application/json']>,
       /**
        * The packages the operator manages.
        *

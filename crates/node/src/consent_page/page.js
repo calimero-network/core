@@ -362,8 +362,7 @@
     }).catch(function (e) { button.disabled = false; $("status").textContent = e.message; });
   }
   function load() {
-    return fetch(base + "/model", { credentials: "omit" })
-      .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.message || r.status); return j; }); });
+    return loadModel(base + "/model");
   }
   function renderVersion(m) {
     var u = m.kind === "upgrade" && m.upgrade;
@@ -554,6 +553,7 @@
     t.appendChild(el("h3", "The link"));
     var rows = [["Instance", l.app], ["Label", l.label], ["Key", l.link], ["Requests a minute, per visitor", l.ratePerMinute]];
     if (kind === "createPublicLink") rows.push(["Expires", l.expiresAt ? new Date(l.expiresAt * 1000).toLocaleString() : "when revoked"]);
+    if (l.maxBodyBytes) rows.push(["Largest file a visitor may send, in bytes", l.maxBodyBytes]);
     t.appendChild(facts(rows));
   }
   function techDelegate(t, d) {
@@ -632,6 +632,7 @@
     plainList(t, "Secrets, new or bound elsewhere", u.secrets && u.secrets.words);
     diff(t, "Frontend aliases", f.aliases);
     diff(t, "Addresses the page may connect to", f.connect);
+    diff(t, "Pages other websites may frame", f.embed);
     diff(t, "Interfaces used", u.interfaces && u.interfaces.uses);
     diff(t, "Interfaces exported", u.interfaces && u.interfaces.exports);
     diff(t, "Methods", u.methods);
@@ -705,14 +706,12 @@
   // The passkey over `d`, then the approval. Called inside the click when `d` was ready.
   function ask(d) {
     step(2);
-    return passkeyPrompt(function () {
-      return navigator.credentials.get({ publicKey: {
-        challenge: b64urlToBytes(d.challenge),
-        rpId: d.rpId,
-        allowCredentials: (d.allowCredentials || []).map(function (c) { return { type: "public-key", id: b64urlToBytes(c) }; }),
-        userVerification: "required",
-        timeout: 120000,
-      } });
+    return passkeyPrompt("get", {
+      challenge: b64urlToBytes(d.challenge),
+      rpId: d.rpId,
+      allowCredentials: (d.allowCredentials || []).map(function (c) { return { type: "public-key", id: b64urlToBytes(c) }; }),
+      userVerification: "required",
+      timeout: 120000,
     }).then(function (cred) {
       step(3);
       challenge = asking = null;
@@ -771,7 +770,7 @@
     .then(function () { if (!$("actions").hidden && chosenOrg !== "") prepare(); })
     .catch(function (e) {
       document.querySelectorAll(".host").forEach(function (h) { h.textContent = location.host; });
-      $("headline").textContent = "Nothing to approve here";
+      notLoaded(e, "Nothing to approve here");
       $("status").textContent = String(e.message || e);
     });
 })();

@@ -190,11 +190,39 @@ export interface OpenedRecoveryFile {
   key: string;
 }
 
+interface CheckedFile {
+  name: string;
+  header: RecoveryHeader;
+}
+
+/**
+ * `files` of one app, or of one holder, oldest first, as core's `sort_oldest_first` sorts them.
+ * Within a group the higher index is the newer; a restore moves an app to a group whose log starts
+ * again, so groups go by when the newest file of each was written, on a tie by number.
+ */
+function oldestFirst(files: CheckedFile[]): CheckedFile[] {
+  const newest = new Map<number, RecoveryHeader>();
+  for (const { header: h } of files) {
+    const n = newest.get(h.group);
+    if (!n || h.index > n.index || (h.index === n.index && h.writtenAt > n.writtenAt)) newest.set(h.group, h);
+  }
+  const groupTime = (h: RecoveryHeader) => newest.get(h.group)?.writtenAt ?? 0;
+  return [...files].sort(
+    ({ header: a }, { header: b }) =>
+      groupTime(a) - groupTime(b) || a.group - b.group || a.index - b.index || a.writtenAt - b.writtenAt,
+  );
+}
+
 /**
  * The body of `POST /recover/holder` from a holder's listed files: the newest
  * `holder` file, the newest file of each app in `apps` (all of them when
  * absent) and every code file, each checked and opened with `secret`; with
  * `verifyQuote`, each one's attestation too ({@link verifyRecoveryAttestation}).
+ *
+ * Which file is the newest is read from the headers alone: nothing here says
+ * which group an app is in now, so after a restore this is the file written
+ * last. Without `verifyQuote` nothing proves that a node of the cluster signed
+ * a header, and whoever answers the list chooses the file.
  */
 export async function holderRecoveryBody(
   holder: BackupHolder,
@@ -202,7 +230,7 @@ export async function holderRecoveryBody(
   secret: Uint8Array,
   options: { apps?: string[]; verifyQuote?: VerifyTransportQuote } = {},
 ): Promise<{ holder: string; slice: OpenedRecoveryFile; apps: OpenedRecoveryFile[]; code: OpenedRecoveryFile[] }> {
-  const checked: { name: string; header: RecoveryHeader }[] = [];
+  const checked: CheckedFile[] = [];
   for (const f of [...files].sort((a, b) => a.name.localeCompare(b.name))) {
     const header = await verifyRecoveryHeader(f);
     if (options.verifyQuote) await verifyRecoveryAttestation(header, options.verifyQuote);
@@ -211,22 +239,24 @@ export async function holderRecoveryBody(
     }
     checked.push({ name: f.name, header });
   }
-  const open = async (c: { name: string; header: RecoveryHeader }) => ({
+  const open = async (c: CheckedFile) => ({
     file: c.name,
     key: hex(await openDataKey(c.header, secret)),
   });
-  const slice = checked.filter((c) => c.header.kind === 'holder').pop();
+  const slice = oldestFirst(checked.filter((c) => c.header.kind === 'holder')).pop();
   if (!slice) throw new Error(`no holder file of ${holderKey(holder)}`);
-  const newestByApp = new Map<string, { name: string; header: RecoveryHeader }>();
+  const byApp = new Map<string, CheckedFile[]>();
   for (const c of checked) {
-    if (c.header.kind === 'app' && c.header.app && (!options.apps || options.apps.includes(c.header.app))) {
-      newestByApp.set(c.header.app, c);
+    const { kind, app } = c.header;
+    if (kind === 'app' && app && (!options.apps || options.apps.includes(app))) {
+      byApp.set(app, [...(byApp.get(app) ?? []), c]);
     }
   }
+  const apps = [...byApp.values()].flatMap((of) => oldestFirst(of).slice(-1));
   return {
     holder: holderKey(holder),
     slice: await open(slice),
-    apps: await Promise.all([...newestByApp.values()].map(open)),
+    apps: await Promise.all(apps.map(open)),
     code: await Promise.all(checked.filter((c) => c.header.kind === 'code').map(open)),
   };
 }

@@ -6,6 +6,7 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
+from typing import cast
 from typing import cast, Union
 from typing import Union
 
@@ -18,10 +19,12 @@ class PresencePublishBody:
     Attributes:
         seq (int):
         state (Union[None, Unset, str]):
+        to (Union[Unset, list[str]]):
     """
 
     seq: int
     state: Union[None, Unset, str] = UNSET
+    to: Union[Unset, list[str]] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -33,6 +36,10 @@ class PresencePublishBody:
         else:
             state = self.state
 
+        to: Union[Unset, list[str]] = UNSET
+        if not isinstance(self.to, Unset):
+            to = self.to
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -42,6 +49,8 @@ class PresencePublishBody:
         )
         if state is not UNSET:
             field_dict["state"] = state
+        if to is not UNSET:
+            field_dict["to"] = to
 
         return field_dict
 
@@ -59,9 +68,12 @@ class PresencePublishBody:
 
         state = _parse_state(d.pop("state", UNSET))
 
+        to = cast(list[str], d.pop("to", UNSET))
+
         presence_publish_body = cls(
             seq=seq,
             state=state,
+            to=to,
         )
 
         presence_publish_body.additional_properties = d

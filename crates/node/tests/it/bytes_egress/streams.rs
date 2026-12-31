@@ -225,9 +225,10 @@ async fn a_membership_change_counts_for_streams_before_roots_mirror_has_it() {
 
 /// A member of the organization an app left is no member of the app's, whatever root's mirror
 /// still names.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_member_of_the_old_organization_is_outside_a_moved_app_before_the_mirror_lands() {
-    let mut w = open(false).await;
+async fn a_member_of_the_old_organization_is_outside_a_moved_app_before_the_mirror_lands_in(
+    lag: Lag,
+) {
+    let mut w = open_with(false, |cfg| lag.configure(cfg)).await;
     let target = s(&w
         .alice
         .orgs()
@@ -236,16 +237,30 @@ async fn a_member_of_the_old_organization_is_outside_a_moved_app_before_the_mirr
         .map(wire)
         .unwrap()["orgId"]);
     assert_eq!(stream(&w, &w.bob).await.unwrap(), file_bytes());
-    hold_mirrors(&w.c, true);
-    let _moved = w
-        .alice
-        .apps()
-        .app_move(&w.app, &target, Some(false), Some(&mut w.alice_pk))
-        .await
-        .unwrap();
+    let moving = lagging(&mut w, &target, lag).await;
+    if lag == Lag::LetGo {
+        assert!(stream(&w, &w.bob).await.is_err(), "let go");
+        moving.ends().await;
+        not_found(stream(&w, &w.bob).await, "moved");
+        assert_eq!(stream(&w, &w.alice).await.unwrap(), file_bytes(), "owner");
+        return;
+    }
     not_found(stream(&w, &w.bob).await, "moved, mirror behind");
     assert_eq!(stream(&w, &w.alice).await.unwrap(), file_bytes(), "owner");
-    hold_mirrors(&w.c, false);
+    moving.ends().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_member_of_the_old_organization_is_outside_a_moved_app_before_the_mirror_lands() {
+    a_member_of_the_old_organization_is_outside_a_moved_app_before_the_mirror_lands_in(Lag::Landed)
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_member_of_the_old_organization_is_outside_a_moved_app_before_the_mirror_lands_while_it_moves(
+) {
+    a_member_of_the_old_organization_is_outside_a_moved_app_before_the_mirror_lands_in(Lag::LetGo)
+        .await;
 }
 
 const START_LIMIT: u32 = 1; // egress starts a minute the limit tests allow: its wait is too long for the client to retry
@@ -430,4 +445,71 @@ async fn a_guest_the_grants_do_not_reach_needs_the_switch() {
     let rows = log(&w).await;
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].by, format!("account:{gus_id}"));
+}
+
+/// Logging a stream or an export sent through another replica costs the app's leader no read
+/// round: it waits to be as far as the replica that judged it. A stream has it judge the switch
+/// twice, each on a round of root and one of the organization.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_logged_stream_or_export_costs_the_leader_no_read_round() {
+    let lease = std::time::Duration::from_millis(500); // a stream starts within it
+    assert_eq!(
+        rounds_of_a_stream_and_an_export(lease).await,
+        [(2, 2), (0, 0)]
+    );
+}
+
+/// A stream that takes longer to start than the access-check lease, as any does without one, has
+/// the switch judged once more, before its bytes go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_stream_that_starts_slower_than_the_lease_has_the_switch_judged_once_more() {
+    let lease = std::time::Duration::ZERO;
+    assert_eq!(
+        rounds_of_a_stream_and_an_export(lease).await,
+        [(3, 3), (0, 0)]
+    );
+}
+
+/// The rounds of root and of the organization a stream, and an export, cost the app's leader.
+async fn rounds_of_a_stream_and_an_export(lease: std::time::Duration) -> [(u64, u64); 2] {
+    let mut w = open_with(true, |cfg| cfg.sys_read_lease = lease).await;
+    set(&mut w, true).await;
+    let node = |i: usize| Arc::clone(&w.c.nodes[i].as_ref().unwrap().node);
+    // A leader of root or of the organization confirms the other nodes' rounds as its own.
+    let leads = (0..3)
+        .find(|i| !node(*i).system.status().is_leader && !node(*i).leads_org(&w.org))
+        .unwrap();
+    let leader = node(leads);
+    let now = w.c.app_leader(&w.app).unwrap();
+    if now != leads {
+        let group = node(now).hosted(&w.app).unwrap();
+        group.hand_lead_to(leader.config.node_id).await.unwrap();
+        while w.c.app_leader(&w.app) != Some(leads) {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+    let rounds = || {
+        let root = leader.sys_checks.load(std::sync::atomic::Ordering::Relaxed);
+        (root, leader.tenant_rounds(&w.org))
+    };
+    let member = if leads == 0 { &w.bob } else { &w.alice };
+    let outside = &w.carol[(leads + 1) % 3];
+    // The fewest of several: a round of a background task may fall into one.
+    let mut fewest = [(u64::MAX, u64::MAX); 2];
+    for _ in 0..5 {
+        for (export, least) in fewest.iter_mut().enumerate() {
+            let before = rounds();
+            let mut got = Vec::new();
+            if export == 1 {
+                let _file = member.export_ref(&w.app, &w.file, &mut got).await.unwrap();
+            } else {
+                got = stream(&w, outside).await.unwrap();
+            }
+            assert_eq!(got, file_bytes());
+            let after = rounds();
+            least.0 = least.0.min(after.0 - before.0);
+            least.1 = least.1.min(after.1 - before.1);
+        }
+    }
+    fewest
 }

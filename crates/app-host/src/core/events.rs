@@ -14,6 +14,8 @@ pub const MAX_EVENT_NAME_BYTES: usize = 100;
 pub const MAX_EVENT_DATA_BYTES: usize = 16 * 1024;
 /// Accounts one event's `accounts` audience may name.
 pub const MAX_AUDIENCE_ACCOUNTS: usize = 1_000;
+/// Visitor keys one event's `visitors` audience may name, as many as accounts.
+pub const MAX_AUDIENCE_VISITORS: usize = MAX_AUDIENCE_ACCOUNTS;
 
 /// `emit`'s soft errors (the WIT `result<_, string>`), fixed so every engine and SDK
 /// returns and matches the same strings.
@@ -24,6 +26,9 @@ pub const EMIT_BAD_AUDIENCE: &str = "malformed audience";
 pub const EMIT_UNKNOWN_TEAM: &str = "unknown team";
 pub const EMIT_FOREIGN_ORG: &str = "audience names another org";
 pub const EMIT_TOO_MANY_ACCOUNTS: &str = "too many audience accounts";
+pub const EMIT_TOO_MANY_VISITORS: &str = "too many audience visitors";
+pub const EMIT_VISITORS_NOT_ACTIVE: &str =
+    "events to visitors need a cluster version that brings visitorEvents";
 
 impl HostCore {
     /// Queues an event, delivered only if the run ends `Ok`. Logged writes only. Its name,
@@ -66,6 +71,18 @@ impl HostCore {
                 }
                 Ok(())
             }
+            Audience::Visitors(keys) => {
+                if !self.visitor_audience {
+                    return Err(EMIT_VISITORS_NOT_ACTIVE);
+                }
+                if keys.is_empty() || !keys.iter().all(|k| is_visitor_key(k)) {
+                    return Err(EMIT_BAD_AUDIENCE);
+                }
+                if keys.len() > MAX_AUDIENCE_VISITORS {
+                    return Err(EMIT_TOO_MANY_VISITORS);
+                }
+                Ok(())
+            }
             Audience::Team(team) => {
                 if team.is_empty() {
                     return Err(EMIT_BAD_AUDIENCE);
@@ -92,7 +109,7 @@ impl HostCore {
 fn event_bytes(event: &Event) -> usize {
     let audience = match &event.audience {
         Audience::All | Audience::Caller => 0,
-        Audience::Accounts(accounts) => accounts
+        Audience::Accounts(accounts) | Audience::Visitors(accounts) => accounts
             .iter()
             .fold(0usize, |n, a| n.saturating_add(a.len())),
         Audience::Team(id) | Audience::OrgMembers(id) | Audience::OrgAdmins(id) => id.len(),
@@ -102,4 +119,9 @@ fn event_bytes(event: &Event) -> usize {
         .len()
         .saturating_add(event.data.len())
         .saturating_add(audience)
+}
+
+/// A visitor's key as a visitor credential names it: 64 lowercase hex (an Ed25519 public key).
+fn is_visitor_key(k: &str) -> bool {
+    k.len() == 64 && k.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }

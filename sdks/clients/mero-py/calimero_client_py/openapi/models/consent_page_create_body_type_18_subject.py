@@ -6,8 +6,6 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
-from typing import Union
-
 T = TypeVar("T", bound="ConsentPageCreateBodyType18Subject")
 
 
@@ -16,32 +14,31 @@ class ConsentPageCreateBodyType18Subject:
     """
     Attributes:
         org (str):
-        egress (bool):
-        app (Union[Unset, str]):
+        account (str):
+        all_apps (bool):
     """
 
     org: str
-    egress: bool
-    app: Union[Unset, str] = UNSET
+    account: str
+    all_apps: bool
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         org = self.org
 
-        egress = self.egress
+        account = self.account
 
-        app = self.app
+        all_apps = self.all_apps
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
                 "org": org,
-                "egress": egress,
+                "account": account,
+                "allApps": all_apps,
             }
         )
-        if app is not UNSET:
-            field_dict["app"] = app
 
         return field_dict
 
@@ -50,14 +47,14 @@ class ConsentPageCreateBodyType18Subject:
         d = dict(src_dict)
         org = d.pop("org")
 
-        egress = d.pop("egress")
+        account = d.pop("account")
 
-        app = d.pop("app", UNSET)
+        all_apps = d.pop("allApps")
 
         consent_page_create_body_type_18_subject = cls(
             org=org,
-            egress=egress,
-            app=app,
+            account=account,
+            all_apps=all_apps,
         )
 
         consent_page_create_body_type_18_subject.additional_properties = d

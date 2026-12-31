@@ -10,13 +10,60 @@ use calimero_client::{Client, Policy};
 use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::attest::Mode;
 use calimero_node::{run, Config, Running};
+use tokio::time::Instant;
 
 #[path = "eventually.rs"]
 pub mod poll;
 
 pub const ORIGIN: &str = "http://localhost:3000";
+pub const FORMS_WITHIN: Duration = Duration::from_secs(25); // from the first start; CI stops at 30 s
 pub const PORTS_FROM: u16 = 12_000; // first port `free_port` hands out
 const PORTS_SPAN: u16 = 20_000; // how many ports it chooses among, ending below 32768
+
+/// Starts one of a new cluster's nodes. A node waits here for the cluster key, so this
+/// shares the deadline of [`formed`].
+pub async fn start_by<'a>(
+    deadline: Instant,
+    config: Config,
+    up: impl Iterator<Item = &'a Running>,
+) -> eyre::Result<Running> {
+    let id = config.node_id;
+    tokio::time::timeout_at(deadline, run(config))
+        .await
+        .unwrap_or_else(|_| {
+            let up = seen(up);
+            panic!("cluster did not form within {FORMS_WITHIN:?}: node {id} did not start; started: {up:?}")
+        })
+}
+
+/// Waits for the system group to elect and every node to know all `n`, or panics with what
+/// each one sees.
+pub async fn formed<'a>(
+    deadline: Instant,
+    nodes: impl Iterator<Item = &'a Running> + Clone,
+    n: usize,
+) {
+    while !nodes
+        .clone()
+        .all(|r| r.node.sys(|s| s.fleet.nodes.len() == n))
+    {
+        if Instant::now() >= deadline {
+            let seen = seen(nodes);
+            panic!("cluster did not form within {FORMS_WITHIN:?}: {seen:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+fn seen<'a>(nodes: impl Iterator<Item = &'a Running>) -> Vec<String> {
+    nodes
+        .map(|r| {
+            let st = r.node.system.status();
+            let nodes = r.node.sys(|s| s.fleet.nodes.len());
+            format!("nodes {nodes}, term {}, leader {:?}", st.term, st.leader)
+        })
+        .collect()
+}
 
 /// The kv fixture (`apps/fixture-kv`: `set`, `get`, `entries`, `remove`, ...) as a
 /// component, built on first use and cached by source hash under
@@ -69,6 +116,16 @@ pub async fn ops_signed(
         .await
 }
 
+/// The operator's statement as a signer makes it now: it expires in a day.
+pub fn operator_statement(
+    subject: &str,
+    method: &str,
+    args: &serde_json::Value,
+) -> calimero_node::proof::Statement {
+    let expires = calimero_node::types::now_secs() + calimero_node::proof::OPERATOR_STATEMENT_SECS;
+    calimero_node::proof::Statement::for_operator(subject, method, args, expires)
+}
+
 /// The operator key's signature over `message`.
 pub fn operator_sign(message: &[u8]) -> Vec<u8> {
     use ed25519_dalek::Signer;
@@ -79,15 +136,56 @@ pub fn operator_sign(message: &[u8]) -> Vec<u8> {
 }
 
 /// A port nothing is bound to, from below the range the OS gives outgoing connections
-/// (Linux starts it at 32768, macOS at 49152). A port handed out here may stay unbound
-/// for seconds, or be freed by a node that restarts on it, and another test's client
-/// socket takes a port from that range in the meantime.
+/// (Linux starts it at 32768, macOS at 49152), that no other test running at the same
+/// time is handed. A port handed out here may stay unbound for seconds (a cluster's
+/// later nodes start after its first has seeded), or be freed by a node that restarts on
+/// it, so being unbound now is not enough:
+///
+/// - nextest runs each test in its own process and numbers the tests running at once
+///   (`NEXTEST_TEST_GLOBAL_SLOT`, the lowest number no running test holds); each slot
+///   takes its ports from a block of `PORTS_PER_SLOT` of its own, so two processes never
+///   choose the same port;
+/// - one process never hands the same port out twice (`cargo test` runs a binary's
+///   tests as threads of one process, and one test restarts a node on its port while
+///   asking for more).
 pub fn free_port() -> u16 {
-    let start = u16::from_le_bytes(calimero_identity::random::<2>()) % PORTS_SPAN;
-    (0..PORTS_SPAN)
-        .map(|i| PORTS_FROM + (start + i) % PORTS_SPAN)
-        .find(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok())
-        .expect("a free port below the OS's outgoing range")
+    let slot = std::env::var("NEXTEST_TEST_GLOBAL_SLOT")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok());
+    free_port_in(slot)
+}
+
+/// How many ports each of nextest's slots chooses among: a test starts at most a few
+/// clusters, of up to a dozen nodes.
+const PORTS_PER_SLOT: u16 = 1_000;
+
+/// The ports nextest's `slot` chooses among (`None`: the whole range, for `cargo test`).
+/// Slots below `PORTS_SPAN / PORTS_PER_SLOT` (20) never share one.
+pub fn ports_of(slot: Option<u64>) -> std::ops::Range<u16> {
+    let (from, span) = slot.map_or((PORTS_FROM, PORTS_SPAN), |slot| {
+        let blocks = u64::from(PORTS_SPAN / PORTS_PER_SLOT);
+        let block = u16::try_from(slot % blocks).expect("fewer blocks than u16::MAX");
+        (PORTS_FROM + block * PORTS_PER_SLOT, PORTS_PER_SLOT)
+    });
+    from..from + span
+}
+
+/// [`free_port`] for nextest's `slot`, from [`ports_of`] it.
+pub fn free_port_in(slot: Option<u64>) -> u16 {
+    static HANDED_OUT: std::sync::Mutex<std::collections::BTreeSet<u16>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let ports = ports_of(slot);
+    let (from, span) = (ports.start, ports.end - ports.start);
+    let mut handed_out = HANDED_OUT.lock().unwrap_or_else(|e| e.into_inner());
+    let start = u16::from_le_bytes(calimero_identity::random::<2>()) % span;
+    let port = (0..span)
+        .map(|i| from + (start + i) % span)
+        .find(|port| {
+            !handed_out.contains(port) && std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok()
+        })
+        .expect("a free port below the OS's outgoing range");
+    handed_out.insert(port);
+    port
 }
 
 /// Node `id`'s configuration in a test cluster of `peers`, stored in `dir`.
@@ -115,6 +213,8 @@ pub fn node_config(id: u64, peers: &BTreeMap<u64, String>, dir: &std::path::Path
         metrics_listen: None,
         replicas: 3,
         backup_dir: Some(dir.join("backups")),
+        backup_upload_state: None,
+        backup_upload_url: None,
         recovery_dir: Some(dir.join("recovery")),
         recover_from: None,
         restore_from: None,
@@ -124,6 +224,7 @@ pub fn node_config(id: u64, peers: &BTreeMap<u64, String>, dir: &std::path::Path
             election_max_ms: 1000,
             snapshot_every: 200,
             snapshot_scale_bytes: None,
+            ordered_tags: calimero_node::component::records::as_tested(),
             ..calimero_log::Config::default()
         },
         read_wait: Duration::from_secs(2),
@@ -186,6 +287,28 @@ pub const SPARSE_ENV: &str = "CALIMERO_TEST_SPARSE";
 /// three nodes hold every organization and app.
 pub const SPARSE_HOLDERS: usize = 3;
 
+/// Waits until every session group has a leader on one of `nodes`: a sign-in or refresh
+/// routed to a group still electing would wait out its election.
+pub async fn session_groups_led(nodes: &[&Running]) {
+    poll::eventually(poll::EVENTUALLY, "every session group has a leader", || {
+        let led: Vec<u64> = nodes
+            .iter()
+            .flat_map(|r| r.node.session_leads())
+            .filter_map(|(g, leads)| leads.then_some(g))
+            .collect();
+        let missing: Vec<u64> = calimero_node::node::Node::session_group_ids()
+            .into_iter()
+            .filter(|g| !led.contains(g))
+            .collect();
+        std::future::ready(if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(missing)
+        })
+    })
+    .await;
+}
+
 /// Whether this process starts its clusters sparse ([`SPARSE_ENV`]).
 pub fn sparse() -> bool {
     std::env::var(SPARSE_ENV).is_ok_and(|v| !v.is_empty() && v != "0")
@@ -215,6 +338,39 @@ pub struct Cluster {
 }
 
 impl Cluster {
+    /// Wait until every node hosts every session group and each group has exactly one leader.
+    /// `Cluster::start` waits for root alone; a session group may still be forming or electing.
+    /// A test that holds the applies of the groups a node does not lead must take that set once
+    /// leadership has settled: a group without a leader yet reads as one the node does not lead,
+    /// and when the node then wins its election it leads a group whose applies it holds, so every
+    /// write routed there waits out `SYSTEM_WRITE_TIMEOUT`.
+    /// Spec: <https://calimero-network.github.io/core/protocol/sessions-and-authority/>
+    pub async fn session_groups_led(&self) {
+        use calimero_node::system::shard::SESSION_SHARDS;
+        poll::until(
+            poll::EVENTUALLY,
+            "every session group is hosted everywhere and has one leader",
+            || {
+                let leads: Vec<_> = self
+                    .nodes
+                    .iter()
+                    .flatten()
+                    .map(|r| r.node.session_leads())
+                    .collect();
+                let hosted = leads.iter().all(|l| l.len() == SESSION_SHARDS as usize);
+                let led_once = leads[0].iter().all(|(g, _)| {
+                    leads
+                        .iter()
+                        .filter(|l| l.iter().any(|(h, lead)| h == g && *lead))
+                        .count()
+                        == 1
+                });
+                hosted && led_once
+            },
+        )
+        .await;
+    }
+
     pub async fn start(n: u64) -> Self {
         Self::start_with(n, |_| {}).await
     }
@@ -231,7 +387,18 @@ impl Cluster {
     /// for a test about which nodes hold what (placement, replica moves, a group's quorum),
     /// which names the nodes it stops or asks by index. Say why at the call.
     pub async fn start_dense_with(n: u64, configure: impl Fn(&mut Config)) -> Self {
+        Self::start_unled_with(n, configure).await.led().await
+    }
+
+    /// [`Self::start_dense_with`] without the wait for its session groups' leaders: for a test
+    /// that keeps those groups from having one.
+    pub async fn start_unled_with(n: u64, configure: impl Fn(&mut Config)) -> Self {
         Self::start_on(n, None, configure).await
+    }
+
+    async fn led(self) -> Self {
+        session_groups_led(&self.nodes.iter().flatten().collect::<Vec<_>>()).await;
+        self
     }
 
     /// [`Self::start_dense_with`] with no change to the nodes' configuration.
@@ -242,10 +409,12 @@ impl Cluster {
     /// `n` nodes that hold no copy of any organization and [`SPARSE_HOLDERS`] that hold them
     /// all (see [`Cluster`]).
     pub async fn start_sparse_with(n: u64, configure: impl Fn(&mut Config)) -> Self {
-        Self::start_on(n + SPARSE_HOLDERS as u64, Some(n as usize), configure).await
+        let started = Self::start_on(n + SPARSE_HOLDERS as u64, Some(n as usize), configure);
+        started.await.led().await
     }
 
     async fn start_on(n: u64, sparse: Option<usize>, configure: impl Fn(&mut Config)) -> Self {
+        let deadline = Instant::now() + FORMS_WITHIN;
         // `free_port` hands the port back before a node binds it, so another
         // test can take it meanwhile: a cluster that loses that race starts
         // again on other ports.
@@ -262,12 +431,12 @@ impl Cluster {
                 .enumerate()
                 .map(|(i, u)| (i as u64 + 1, u.clone()))
                 .collect();
-            let name = cluster_name();
+            let mut name = cluster_name();
             if let Some(unplaced) = sparse {
                 let ids: Vec<u64> = (1..=unplaced as u64).collect();
                 calimero_node::testing::never_place(&name, &ids);
             }
-            let mut nodes = Vec::new();
+            let mut nodes: Vec<Option<Running>> = Vec::new();
             let mut dirs = Vec::new();
             let mut failed = None;
             for i in 0..ports.len() {
@@ -275,7 +444,9 @@ impl Cluster {
                 let mut config = node_config(i as u64 + 1, &peers, dir.path());
                 config.cluster.clone_from(&name);
                 configure(&mut config);
-                match run(config).await {
+                // A cluster founded again has its earlier name, which a node that starts later needs.
+                name.clone_from(&config.cluster);
+                match start_by(deadline, config, nodes.iter().flatten()).await {
                     Ok(r) => nodes.push(Some(r)),
                     Err(e) => {
                         failed = Some(e);
@@ -302,25 +473,8 @@ impl Cluster {
             _dirs: dirs,
             sparse,
         };
-        // Wait for the system group to elect and every node to know them all.
-        for _ in 0..300 {
-            let ready = c
-                .nodes
-                .iter()
-                .flatten()
-                .all(|r| r.node.sys(|s| s.fleet.nodes.len() == n as usize));
-            if ready {
-                return c;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        let seen: Vec<String> = c
-            .nodes
-            .iter()
-            .flatten()
-            .map(|r| r.node.sys(|s| format!("nodes {}", s.fleet.nodes.len())))
-            .collect();
-        panic!("cluster did not form: {seen:?}");
+        formed(deadline, c.nodes.iter().flatten(), n as usize).await;
+        c
     }
 
     pub fn client(&self, i: usize) -> Client {

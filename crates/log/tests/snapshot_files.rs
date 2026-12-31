@@ -3,6 +3,7 @@
 //! ends after its group was removed leaves nothing behind.
 
 #![allow(
+    clippy::disallowed_methods,
     clippy::unwrap_used,
     reason = "a test's panic is its report; clippy.toml exempts #[test] fns, not their helpers"
 )]
@@ -65,7 +66,9 @@ fn open(dir: &Path) -> Arc<Engine> {
         election_max_ms: 300,
         snapshot_every: 1000,
         snapshot_scale_bytes: None,
+        log_budget: Default::default(),
         memory: Default::default(),
+        ordered_tags: &[],
     };
     Engine::open(1, dir, &KEY, Arc::new(Nowhere), config).unwrap()
 }
@@ -208,4 +211,34 @@ async fn a_build_that_ends_after_its_group_was_removed_leaves_nothing() {
         "rows of the removed group: {:?}",
         summary.groups.get(&GROUP)
     );
+}
+
+/// A backup, or a transfer to a follower, that reads a group's file as the group is removed
+/// from the node reads it to its end; then nothing of the group is left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_being_read_outlives_the_removal_of_its_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = open(dir.path());
+    let group = started(&engine).await;
+    group
+        .snapshot_through(group.applied(), Duration::from_secs(5))
+        .await
+        .unwrap();
+    let (_, id, file) = engine.snapshot_file(GROUP).unwrap().unwrap();
+    engine.remove_group(GROUP).await.unwrap();
+    assert!(engine.snapshot_file(GROUP).unwrap().is_none());
+    let mut rows = 0;
+    calimero_log::read_snapshot_file(&KEY, GROUP, &id, &file, |_, _| {
+        rows += 1;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(rows, 1);
+    drop(file);
+    let since = Instant::now();
+    while !snapshot_files(dir.path()).is_empty() {
+        assert!(since.elapsed() < Duration::from_secs(5), "the file stays");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    engine.shutdown().await;
 }

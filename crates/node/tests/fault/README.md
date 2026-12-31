@@ -12,6 +12,8 @@ latest release image's `merod`) and in `release.yml`'s `E2E on the merod image`
 | --- | --- |
 | `suite.py` | The entry point: every test below, the PR / nightly / smoke sets |
 | `rv2.py` | The cluster: ports, flags, kill/pause/resume/restart, per-node binaries, a package registry on 127.0.0.1, meroctl per account home; the tests write `instance`/`--instance`, and `spelled_for` gives a meroctl from before 1.0.0-rc.26 (the upgrade path's old release) `context`/`--context` |
+| `users.py` | People who read and write while a test breaks or rolls the cluster: what failed for each, and the acknowledged writes to read back |
+| `power.py` | A node's volume whose power a test cuts: what the system had not handed to the device is lost (Linux, `sudo -n`) |
 | `soak.py` | Soak metrics and the report format (`{"version": 1, "runs": [...]}`), `soak.py report` renders it |
 | `rooms_fault.py`, `linearizable.py` | Rooms under a randomized nemesis, checked for linearizability and idempotency (A4) |
 | `upgrade_path.py`, `rollout.py`, `upgrade_cases/` | The upgrade path (ci-checks.yml's `Upgrade path`): a cluster on the release in `.github/upgrade-from`, rolled onto this tree's merod as mdma does (`rollout.py`'s `Fleet` and `roll_forward`, reusable), with the data its cases (`upgrade_cases/NN_*.py`: `seed`, `mixed`, `verify`, `extend`) write and read; run by `scripts/upgrade-path.sh` (docs: contribute/testing, "Upgrade path") |
@@ -20,6 +22,9 @@ latest release image's `merod`) and in `release.yml`'s `E2E on the merod image`
 | `upgrade_deep.py`, `upgrade_cases/20_*.py`.. | The deep cases: one per user-visible functionality (`DeepCase`: `populate`, `check`, `during_mix`, `exercise`, `since`), their toolkit and the coverage matrix (`--matrix`; `--write-matrix`, which the docs build runs); what no case covers yet is a `not_covered(...)` call in its area's file; fixtures from `scripts/build-upgrade-deep-fixtures.sh` |
 | `upgrade_fixture.py` | Writes a release's replay fixture (`../fixtures/upgrade/<release>/`: a data directory and the answers it gave) for `../upgrade_replay.rs` |
 | `compute_e2e.py` | Compute actions end to end, apart from the suite: 3 replicas and 2 job nodes (`merod run --job-node`), the compute fixture and `apps/compute-redact` installed from signed packages, a job node killed mid-run, cancel, the caps and the quota; base port 7660 (7661-7665); `e2e.yml`'s `compute-e2e` (work dir `COMPUTE_E2E_DIR`, default `target/compute-e2e`) |
+| `rebuild.py`, `bucket.py` | A cluster lost whole and founded again only from what the released upload program put in a stand-in bucket (`bucket.py`, which fetches that program at a pinned release): rows, files, accounts, keys and memberships, with the lead moving while packs are written, a pack missing and one node's uploads missing; ports 7691-7693; `e2e.yml`'s nightly `rebuild` |
+| `older_restores.py` | Minutes that the leader of an app deleted from its full disk, brought back from the bucket by the same program and restored: rows, files, a file removed since, the lead moved, false uploads of another node, that program and the node killed on the way, other apps untouched; ports 7686-7688; `e2e.yml`'s nightly `older_restores` |
+| `footprint.py` | Bytes on disk, in the bucket and in memory per live byte, each under a limit; ports 7695-7697; `e2e.yml`'s nightly `footprint` |
 | `ed25519_sign.py` | Ed25519 signing in the standard library, for test keys (an organization's recovery key, a publisher binding) |
 
 ## Tests
@@ -33,10 +38,15 @@ latest release image's `merod`) and in `release.yml`'s `E2E on the merod image`
 | `rolling-upgrade` | pr | `rolling-upgrade.yml` | the target build differs from the running one; each node restarted on it in turn while a writer keeps sending keyed writes; the app answers through the mixed cluster, each node rejoins the app's group, writes keep landing; writes on the new build; `ops/status` counts one app; no acknowledged write lost |
 | `kv-soak` | pr, smoke | `workflows/fuzzy-tests/kv-store/scenarios/fuzzy-test.json` (merobox's `fuzzy_test`) | four org members, ten seeded keys, the workflow's weighted operations (`set_and_verify` 40, `write_burst` 25, `random_read` 15, `list_entries` 10, `cross_node_write_read` 3) for `--soak-seconds`; at least 99 % pass; the latency/throughput report |
 | `rooms-fault` | nightly | (core's own) `rooms_fault.py` | runs it for `--rooms-iterations` with the suite's seed and ports |
+| `all-killed` | pr | (core's own) | twelve people write; every node gets SIGKILL at once, three times over; every acknowledged write is read back after each |
+| `power-cut` | nightly | (core's own) `power.py` | the same, but every node's volume also loses what was not synced |
+| `lost-server` | nightly | (core's own) | node 3 is killed for good under load, node 4 takes its place: every app is back on three voters, node 3 is out of the cluster, no acknowledged write is lost, and nobody has more than one failed request |
+| `records-on-disk` | pr | (core's own) | three nodes restarted one at a time with `--records-on-disk` while six people write: each brings its rows to the new shape, and every node answers the same records and lists from its own replica; then node 1 gets SIGKILL under load, node 4 takes node 3's place and is filled by snapshots, and node 1 goes back to records in memory; the nodes hold the same, no acknowledged write is lost, and each app's leader finds no replica's state digest different |
+| `filling-cluster` | nightly | (core's own) | 288 organizations with an app each, made by 16 people at once, none refused; organization changes a second are then at least 40 % of what they were before |
 
 `--nightly` runs every test three times, a 900 s soak and 50 rooms-fault
 iterations. `--smoke` is the release-image set: no `rolling-upgrade` (one image,
-one build) and no `rooms-fault`.
+one build), no `all-killed`, no `records-on-disk` and no nightly test.
 
 ## Running
 
@@ -70,9 +80,10 @@ copy of merod with one byte appended, CI's `merod-next`), `--rooms-wasm`,
 `--keep` (keep passing tests' directories too; a failed test's is always kept,
 with `nodeN.log`).
 
-Ports: test `T` uses its base (`suite.py --list` order: rooms-fault 7610,
+Ports: test `T` uses its base (`suite.py --list` order: all-killed 7600,
+power-cut 7604, filling-cluster 7608, lost-server 7655, rooms-fault 7610,
 kv-failover 7620, frozen-leader 7625, orgs-and-keys 7630, packages 7635,
-rolling-upgrade 7640, kv-soak 7650; `compute_e2e.py` 7660; `upgrade_path.py` 7670, nodes 1-6 and job nodes 9 and 10) + node, plus `WORKFLOW_PORT_OFFSET`, so two
+rolling-upgrade 7640, records-on-disk 7645, kv-soak 7650; `compute_e2e.py` 7660; `upgrade_path.py` 7670, nodes 1-6 and job nodes 9 and 10; `rebuild.py` 7690; `footprint.py` 7694; `older_restores.py` 7685) + node, plus `WORKFLOW_PORT_OFFSET`, so two
 checkouts can run at once. `scripts/soak-flamegraph.sh` finds kv-soak's node by
 that port.
 

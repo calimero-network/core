@@ -30,7 +30,9 @@ class OrgUpgradeBody:
         confirm (Union[Unset, Confirm]): A passkey assertion over the challenge a `412 CONFIRM_REQUIRED` named: the same
             request sent again with it approves exactly that request.
         operator_proof (Union[Unset, OperatorProof]): The operator key's Ed25519 signature (hex) over the statement a
-            `428 OPERATOR_SIGNATURE_REQUIRED` named, with that statement's nonce.
+            `428 OPERATOR_SIGNATURE_REQUIRED` named, with that statement's nonce, or better one of the signer's own in the
+            same form, whose expiry its own clock names.
+        without_restore_point (Union[Unset, bool]):
     """
 
     package: str
@@ -40,6 +42,7 @@ class OrgUpgradeBody:
     migrate: Union[Unset, str] = UNSET
     confirm: Union[Unset, "Confirm"] = UNSET
     operator_proof: Union[Unset, "OperatorProof"] = UNSET
+    without_restore_point: Union[Unset, bool] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -64,6 +67,8 @@ class OrgUpgradeBody:
         if not isinstance(self.operator_proof, Unset):
             operator_proof = self.operator_proof.to_dict()
 
+        without_restore_point = self.without_restore_point
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -82,6 +87,8 @@ class OrgUpgradeBody:
             field_dict["confirm"] = confirm
         if operator_proof is not UNSET:
             field_dict["operatorProof"] = operator_proof
+        if without_restore_point is not UNSET:
+            field_dict["withoutRestorePoint"] = without_restore_point
 
         return field_dict
 
@@ -115,6 +122,8 @@ class OrgUpgradeBody:
         else:
             operator_proof = OperatorProof.from_dict(_operator_proof)
 
+        without_restore_point = d.pop("withoutRestorePoint", UNSET)
+
         org_upgrade_body = cls(
             package=package,
             version=version,
@@ -123,6 +132,7 @@ class OrgUpgradeBody:
             migrate=migrate,
             confirm=confirm,
             operator_proof=operator_proof,
+            without_restore_point=without_restore_point,
         )
 
         org_upgrade_body.additional_properties = d

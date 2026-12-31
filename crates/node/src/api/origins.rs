@@ -19,7 +19,7 @@ use super::command_time;
 use super::{consent, holder, operator, ApiResult, ConfirmBody, PageQuery};
 use crate::app_host::label;
 use crate::error::ApiError;
-use crate::node::Node;
+use crate::node::{Node, Releases};
 use crate::origin_proof;
 use crate::origins::{
     add_args, covers_cluster, new_registration, origin_host, origin_json, resolve_rp_id,
@@ -27,6 +27,7 @@ use crate::origins::{
     MAX_SERVED_ORIGINS_PER_PACKAGE,
 };
 use crate::system::SystemCmd;
+use crate::types::Org;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -59,18 +60,75 @@ pub(super) fn taken(why: &str) -> ApiError {
     ApiError::new(409, "ORIGIN_TAKEN", why)
 }
 
+/// The organization whose members manage `package`'s origins, where its key is bound to one.
+fn publisher_of(node: &Node, package: &str) -> Option<String> {
+    node.sys(|s| {
+        let signer = &s.packages.records.get(package)?.signer_id;
+        s.publisher_for_package(package, signer).cloned()
+    })
+}
+
+const MANAGERS_ONLY: &str = "only the package's manager handles its origins: its publisher's MANAGE_PACKAGE holders, or whoever installed it first";
+
+/// Whether `account` installed `package` first and may still use a release of it, its
+/// organizations asked as of now: no command carries this standing, so the node judges it.
+async fn installer_still_uses(node: &Node, account: &str, package: &str) -> Result<bool, ApiError> {
+    let first = node.sys(|s| {
+        let record = s.packages.records.get(package);
+        record.is_some_and(|p| p.owner == account)
+    });
+    Ok(first
+        && node
+            .package_used_now(package, Releases::Any, account)
+            .await?)
+}
+
+/// `account`'s standing there, for a command to carry ([`Node::carried_standing`]).
+async fn manager_standing(
+    node: &Node,
+    account: &str,
+    package: &str,
+) -> Result<Option<Box<Org>>, ApiError> {
+    match publisher_of(node, package) {
+        Some(org) => node.carried_standing(&org, account, &[]).await,
+        None if installer_still_uses(node, account, package).await? => Ok(None),
+        None => Err(ApiError::forbidden(MANAGERS_ONLY)),
+    }
+}
+
 /// Refuse unless `account` manages `package`, on fresh state: `404` for a
 /// package it does not see (as if not installed), `403` for one it sees.
 async fn managed(node: &Node, account: &str, package: &str) -> Result<(), ApiError> {
     crate::node::require_caught_up(node.sys_fresh().await)?;
+    // The route names no organization, so a node without a copy is asked too: it asks the leader.
+    let judged = match publisher_of(node, package) {
+        Some(org) => node.standing(&org, &[account]).await.map(|o| (o, true)),
+        None => {
+            let uses = installer_still_uses(node, account, package).await;
+            uses.map(|uses| (None, uses))
+        }
+    };
+    let (standing, may) = match judged {
+        Ok(judged) => judged,
+        // Whom no copy here lets see the package is told what a missing one answers.
+        Err(e) => {
+            let known = node.sys(|s| {
+                s.manages_package(package, account, None)
+                    || s.package_used(package, account, false).is_some()
+            });
+            return Err(if known {
+                e
+            } else {
+                ApiError::not_found("no such package")
+            });
+        }
+    };
     node.sys(|s| {
-        if s.manages_package(package, account) {
+        if may && s.manages_package(package, account, standing.as_deref()) {
             return Ok(());
         }
         if s.package_used(package, account, false).is_some() {
-            return Err(ApiError::forbidden(
-                "only the package's manager handles its origins: its publisher's MANAGE_PACKAGE holders, or whoever installed it first",
-            ));
+            return Err(ApiError::forbidden(MANAGERS_ONLY));
         }
         Err(ApiError::not_found("no such package"))
     })
@@ -186,6 +244,8 @@ pub(super) async fn add(
         // other state than the rest, may be in the cluster.
         node.require_upgraded_nodes().await?;
     }
+    // Before the passkey step-up: a `503` here must not use the approval up.
+    let standing = manager_standing(&node, &account, &package).await?;
     let consent = consent(
         &node,
         &p,
@@ -206,6 +266,7 @@ pub(super) async fn add(
             actor: account.clone(),
             at: command_time(&node),
             consent,
+            standing,
         })
         .await?;
     // Who did it is the log's to keep (the command's actor), not the journal's.
@@ -359,6 +420,8 @@ pub(super) async fn remove(
             "that origin is not registered for this package",
         ));
     }
+    // Before the passkey step-up: a `503` here must not use the approval up.
+    let standing = manager_standing(&node, &account, &package).await?;
     let consent = consent(
         &node,
         &p,
@@ -374,6 +437,7 @@ pub(super) async fn remove(
             origin: origin.clone(),
             actor: account.clone(),
             consent,
+            standing,
         })
         .await?;
     info!(%package, %origin, "removed an origin of a package");

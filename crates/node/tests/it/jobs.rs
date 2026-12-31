@@ -342,6 +342,28 @@ fn job_of(node: &Node, app: &str, job: &str) -> Job {
         .read_local(|m, _| m.job(job).unwrap())
 }
 
+/// A job's deliveries that are cut on the async worker run again in full and arrive once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cut_delivery_reaches_the_app_once() {
+    let (c, owner, app) = cluster_with_app().await;
+    let _job_node = with_job_node(&c).await;
+    let nodes = || c.nodes.iter().flatten().map(|n| &n.node);
+    for n in nodes() {
+        n.set_attempt_limits(calimero_node::node::AttemptLimits {
+            host_calls: Duration::ZERO,
+            ..Default::default()
+        });
+    }
+    let cut = || nodes().map(|n| n.attempts()[1]).sum::<u64>();
+    let before = cut();
+    let (job, node) = ended_job(&c, &owner, &app, "chain", b"two steps").await;
+    let delivered = delivered_to(&owner, node, &app, &job).await;
+    assert_eq!(delivered["name"], "out.txt");
+    assert_eq!(job_of(node, &app, &job).delivered, 1);
+    // The submit, and the delivery.
+    assert!(cut() >= before + 2, "{} cut", cut() - before);
+}
+
 fn run_of(node: &Node, app: &str, run: &str) -> calimero_node::component::RunRecord {
     node.hosted(app)
         .unwrap()
@@ -695,7 +717,7 @@ async fn only_the_apps_owner_cancels_a_job_through_the_route() {
     keyed.use_api_key(&made.key).await;
     let link = owner
         .apps()
-        .public_link_create(&app, None, None, None, Some(&mut pk))
+        .public_link_create(&app, None, None, None, None, Some(&mut pk))
         .await
         .map(wire)
         .unwrap();
@@ -722,6 +744,11 @@ async fn only_the_apps_owner_cancels_a_job_through_the_route() {
     assert_eq!(code(&again), (409, "JOB_ENDED".to_owned()), "{again}");
     let unknown = cancel_route(&owner, &app, "j0-1-0").await.unwrap_err();
     assert_eq!(code(&unknown), (404, "NO_SUCH_JOB".to_owned()), "{unknown}");
+    // An id of any length is no job's.
+    let long = "j".repeat(4_000);
+    let unknown = cancel_route(&owner, &app, &long).await.unwrap_err();
+    assert_eq!(code(&unknown), (404, "NO_SUCH_JOB".to_owned()), "{unknown}");
+    assert_eq!(job_state(&owner, &app, &job).await, "cancelled");
 }
 
 /// Ownership is read at the cancel: once the owner hands the app to a member, the former owner is
@@ -740,7 +767,7 @@ async fn a_former_owner_cannot_cancel_a_job_once_the_app_is_handed_on() {
     let to = member.auth().me().await.map(wire).unwrap()["accountId"].clone();
     owner
         .apps()
-        .transfer(&app, to.as_str().unwrap(), Some(&mut pk))
+        .transfer(&app, to.as_str().unwrap(), None, Some(&mut pk))
         .await
         .unwrap();
     let e = cancel_route(&owner, &app, &job).await.unwrap_err();
@@ -838,7 +865,7 @@ async fn an_app_transfer_cancels_its_running_job_before_any_run_is_assigned_unde
     let to = member.auth().me().await.map(wire).unwrap()["accountId"].clone();
     owner
         .apps()
-        .transfer(&app, to.as_str().unwrap(), Some(&mut pk))
+        .transfer(&app, to.as_str().unwrap(), None, Some(&mut pk))
         .await
         .unwrap();
     let node: &Node = &c.nodes[c.app_leader(&app).unwrap()].as_ref().unwrap().node;
@@ -921,7 +948,7 @@ async fn a_lost_hand_over_command_leaves_the_apply_guard_to_end_the_job_at_its_n
     let to = member.auth().me().await.map(wire).unwrap()["accountId"].clone();
     owner
         .apps()
-        .transfer(&app, to.as_str().unwrap(), Some(&mut pk))
+        .transfer(&app, to.as_str().unwrap(), None, Some(&mut pk))
         .await
         .unwrap();
     let node: &Node = &c.nodes[c.app_leader(&app).unwrap()].as_ref().unwrap().node;
@@ -987,7 +1014,7 @@ async fn a_receipt_still_verifies_once_the_app_is_handed_on() {
     let to = to.as_str().unwrap().to_owned();
     owner
         .apps()
-        .transfer(&app, &to, Some(&mut pk))
+        .transfer(&app, &to, None, Some(&mut pk))
         .await
         .unwrap();
     let answer = receipt_as(&member, &app, &job, Some(2)).await.unwrap();
@@ -1275,7 +1302,7 @@ async fn a_job_receipt_is_refused_without_a_reason_to_read_it() {
 
     let made = alice
         .apps()
-        .public_link_create(&app, Some("Link"), None, Some(5), Some(&mut a))
+        .public_link_create(&app, Some("Link"), None, Some(5), None, Some(&mut a))
         .await
         .map(wire)
         .unwrap();

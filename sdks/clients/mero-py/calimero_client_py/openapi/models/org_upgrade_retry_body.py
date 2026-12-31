@@ -24,7 +24,8 @@ class OrgUpgradeRetryBody:
         confirm (Union[Unset, Confirm]): A passkey assertion over the challenge a `412 CONFIRM_REQUIRED` named: the same
             request sent again with it approves exactly that request.
         operator_proof (Union[Unset, OperatorProof]): The operator key's Ed25519 signature (hex) over the statement a
-            `428 OPERATOR_SIGNATURE_REQUIRED` named, with that statement's nonce.
+            `428 OPERATOR_SIGNATURE_REQUIRED` named, with that statement's nonce, or better one of the signer's own in the
+            same form, whose expiry its own clock names.
     """
 
     confirm: Union[Unset, "Confirm"] = UNSET

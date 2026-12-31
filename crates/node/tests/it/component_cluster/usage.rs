@@ -220,18 +220,224 @@ async fn actions_and_timed_out_calls_are_metered() {
     assert_eq!(refused.code(), Some("QUOTA_EXCEEDED"), "{refused}");
 }
 
-/// A call that times out on a state an entry committed past while it ran is built again on
-/// the newer state, and runs, and times out, again: both runs burned fuel, so both are in the
-/// usage book (`componentUnloggedRun` each). An earlier build kept only the last run's usage.
+/// The newest cluster version below the one that brings `Feature::CallUnits`.
+const BEFORE_CALL_UNITS: &str = "1.0.13";
+
+/// Runs, and call units, over every day of `app`'s usage book, which every node answers alike.
+async fn book_units(c: &Cluster, pk: &mut SoftAuthenticator, app: &str) -> (u64, u64) {
+    let applied = c.applied_on(c.app_leader(app).unwrap(), app);
+    let answers = usage_on_every_node(c, pk, app, applied).await;
+    assert!(
+        answers.iter().all(|a| *a == answers[0]),
+        "replicas differ: {answers:#?}"
+    );
+    runs_and_units(&answers[0])
+}
+
+/// The runs and call units of one node's usage answer.
+fn runs_and_units(answer: &Value) -> (u64, u64) {
+    let days = answer["days"].as_array().unwrap().iter();
+    days.chain([&answer["today"]])
+        .fold((0, 0), |(runs, units), d| {
+            (
+                runs + figure(&d["runs"]),
+                units + d.get("callUnits").map_or(0, figure),
+            )
+        })
+}
+
+/// `calimero_app_call_units_total` of `app` by kind, summed over the nodes.
+async fn metered_units(c: &Cluster, app: &str, kind: &str) -> u64 {
+    let label = format!("kind=\"{kind}\"");
+    let each = metric_on_each_node(c, "calimero_app_call_units_total", app, &label).await;
+    each.iter().sum::<f64>() as u64
+}
+
+/// Below the cluster version that brings them no entry carries call units; from it on, each
+/// run in the usage book adds its own: one for a small write, one per 4 KiB for a large one, by
+/// its fuel for one that timed out (none where its entry was not appended), one for a failed
+/// action's attempt, for each side of a call between apps, one for `init`, and none for a
+/// replayed key. The nodes' counters add up to the book. A view is in the counters alone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_timed_out_call_built_again_is_metered_for_every_run() {
+async fn call_units_are_in_the_book_and_the_counters_once_every_node_counts_them() {
     let c = Cluster::start_with(3, |cfg| {
+        calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some(BEFORE_CALL_UNITS));
+        cfg.metrics_listen = Some("127.0.0.1:0".parse().unwrap());
         cfg.budget = Some(calimero_app_host::Budget {
-            fuel: u64::MAX,
+            fuel: SPIN_FUEL,
             ..calimero_app_host::Budget::call()
         });
     })
     .await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let bundle = alice.packages().bundle_put(kv_wasm()).await.unwrap().hash;
+    let mut apps = Vec::new();
+    for name in ["kv", "other"] {
+        let made = alice
+            .apps()
+            .create(typed(json!({ "name": name, "bundle": &bundle })))
+            .await
+            .unwrap();
+        apps.push(made.app_id);
+    }
+    let (app, other) = (&apps[0], &apps[1]);
+    let write = |method: &'static str, args: Value, key: Option<&'static str>| {
+        let alice = &alice;
+        async move {
+            let _r = alice
+                .apps()
+                .call(app, method, Some(args), key, None, None)
+                .await
+                .unwrap();
+        }
+    };
+    let small = json!({ "key": "k", "value": "v" });
+    write("set", small.clone(), None).await;
+    let (runs, units) = book_units(&c, &mut pk, app).await;
+    assert_eq!((runs, units), (2, 0), "`init` and a write, without units");
+    assert_eq!(metered_units(&c, app, "mutation").await, 0);
+
+    common::egress::activate(&c).await;
+    write("set", small.clone(), Some("once")).await;
+    let after_small = book_units(&c, &mut pk, app).await;
+    assert_eq!(after_small, (3, 1));
+    write("set", small, Some("once")).await;
+    assert_eq!(book_units(&c, &mut pk, app).await, after_small, "a replay");
+
+    // Its first run is thrown away as another entry commits before it; the second stands.
+    let leader = &c.nodes[c.app_leader(app).unwrap()].as_ref().unwrap().node;
+    let conflicts = || leader.conflicts.load(std::sync::atomic::Ordering::Relaxed);
+    let conflicted = conflicts();
+    leader.conflict_next_call();
+    write("set", json!({ "key": "k", "value": "w" }), None).await;
+    assert_eq!(conflicts(), conflicted + 1);
+    assert_eq!(book_units(&c, &mut pk, app).await, (4, 2));
+    assert_eq!(metered_units(&c, app, "mutation").await, 2);
+
+    let large = json!({ "key": "k", "value": "v".repeat(20_000) });
+    write("put", large, None).await;
+    let (runs, units) = book_units(&c, &mut pk, app).await;
+    assert_eq!((runs, units), (5, 2 + 5), "20,000 bytes fill five units");
+
+    let e = call_once(&alice, app, "spin", "spin-1").await.unwrap_err();
+    assert_eq!(e.code(), Some("TIMEOUT"), "{e}");
+    let timed_out = SPIN_FUEL / 10_000_000;
+    let (runs, units) = book_units(&c, &mut pk, app).await;
+    assert_eq!((runs, units), (6, 7 + timed_out));
+    assert_eq!(metered_units(&c, app, "mutation").await, units);
+
+    leader.oversize_usage(true);
+    let e = call_once(&alice, app, "spin", "spin-2").await.unwrap_err();
+    leader.oversize_usage(false);
+    assert_eq!(e.code(), Some("TIMEOUT"), "{e}");
+    let unlogged = book_units(&c, &mut pk, app).await;
+    assert_eq!(unlogged, (runs, units), "its entry was not appended");
+    assert_eq!(metered_units(&c, app, "mutation").await, units);
+
+    // The call that starts it, its one attempt and `onActionFailed`.
+    write("explode", json!({}), None).await;
+    let _f = eventually(&alice, app, "actionFailures", json!({}), |f| {
+        f["explode"].is_string()
+    })
+    .await;
+    let (runs, units) = book_units(&c, &mut pk, app).await;
+    assert_eq!((runs, units), (9, 10 + timed_out));
+    assert_eq!(metered_units(&c, app, "action").await, 1);
+    assert_eq!(metered_units(&c, app, "mutation").await, units - 1);
+
+    // A call between apps is one run on each.
+    let relayed = json!({ "app": other, "key": "from", "value": "kv" });
+    write("relay", relayed, None).await;
+    let _v = eventually(&alice, other, "get", json!({ "key": "from" }), |v| {
+        *v == json!("kv")
+    })
+    .await;
+    assert_eq!(
+        book_units(&c, &mut pk, app).await,
+        (runs + 1, units + 1),
+        "the sender's own run"
+    );
+    let (_, received) = book_units(&c, &mut pk, other).await;
+    assert_eq!(received, 1, "the delivered call, on the app it called");
+    assert_eq!(metered_units(&c, other, "mutation").await, 1);
+    assert_eq!(metered_units(&c, other, "followup").await, 0);
+
+    let made = alice
+        .apps()
+        .create(typed(json!({ "name": "new", "bundle": &bundle })))
+        .await
+        .unwrap();
+    assert_eq!(
+        book_units(&c, &mut pk, &made.app_id).await,
+        (1, 1),
+        "`init`"
+    );
+    assert_eq!(metered_units(&c, &made.app_id, "mutation").await, 1);
+
+    // A view: no run in the book, its units on the node that ran it.
+    let views = metered_units(&c, app, "view").await;
+    let _v = strong_view(&alice, app, "get", json!({ "key": "k" })).await;
+    assert_eq!(metered_units(&c, app, "view").await, views + 1);
+    assert_eq!(book_units(&c, &mut pk, app).await, (runs + 1, units + 1));
+}
+
+/// A timer's tick has its units under `followup`, in the book and in the counters: one for a
+/// tick that ends well, and by its fuel for each run of one that timed out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_ticks_call_units_are_followups_and_so_are_a_timed_out_ones() {
+    let c = Cluster::start_with(3, |cfg| {
+        cfg.metrics_listen = Some("127.0.0.1:0".parse().unwrap());
+        cfg.budget = Some(calimero_app_host::Budget {
+            fuel: SPIN_FUEL,
+            wall_clock: Duration::from_millis(300),
+            ..calimero_app_host::Budget::call()
+        });
+    })
+    .await;
+    common::egress::activate(&c).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let bundle = alice.packages().bundle_put(kv_wasm()).await.unwrap().hash;
+    let body = json!({ "name": "kv", "bundle": bundle });
+    let app = alice.apps().create(typed(body)).await.unwrap().app_id;
+    c.advance_all(HOUR);
+    let _rows = beats_reach(&alice, &app, 1, 10).await;
+    assert_eq!(
+        book_units(&c, &mut pk, &app).await,
+        (2, 2),
+        "`init`, a tick"
+    );
+    assert_eq!(metered_units(&c, &app, "followup").await, 1);
+
+    // Ticks spin past their deadline until the stall ends, then the slot runs well.
+    let stall = json!({ "ms": (HOUR + 1500).to_string() });
+    let _until = (alice.apps())
+        .call(&app, "stallBeats", Some(stall), None, None, None)
+        .await
+        .unwrap();
+    c.advance_all(HOUR);
+    let _rows = beats_reach(&alice, &app, 2, 10).await;
+    let (runs, units) = book_units(&c, &mut pk, &app).await;
+    let timed_out = runs - 4; // beside `init`, two ticks and the stall
+    assert!(timed_out > 0, "no tick timed out");
+    let spun = timed_out * (SPIN_FUEL / 10_000_000);
+    assert_eq!(units, 4 + spun);
+    assert_eq!(metered_units(&c, &app, "followup").await, 2 + spun);
+    assert_eq!(metered_units(&c, &app, "mutation").await, 2);
+}
+
+/// A call that times out on a state an entry committed past while it ran is built again on
+/// the newer state, and runs, and times out, again: both runs burned fuel, so both are in the
+/// usage book (`componentUnloggedRun` each), with the call units of each.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_timed_out_call_built_again_is_metered_for_every_run() {
+    let c = Cluster::start_with(3, |cfg| {
+        cfg.budget = Some(calimero_app_host::Budget {
+            fuel: SPIN_FUEL,
+            ..calimero_app_host::Budget::call()
+        });
+    })
+    .await;
+    common::egress::activate(&c).await;
     let (alice, mut pk) = signed_up(&c, 0, "alice").await;
     let bundle = alice
         .packages()
@@ -259,8 +465,7 @@ async fn a_timed_out_call_built_again_is_metered_for_every_run() {
         .unwrap();
     let leader = c.app_leader(&app).unwrap();
     let g = hosted_on(&c, leader, &app).await;
-    let (runs0, _) =
-        usage_totals(&usage_on_every_node(&c, &mut pk, &app, c.applied_on(leader, &app)).await[0]);
+    let (runs0, units0) = book_units(&c, &mut pk, &app).await;
     let before = g.applied();
     // While `spin` runs to its wall clock (`CALL_WALL_CLOCK`), an entry from outside the
     // proposal lock commits: the timed-out reply was built below the read index, so the
@@ -287,10 +492,9 @@ async fn a_timed_out_call_built_again_is_metered_for_every_run() {
         answers.iter().all(|a| *a == answers[0]),
         "replicas differ: {answers:#?}"
     );
-    let (runs1, _) = usage_totals(&answers[0]);
     assert_eq!(
-        runs1,
-        runs0 + 2,
+        runs_and_units(&answers[0]),
+        (runs0 + 2, units0 + 2 * (SPIN_FUEL / 10_000_000)),
         "both timed-out runs are in the book, the first one's too"
     );
     assert_eq!(
@@ -298,6 +502,55 @@ async fn a_timed_out_call_built_again_is_metered_for_every_run() {
         target,
         "the entry from outside and one usage entry per run, nothing else"
     );
+}
+
+/// A call that times out logs what it used in its own turn, so it is answered while the calls
+/// queued behind it on the app still wait for theirs, each of which may take its whole budget.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_timed_out_call_is_answered_before_the_calls_queued_behind_it_run() {
+    const CALLS: u64 = 4;
+    let c = Cluster::start_with(1, |cfg| {
+        cfg.budget = Some(calimero_app_host::Budget {
+            fuel: u64::MAX,
+            wall_clock: Duration::from_millis(600),
+            ..calimero_app_host::Budget::call()
+        });
+    })
+    .await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let bundle = alice
+        .packages()
+        .bundle_put(kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let app = alice
+        .apps()
+        .create(typed(json!({ "name": "kv", "bundle": &bundle })))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    set(&alice, &app, "warm").await.unwrap();
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let (runs0, _) = usage_totals(&app_usage(&alice, &app).await);
+    let before = node.logged_runs();
+    let keys: Vec<String> = (0..CALLS).map(|i| format!("spin-{i}")).collect();
+    let mut calls: futures_util::stream::FuturesUnordered<_> = keys
+        .iter()
+        .map(|key| call_once(&alice, &app, "spin", key))
+        .collect();
+    let first = calls.next().await.unwrap();
+    let started = node.logged_runs() - before;
+    assert_eq!(first.unwrap_err().code(), Some("TIMEOUT"));
+    assert!(
+        started < CALLS,
+        "the first answer came once all {started} calls had started"
+    );
+    while let Some(answer) = calls.next().await {
+        assert_eq!(answer.unwrap_err().code(), Some("TIMEOUT"));
+    }
+    let (runs1, _) = usage_totals(&app_usage(&alice, &app).await);
+    assert_eq!(runs1, runs0 + CALLS, "each call is in the book once");
 }
 
 /// Waits until every running node has applied what the app's leader has: a
@@ -369,7 +622,7 @@ async fn usage_survives_a_leader_change_and_a_snapshot_install() {
         set(&alice, &app, v).await.unwrap();
         calls += 1;
     }
-    let lagging_applied = c.applied_on(lagging, &app);
+    let lagging_applied = c.caught_up_on(lagging, &app).await;
     c.stop(lagging).await;
 
     // While it is down: a tick and some calls, then the two live nodes snapshot and purge
@@ -385,12 +638,7 @@ async fn usage_survives_a_leader_change_and_a_snapshot_install() {
     let behind = c.applied_on(leader, &app);
     for i in [leader, other] {
         let g = hosted_on(&c, i, &app).await;
-        g.snapshot_through(behind, Duration::from_secs(30))
-            .await
-            .unwrap();
-        g.purge_log_through(behind, Duration::from_secs(30))
-            .await
-            .unwrap();
+        cut_log(&g, behind).await;
     }
     c.restart(lagging, |cfg| {
         cfg.raft.snapshot_every = 1_000_000;
@@ -399,14 +647,8 @@ async fn usage_survives_a_leader_change_and_a_snapshot_install() {
     .await;
     let target = c.applied_on(leader, &app);
     let group = hosted_on(&c, lagging, &app).await;
-    let node = &c.nodes[lagging].as_ref().unwrap().node;
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    let snapshot = || {
-        node.engine
-            .snapshot_file(group.id())
-            .unwrap()
-            .map(|(index, _, _)| index)
-    };
+    let snapshot = || group.metrics().snapshot.map(|l| l.index);
     while group.applied() < target || snapshot().is_none() {
         assert!(
             std::time::Instant::now() < deadline,

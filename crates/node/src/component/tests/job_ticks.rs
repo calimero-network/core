@@ -2047,6 +2047,7 @@ fn a_collect_names_its_inputs_by_selector_past_the_run_and_list_limits() {
 fn a_selector_names_only_this_jobs_steps() {
     let refused = [
         json!({ "outputsOf": { "step": "theirs" } }),
+        json!({ "outputsOf": { "step": "s".repeat(60_000) } }),
         json!({ "outputsOf": { "step": "s0", "job": "j9-9-9" } }),
         json!({ "outputsOf": { "tick": 5 } }),
     ];
@@ -4127,6 +4128,8 @@ fn delivering(mut w: World) -> World {
         compute_bundle: None,
         job_delivery: Some("onDelivered".into()),
         base_index: w.last,
+        restore_point: None,
+        ts_ms: 0,
     });
     assert!(a.status == Status::Ok, "{a:?}");
     w

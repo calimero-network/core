@@ -19,6 +19,7 @@
   "inputs": [
     "docs/public/openapi.json",
     "crates/client/tests/fixtures/receipt-vectors.json",
+    "crates/client/tests/fixtures/recovery-order.json",
     "crates/client/tests/fixtures/stream-vectors.json",
     "sdks/abi/kv.abi.json",
     "scripts/app-codegen.sh",

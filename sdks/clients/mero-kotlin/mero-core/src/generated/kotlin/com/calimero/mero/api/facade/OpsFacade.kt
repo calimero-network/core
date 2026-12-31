@@ -18,6 +18,39 @@ class OpsFacade internal constructor(
     private val api: (PasskeyProvider?, DeviceSigner?, Set<String>) -> MeroApi,
 ) {
     /**
+     * The names packages are served at
+     *
+     * On fresh state. At most 64, so not paged.
+     *
+     * **Who:** the ops token.
+     *
+     * `GET /ops/app-names` (`ops_app_names_get`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun appNamesGet(): AppNames =
+        api(null, null, emptySet()).ops.opsAppNamesGet()
+
+    /**
+     * Set the names packages are served at
+     *
+     * Every name at once: `{name}.{apps domain}` serves its package's frontend, and a name left out is gone. A name is lowercase letters, digits and inner hyphens, at most 63 characters and not 52; the package need not be installed yet (its name answers `404` until it is). Signed over `cluster / __app_names / { names }`; `400 REJECTED` for a name that is none of these or past 64 names; `400 NOT_SERVING` on a cluster that serves no frontends; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.
+     *
+     * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+     *
+     * `PUT /ops/app-names` (`ops_app_names_set`).
+     *
+     * Answers `428 OPERATOR_SIGNATURE_REQUIRED` first: signed by [operator], else the client's ([CalimeroClient.operator]); with neither, [com.calimero.mero.OperatorSignatureRequired] reaches the caller.
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun appNamesSet(
+        names: kotlin.collections.Map<kotlin.String, kotlin.String>,
+        operator: DeviceSigner? = null,
+    ): AppNames =
+        api(null, operator, emptySet()).ops.opsAppNamesSet(opsAppNamesSetRequest = OpsAppNamesSetRequest(names = names))
+
+    /**
      * What each app runs
      *
      * Each app's bundle, package, publisher, who holds its upgrades and release approvals, its last upgrade, approved releases, replicas' releases and `lastWriteAt`.
@@ -37,7 +70,7 @@ class OpsFacade internal constructor(
     /**
      * Snapshot the apps this node leads
      *
-     * Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name the groups it backed up, the ones the node stopped holding while it ran (skipped, not an error) and the ones backed up from a snapshot behind what the node applied. Any other group's failure fails the backup.
+     * Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name the groups it backed up, the ones the node stopped holding or leading while it ran, holds nothing of yet, or left to their leader, which answered while this node's copy was behind (skipped, not an error), and the ones backed up from a snapshot behind what the node applied. It answers once the states are written: `filesWaiting` counts the pieces of files the node's next passes have yet to copy. Any other group's failure fails the backup. One asked for while an earlier one asked for still runs is refused.
      *
      * **Who:** the ops token.
      *
@@ -63,6 +96,42 @@ class OpsFacade internal constructor(
      */
     suspend fun backupKey(): BackupKeyAnswer =
         api(null, null, emptySet()).ops.opsBackupKey()
+
+    /**
+     * Build the state an app had at a minute
+     *
+     * From the full copies and packs in the receiving node's `--backup-dir`, never relayed to another; `409 NO_BACKUP_DIR` without one, `404 BACKUP_NOT_FOUND` where no such file of the app is there. `minute` is a Unix minute (seconds since the epoch, divided by 60): the state is the one after the last entry of that minute. `founding` names the founding of the cluster it is of, needed where files of more than one are at hand (`409 FOUNDING_NOT_CLEAR`, whose `details` name them). A state the replicas are not known to have agreed on is refused `409 NOT_PROVEN` unless `unproven` is sent. `broughtBack` names a request whose uploaded backups were brought back into `{backup-dir}/.brought-back/{id}/`: the state is built from those alone, once they are all there for this app and minute, else `409 NOT_BROUGHT_BACK`. The app runs on meanwhile. Answers once the state is built, and goes on when the caller goes away (`GET` then says how it went); one is built at a time on a node, another is refused `409 BUILD_IN_PROGRESS`. The state is kept on that node for `restoreFilesKeptHours` (`GET /ops/quotas`; a day by default), for `POST /ops/apps/{app}/restore { built }`.
+     *
+     * **Who:** the ops token.
+     *
+     * `POST /ops/apps/{app}/build` (`ops_build`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun build(
+        app: kotlin.String,
+        minute: kotlin.Long,
+        founding: kotlin.String? = null,
+        unproven: kotlin.Boolean? = null,
+        broughtBack: kotlin.String? = null,
+    ): StateBuilt =
+        api(null, null, emptySet()).ops.opsBuild(app = app, opsBuildRequest = OpsBuildRequest(minute = minute, founding = founding, unproven = unproven, broughtBack = broughtBack))
+
+    /**
+     * How the last build of an app's state went
+     *
+     * On the receiving node, never relayed to another: whether it runs, what it built, or the error it ended with. `404 NOT_FOUND` where none was asked for lately (`restoreFilesKeptHours`).
+     *
+     * **Who:** the ops token.
+     *
+     * `GET /ops/apps/{app}/build` (`ops_build_status`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun buildStatus(
+        app: kotlin.String,
+    ): BuildStatus =
+        api(null, null, emptySet()).ops.opsBuildStatus(app = app)
 
     /**
      * The cluster's identity
@@ -188,9 +257,65 @@ class OpsFacade internal constructor(
         api(null, operator, emptySet()).ops.opsDeploymentsGranted()
 
     /**
+     * The differences between apps' replicas
+     *
+     * What waits for the operator's decision, though the replicas agree again and also for a group the app left. Every node shows what root's log has; what only the node that found it has yet (`logged: false`) and `notCompared` are the answering node's own.
+     *
+     * **Who:** the ops token.
+     *
+     * `GET /ops/differences` (`ops_differences`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun differences(): OpsDifferences =
+        api(null, null, emptySet()).ops.opsDifferences()
+
+    /**
+     * Decide which state was right where an app's replicas differed
+     *
+     * Signed over `<app> / __digest_difference / { group, index, seen, right }`: a sighting of `GET /ops/differences` (its `index` and `seen`) and the `digest` of its side that was right, or the item's own `seen` with `index` and `right` left out (signed as `null`) where no replica was right. Any node takes it. It proves no state and changes no replica: replace the nodes in `replace` with `POST /ops/apps/{app}/replicas`. `409 DIFFERENCE_CHANGED`: it is not as it was signed for any more, so look again. `409 STILL_IN_GROUP`: that none was right is taken only once the app left the group, so restore it from a backup first. `409 RIGHT_SIDE_LEFT`: the app runs on the group and none of its voters had that state. `503` while nobody can say who votes.
+     *
+     * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+     *
+     * `POST /ops/apps/{app}/digest-difference` (`ops_digest_difference`).
+     *
+     * Answers `428 OPERATOR_SIGNATURE_REQUIRED` first: signed by [operator], else the client's ([CalimeroClient.operator]); with neither, [com.calimero.mero.OperatorSignatureRequired] reaches the caller.
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun digestDifference(
+        app: kotlin.String,
+        group: kotlin.Long,
+        seen: kotlin.String,
+        index: kotlin.Long? = null,
+        right: kotlin.String? = null,
+        operator: DeviceSigner? = null,
+    ): DifferenceDecided =
+        api(null, operator, emptySet()).ops.opsDigestDifference(app = app, opsDigestDifferenceRequest = OpsDigestDifferenceRequest(group = group, seen = seen, index = index, right = right))
+
+    /**
+     * Drain a node before its apps move
+     *
+     * Marks a node that apps still keep replicas on as on its way out, to leave the cluster fewer than 3 replica nodes: nothing new is placed on it, tenant and session groups move their votes off it, and an app may be moved onto the nodes that stay, however few. Nothing is removed: move the apps, then `DELETE /ops/nodes/{id}`, which refuses as ever while an app is on the node. Signed as the removal is, over `cluster / __remove_node / { id }`, without spending it. Refused `400` where no other replica node stays, `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.21. Again: changes nothing. Registering the node again ends the drain.
+     *
+     * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+     *
+     * `POST /ops/nodes/{id}/drain` (`ops_drain_node`).
+     *
+     * Answers `428 OPERATOR_SIGNATURE_REQUIRED` first: signed by [operator], else the client's ([CalimeroClient.operator]); with neither, [com.calimero.mero.OperatorSignatureRequired] reaches the caller.
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun drainNode(
+        id: kotlin.String,
+        operator: DeviceSigner? = null,
+    ): kotlinx.serialization.json.JsonObject =
+        api(null, operator, emptySet()).ops.opsDrainNode(id = id)
+
+    /**
      * The control-plane groups on this node
      *
-     * Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (as last checkpointed here). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.
+     * Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (what its state's rows take here) and `backup` (its newest backup, while this node backs it up; a session group has none). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.
      *
      * **Who:** the ops token.
      *
@@ -256,6 +381,39 @@ class OpsFacade internal constructor(
         id: kotlin.String,
     ): kotlinx.serialization.json.JsonElement =
         api(null, null, emptySet()).ops.opsJobNodeAttestation(id = id)
+
+    /**
+     * Whether joint accounts are on
+     *
+     * `{ allowed: false }` until the operator turns them on.
+     *
+     * **Who:** the ops token.
+     *
+     * `GET /ops/joint-accounts` (`ops_joint_accounts_get`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun jointAccountsGet(): JointSetting =
+        api(null, null, emptySet()).ops.opsJointAccountsGet()
+
+    /**
+     * Turn joint accounts on or off
+     *
+     * Whether new joint accounts may be made; those already made are unaffected. Signed over `cluster / __set_joint_accounts / { allowed }`; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.
+     *
+     * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+     *
+     * `POST /ops/joint-accounts` (`ops_joint_accounts_set`).
+     *
+     * Answers `428 OPERATOR_SIGNATURE_REQUIRED` first: signed by [operator], else the client's ([CalimeroClient.operator]); with neither, [com.calimero.mero.OperatorSignatureRequired] reaches the caller.
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun jointAccountsSet(
+        allowed: kotlin.Boolean,
+        operator: DeviceSigner? = null,
+    ): kotlinx.serialization.json.JsonObject =
+        api(null, operator, emptySet()).ops.opsJointAccountsSet(opsJointAccountsSetRequest = OpsJointAccountsSetRequest(allowed = allowed))
 
     /**
      * Manage a package
@@ -329,9 +487,10 @@ class OpsFacade internal constructor(
         team: kotlin.String? = null,
         cascade: kotlin.Boolean? = null,
         migrate: kotlin.String? = null,
+        withoutRestorePoint: kotlin.Boolean? = null,
         operator: DeviceSigner? = null,
     ): UpgradeRunPage =
-        api(null, operator, emptySet()).ops.opsOrgUpgrade(org = org, orgUpgradeBody = OrgUpgradeBody(`package` = `package`, version = version, team = team, cascade = cascade, migrate = migrate))
+        api(null, operator, emptySet()).ops.opsOrgUpgrade(org = org, orgUpgradeBody = OrgUpgradeBody(`package` = `package`, version = version, team = team, cascade = cascade, migrate = migrate, withoutRestorePoint = withoutRestorePoint))
 
     /**
      * An operator's upgrade run's progress
@@ -612,13 +771,20 @@ class OpsFacade internal constructor(
         maxRefExportStreamsPerNode: kotlin.Long? = null,
         maxClientConnectionsPerNode: kotlin.Long? = null,
         maxReservedConnectionsPerNode: kotlin.Long? = null,
+        backupKeptDays: kotlin.Long? = null,
+        deletedAppBackupKeptDays: kotlin.Long? = null,
+        restoreFilesKeptHours: kotlin.Long? = null,
+        maxRestoreBuildHours: kotlin.Long? = null,
+        backupLogBytesPerApp: kotlin.Long? = null,
+        backupLogBytesPerNode: kotlin.Long? = null,
         maxConcurrentRuns: com.calimero.mero.Explicit<kotlin.Long>? = null,
         computeFuel: com.calimero.mero.Explicit<kotlin.String>? = null,
         maxFileBytes: com.calimero.mero.Explicit<kotlin.Long>? = null,
         maxOrgs: com.calimero.mero.Explicit<kotlin.Long>? = null,
+        uncompressedBackups: com.calimero.mero.Explicit<kotlin.Boolean>? = null,
         operator: DeviceSigner? = null,
     ): kotlinx.serialization.json.JsonObject =
-        api(null, operator, setOfNotNull("maxConcurrentRuns".takeIf { maxConcurrentRuns != null && maxConcurrentRuns.value == null }, "computeFuel".takeIf { computeFuel != null && computeFuel.value == null }, "maxFileBytes".takeIf { maxFileBytes != null && maxFileBytes.value == null }, "maxOrgs".takeIf { maxOrgs != null && maxOrgs.value == null })).ops.opsQuotasSet(quotaChanges = QuotaChanges(org = org, orgs = orgs, maxAppsPerAccount = maxAppsPerAccount, maxBundleBytesPerAccount = maxBundleBytesPerAccount, maxApiKeysPerAccount = maxApiKeysPerAccount, maxOrgsPerAccount = maxOrgsPerAccount, maxAccounts = maxAccounts, maxFileBytesPerOrg = maxFileBytesPerOrg, maxConcurrentRunsPerOrg = maxConcurrentRunsPerOrg, computeFuelPerOrg = computeFuelPerOrg, maxFuelPerDeveloperPerDay = maxFuelPerDeveloperPerDay, maxTeamsPerOrg = maxTeamsPerOrg, maxMetadataBytesPerOrg = maxMetadataBytesPerOrg, maxMetadataBytesPerAccount = maxMetadataBytesPerAccount, maxBodiesPerAccount = maxBodiesPerAccount, maxViewStreamsPerNode = maxViewStreamsPerNode, maxViewStreamsPerAccount = maxViewStreamsPerAccount, maxViewStreamsPerApp = maxViewStreamsPerApp, maxAnonymousViewStreamsPerApp = maxAnonymousViewStreamsPerApp, maxAnonymousViewStreamsPerNode = maxAnonymousViewStreamsPerNode, maxEgressStartsPerMinute = maxEgressStartsPerMinute, maxExportStreamsPerNode = maxExportStreamsPerNode, maxRefExportStreamsPerNode = maxRefExportStreamsPerNode, maxClientConnectionsPerNode = maxClientConnectionsPerNode, maxReservedConnectionsPerNode = maxReservedConnectionsPerNode, maxConcurrentRuns = maxConcurrentRuns?.value, computeFuel = computeFuel?.value, maxFileBytes = maxFileBytes?.value, maxOrgs = maxOrgs?.value))
+        api(null, operator, setOfNotNull("maxConcurrentRuns".takeIf { maxConcurrentRuns != null && maxConcurrentRuns.value == null }, "computeFuel".takeIf { computeFuel != null && computeFuel.value == null }, "maxFileBytes".takeIf { maxFileBytes != null && maxFileBytes.value == null }, "maxOrgs".takeIf { maxOrgs != null && maxOrgs.value == null }, "uncompressedBackups".takeIf { uncompressedBackups != null && uncompressedBackups.value == null })).ops.opsQuotasSet(quotaChanges = QuotaChanges(org = org, orgs = orgs, maxAppsPerAccount = maxAppsPerAccount, maxBundleBytesPerAccount = maxBundleBytesPerAccount, maxApiKeysPerAccount = maxApiKeysPerAccount, maxOrgsPerAccount = maxOrgsPerAccount, maxAccounts = maxAccounts, maxFileBytesPerOrg = maxFileBytesPerOrg, maxConcurrentRunsPerOrg = maxConcurrentRunsPerOrg, computeFuelPerOrg = computeFuelPerOrg, maxFuelPerDeveloperPerDay = maxFuelPerDeveloperPerDay, maxTeamsPerOrg = maxTeamsPerOrg, maxMetadataBytesPerOrg = maxMetadataBytesPerOrg, maxMetadataBytesPerAccount = maxMetadataBytesPerAccount, maxBodiesPerAccount = maxBodiesPerAccount, maxViewStreamsPerNode = maxViewStreamsPerNode, maxViewStreamsPerAccount = maxViewStreamsPerAccount, maxViewStreamsPerApp = maxViewStreamsPerApp, maxAnonymousViewStreamsPerApp = maxAnonymousViewStreamsPerApp, maxAnonymousViewStreamsPerNode = maxAnonymousViewStreamsPerNode, maxEgressStartsPerMinute = maxEgressStartsPerMinute, maxExportStreamsPerNode = maxExportStreamsPerNode, maxRefExportStreamsPerNode = maxRefExportStreamsPerNode, maxClientConnectionsPerNode = maxClientConnectionsPerNode, maxReservedConnectionsPerNode = maxReservedConnectionsPerNode, backupKeptDays = backupKeptDays, deletedAppBackupKeptDays = deletedAppBackupKeptDays, restoreFilesKeptHours = restoreFilesKeptHours, maxRestoreBuildHours = maxRestoreBuildHours, backupLogBytesPerApp = backupLogBytesPerApp, backupLogBytesPerNode = backupLogBytesPerNode, maxConcurrentRuns = maxConcurrentRuns?.value, computeFuel = computeFuel?.value, maxFileBytes = maxFileBytes?.value, maxOrgs = maxOrgs?.value, uncompressedBackups = uncompressedBackups?.value))
 
     /**
      * A node's receipt key
@@ -769,7 +935,7 @@ class OpsFacade internal constructor(
     /**
      * Restore an app from its sealed backup
      *
-     * Signed over `<app> / __restore_app / { backup, sha256 }`, and for a pinned instance (its record's `lineage`) `bundle` and `computeBundle` too, what the restore runs. The receiving node holds the backup (`backup`, else the newest, in `{backup-dir}/{app}/`) and seeds the restore; answers once every replica holds the restored state: the rows restored, the backup (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app group's Raft status. `recovery` restores from a recovery-disk file instead (in the app's holder's directory under `--recover-from`, else `--recovery-dir`), opened with the data key its holder opened from it (hex); `backup` is then the file's name and `sha256` its body's. A pinned instance (its record's `lineage`) is restored only from a backup whose bundle a release of its own package and publisher ships (`409 OUTSIDE_LINEAGE`), never one older than its `floor` (`409 LINEAGE_OLDER_RELEASE`), whoever signs it, each before the signature is asked for.
+     * Signed over `<app> / __restore_app / { org, backup, sha256, index, unproven, group, replicas, bundle, computeBundle, useBackupSecrets }`: the organization the app is in, the backup, the group the app leaves, the nodes and the code it runs on after. Below the cluster version of `operatorStatements`, over `{ backup, sha256 }`, for a pinned instance (its record's `lineage`) `bundle` and `computeBundle` too, and with `useBackupSecrets` also `useBackupSecrets: true`. The app keeps the secret values it had when the restore started; where its group does not confirm them, `409 PRESENT_SECRETS_UNREACHABLE` and nothing is restored, unless `useBackupSecrets` takes the backup's (only from the cluster version of `presentSecrets` on: `409 FEATURE_NOT_ACTIVE` below it). An app that waits for its backup in a cluster founded again gets the backup's without it. `built` names a state built on the receiving node (`POST /ops/apps/{app}/build`) instead of a backup, which is kept for `restoreFilesKeptHours`; one that nothing proves (`-unproven` in its name, and so in what is signed) is refused `409 NOT_PROVEN` unless `unproven` is sent. `group` names the app group the caller expects to replace: `409 APP_GROUP_CHANGED`, and nothing is changed, where the app is in another one by then. An app of an organization a joint account owns is restored only while it waits for its backup in a cluster founded again, until that restore is done (from the cluster version of `jointRestores` on: `409 FEATURE_NOT_ACTIVE` below it), and never from a state that nothing proves; any other is refused `400 REJECTED` before the signature is asked for. The bytes of the app's files come from beside the backup, `{app}/segments` of `--backup-dir` or a node that serves them; `409 RECOVERY_SEGMENTS_MISSING` names what is nowhere. The receiving node holds the backup (`backup`, in `{app}/` of its `--backup-dir` or, on the founder of a cluster founded again, of `--restore-from`, first there for an app that waits for its backup; when left out, the one an earlier restore that is not done took, else the newest of the app's present group, or after a founding of the group backed up last) and seeds the restore; answers once every replica holds the restored state: the rows restored, the backup (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app group's Raft status. `recovery` restores from a recovery-disk file instead (in the app's holder's directory under `--recover-from`, else `--recovery-dir`), opened with the data key its holder opened from it (hex); `backup` is then the file's name and `sha256` its body's. A pinned instance (its record's `lineage`) is restored only from a backup whose bundle a release of its own package and publisher ships (`409 OUTSIDE_LINEAGE`), never one older than its `floor` (`409 LINEAGE_OLDER_RELEASE`), whoever signs it, each before the signature is asked for.
      *
      * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
      *
@@ -783,9 +949,13 @@ class OpsFacade internal constructor(
         app: kotlin.String,
         backup: kotlin.String? = null,
         recovery: OpsRestoreRequestRecovery? = null,
+        useBackupSecrets: kotlin.Boolean? = null,
+        built: kotlin.String? = null,
+        unproven: kotlin.Boolean? = null,
+        group: kotlin.Long? = null,
         operator: DeviceSigner? = null,
     ): AppRestored =
-        api(null, operator, emptySet()).ops.opsRestore(app = app, opsRestoreRequest = OpsRestoreRequest(backup = backup, recovery = recovery))
+        api(null, operator, emptySet()).ops.opsRestore(app = app, opsRestoreRequest = OpsRestoreRequest(backup = backup, recovery = recovery, useBackupSecrets = useBackupSecrets, built = built, unproven = unproven, group = group))
 
     /**
      * One of the operator's secrets
@@ -982,7 +1152,7 @@ class OpsFacade internal constructor(
     /**
      * Move an app's replicas
      *
-     * Signed over `<app> / __set_replicas / { replicas }` (sorted); at least `min(3, nodes)` registered nodes, each on a release the app's owner approved. The set it already has answers `unchanged: true`. `status` is the app group's Raft status when the move finished (as the leader saw it).
+     * Signed over `<app> / __set_replicas / { replicas, org }` (`org`: the organization the app is in, named from the cluster version of `operatorStatements` on; `replicas` sorted); at least `min(3, nodes)` registered nodes, a node being drained not counted (fewer only where a majority of the app's group confirms that exactly those vote in it now, and not during a restore), each on a release the app's owner approved. The set it already has answers `unchanged: true`. `status` is the app group's Raft status when the move finished (as the leader saw it).
      *
      * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
      *
@@ -1108,7 +1278,7 @@ class OpsFacade internal constructor(
     /**
      * Upgrade an app as the operator
      *
-     * To a release the operator installed, where the operator holds app upgrades. A pinned instance (its record's `lineage`) is held to its package, publisher and forward order as for anyone (`409 OUTSIDE_LINEAGE`, `409 LINEAGE_OLDER_RELEASE`). `error` is the app log's error value (`null` when it ran), free-form: the app's own.
+     * Signed over `<app> / __upgrade / { bundle, migrate, org }` (`org`: the organization the app is in, named from the cluster version of `operatorStatements` on). To a release the operator installed, where the operator holds app upgrades. A pinned instance (its record's `lineage`) is held to its package, publisher and forward order as for anyone (`409 OUTSIDE_LINEAGE`, `409 LINEAGE_OLDER_RELEASE`). `error` is the app log's error value (`null` when it ran), free-form: the app's own. A restore point is taken first, the week's way back (`POST /apps/{app}/undo`); where none can be, `503 RESTORE_POINT_NOT_TAKEN` and nothing ran, unless `withoutRestorePoint` says to go on without one.
      *
      * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
      *
@@ -1125,7 +1295,8 @@ class OpsFacade internal constructor(
         version: kotlin.String? = null,
         service: kotlin.String? = null,
         migrate: kotlin.String? = null,
+        withoutRestorePoint: kotlin.Boolean? = null,
         operator: DeviceSigner? = null,
     ): UpgradeApplied =
-        api(null, operator, emptySet()).ops.opsUpgrade(app = app, opsUpgradeRequest = OpsUpgradeRequest(bundle = bundle, `package` = `package`, version = version, service = service, migrate = migrate))
+        api(null, operator, emptySet()).ops.opsUpgrade(app = app, opsUpgradeRequest = OpsUpgradeRequest(bundle = bundle, `package` = `package`, version = version, service = service, migrate = migrate, withoutRestorePoint = withoutRestorePoint))
 }

@@ -36,6 +36,7 @@ import kotlinx.serialization.Contextual
  * @param expiresAt 
  * @param expired 
  * @param ratePerMinute 
+ * @param maxBodyBytes 
  * @param createdBy 
  * @param createdAt 
  */
@@ -57,6 +58,9 @@ data class LinkView (
 
     @SerialName(value = "ratePerMinute")
     val ratePerMinute: kotlin.Long,
+
+    @SerialName(value = "maxBodyBytes")
+    val maxBodyBytes: kotlin.Long,
 
     @SerialName(value = "createdBy")
     val createdBy: kotlin.String,

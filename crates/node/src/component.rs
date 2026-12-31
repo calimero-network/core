@@ -37,6 +37,7 @@ pub mod job_receipts;
 pub(crate) mod job_ticks;
 pub mod jobs;
 mod proofs;
+pub mod records;
 mod runs;
 pub mod tables;
 pub mod xcall;
@@ -56,7 +57,7 @@ use crate::component::blobs::{diff_deltas, ref_deltas, BlobTable, MAX_COLLECT_QU
 use crate::component::xcall::{XcallFrom, XcallHead, XcallOut};
 use crate::idempotency;
 use crate::node::Node;
-use crate::types::{AppId, Audience, Caller, EventRecord};
+use crate::types::{AppId, Audience, Caller, EventRecord, RestorePointFile};
 
 pub use calimero_control_plane::secrets::{
     run_secret_values, InstanceSecret, InstanceSecrets, SecretValue, MAX_SECRET_VALUE_BYTES,
@@ -75,6 +76,12 @@ pub struct EventOut {
     pub kind: String,
     pub data: Value,
     pub audience: Audience,
+    /// The key of the public link visitor whose run emitted a `caller` event: the leader sets
+    /// it only once the cluster version brings `visitorEvents`, so an older replica never
+    /// meets it
+    /// ([Events addressed to visitors](https://calimero-network.github.io/core/protocol/reads/#events-addressed-to-visitors)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visitor: Option<String>,
 }
 
 /// What running an invocation produced, as the log stores it.
@@ -218,13 +225,23 @@ pub struct FileMark {
     pub content_type: Option<String>,
 }
 
-/// The byte body of a call: its file's mark and the account that sent it. The entry that
-/// carries it records the file and charges its bytes; a call that did not end `Ok` carries none.
+/// The byte body of a call: its file's mark and who sent it. The entry that carries it records
+/// the file and charges its bytes; a call that did not end `Ok` carries none.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CallBody {
     pub mark: FileMark,
+    /// Who the file is recorded as sent by: an account (a person's body, or an API key's), the
+    /// public link a visitor sent it through ([`link_uploader`]), or the app or job a ref came
+    /// from (`app:`, `job:`).
     pub uploader: String,
+    /// For a body a public link's visitor sent: the visitor's key, the link being the
+    /// `uploader`. Absent for every other body, so an account's entry is written as before and
+    /// one logged before reads unchanged; carried only once the cluster version brings
+    /// `visitorBodies`
+    /// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visitor: Option<String>,
     /// For a delivered ref: the apps its bytes came from, the sending app among them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<String>,
@@ -232,6 +249,13 @@ pub struct CallBody {
     /// record's sources and is charged nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub known: bool,
+}
+
+/// The uploader a public link's visitors' bodies are recorded and budgeted under: the link,
+/// never the visitor's key, which a visitor mints for free.
+#[must_use]
+pub fn link_uploader(link: &str) -> String {
+    format!("link:{link}")
 }
 
 impl FileMark {
@@ -286,6 +310,11 @@ pub struct RunUsage {
     pub writes: u32,
     pub bytes_written: u64,
     pub events: u32,
+    /// The run's call units ([`crate::usage::write_units`]), set by its leader once the cluster
+    /// version brings `Feature::CallUnits`; 0 before. Apply adds them and never works them out,
+    /// so replicas agree whatever unit sizes their builds hold.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub call_units: u64,
 }
 
 /// One UTC day of an app's usage: the sum of the [`RunUsage`] of the entries
@@ -300,6 +329,8 @@ pub struct DayUsage {
     pub writes: u64,
     pub bytes_written: u64,
     pub events: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub call_units: u64,
 }
 
 impl DayUsage {
@@ -311,6 +342,7 @@ impl DayUsage {
         self.writes = self.writes.saturating_add(u64::from(u.writes));
         self.bytes_written = self.bytes_written.saturating_add(u.bytes_written);
         self.events = self.events.saturating_add(u64::from(u.events));
+        self.call_units = self.call_units.saturating_add(u.call_units);
     }
 
     /// Adds another day's (or app's) totals.
@@ -321,6 +353,7 @@ impl DayUsage {
         self.writes = self.writes.saturating_add(o.writes);
         self.bytes_written = self.bytes_written.saturating_add(o.bytes_written);
         self.events = self.events.saturating_add(o.events);
+        self.call_units = self.call_units.saturating_add(o.call_units);
     }
 }
 
@@ -434,6 +467,7 @@ impl Outcome {
                 .map(|w| (w.key.0.len() + w.value.as_ref().map_or(0, |v| v.0.len())) as u64)
                 .sum(),
             events: u32::try_from(outcome.events.len()).unwrap_or(u32::MAX),
+            call_units: 0,
         };
         // 0: the engine never instantiated the module (not prepared, or its initial memory
         // refused), which bills the declared memory as a run it never started.
@@ -450,6 +484,11 @@ impl Outcome {
             usage: RunUsage {
                 bytes_written: 0,
                 events: 0,
+                // Units already set were for bytes this entry no longer writes.
+                call_units: match self.usage.call_units {
+                    0 => 0,
+                    _ => crate::usage::write_units(self.usage.fuel, 0),
+                },
                 ..self.usage
             },
             peak_memory: self.peak_memory,
@@ -481,6 +520,7 @@ impl Outcome {
                 kind: e.name,
                 data,
                 audience: crate::types::audience_of(e.audience),
+                visitor: None,
             });
         }
         let mut sent = Vec::with_capacity(xcalls.len());
@@ -644,6 +684,10 @@ pub struct CallEntry {
     /// a `node:` key's record keeps where the call's events sit in the event ring, not a copy.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ring_events: bool,
+    /// The byte limit the app's event ring takes, while its state holds another: set only once
+    /// the cluster version brings `Feature::EventByteBudget`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_budget: Option<u64>,
     /// The app a person's call came through (`CallRequest::via`), as the leader ran it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
@@ -691,6 +735,9 @@ pub struct TickEntry {
     pub id_term: u64,
     pub id_seq: u64,
     pub outcome: Outcome,
+    /// As [`CallEntry::event_budget`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_budget: Option<u64>,
 }
 
 /// The entry format this release writes, and the only one it reads ([`entry_format`]): a
@@ -799,6 +846,12 @@ pub enum ComponentCmd {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         job_delivery: Option<String>,
         base_index: u64,
+        /// The restore point taken for it (`Feature::NamedRestorePoints`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        restore_point: Option<RestorePointFile>,
+        /// The entry timestamp, beside a `restore_point`.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        ts_ms: u64,
     },
     /// An uploaded file (its ciphertext is on the replicas already): the app holds it, idle
     /// until a value refers to it ([`blobs`]). The node's own command, built when a call's body is kept.
@@ -949,13 +1002,22 @@ impl ComponentCmd {
     /// app group's executor before anything else applied.
     #[must_use]
     pub fn is_init(command: &[u8]) -> bool {
+        Self::is_op(command, "componentInit")
+    }
+
+    /// Whether `command` holds a secret value.
+    pub(crate) fn sets_secret(command: &[u8]) -> bool {
+        Self::is_op(command, "componentSecretSet")
+    }
+
+    fn is_op(command: &[u8], op: &str) -> bool {
         #[derive(Deserialize)]
         struct Op {
             op: String,
         }
         entry_body(command)
             .and_then(|b| crate::stored::read::<Op>(b).ok())
-            .is_some_and(|o| o.op == "componentInit")
+            .is_some_and(|o| o.op == op)
     }
 
     /// Whether `command` is any component entry: before the group's state names an
@@ -1122,8 +1184,8 @@ impl FromIterator<(Vec<u8>, Vec<u8>)> for Kv {
 }
 
 impl host::StateView for Kv {
-    fn get(&self, key: &[u8]) -> Option<Vec<u8>> {
-        self.0.get(key).cloned()
+    fn get(&self, key: &[u8], _cached: bool) -> Result<Option<Vec<u8>>, host::ReadFault> {
+        Ok(self.0.get(key).cloned())
     }
 
     fn range<'s>(
@@ -1131,7 +1193,8 @@ impl host::StateView for Kv {
         start: &[u8],
         end: &[u8],
         reverse: bool,
-    ) -> Box<dyn Iterator<Item = host::KeyValue> + 's> {
+        _cached: bool,
+    ) -> host::Entries<'s> {
         use std::ops::Bound;
         // `[start, end)`, an empty `end` unbounded, as `StateView` says; an empty
         // range when `start >= end` (which `OrdMap::range` would panic on).
@@ -1145,7 +1208,7 @@ impl host::StateView for Kv {
         let iter = self
             .0
             .range::<_, [u8]>(bounds)
-            .map(|(k, v)| (k.clone(), v.clone()));
+            .map(|(k, v)| Ok((k.clone(), v.clone())));
         if reverse {
             Box::new(iter.rev())
         } else {
@@ -1162,6 +1225,21 @@ const fn is_zero(n: &u64) -> bool {
 #[allow(dead_code)] // skips a zero count in a serialized record
 const fn is_zero_u32(n: &u32) -> bool {
     *n == 0
+}
+
+/// The last switch of an app's group to other code, kept so that an upgrade whose answer was lost
+/// is recorded later with the restore point taken before it
+/// ([Restore points and undo](https://calimero-network.github.io/core/protocol/upgrades/#restore-points-and-undo)).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Switched {
+    /// The code it left.
+    pub bundle: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compute_bundle: Option<String>,
+    pub restore_point: RestorePointFile,
+    /// The switch's entry timestamp.
+    pub ts_ms: u64,
 }
 
 /// A component's host records, outside the keys the app sees, kept in the group's `Head`,
@@ -1203,6 +1281,9 @@ pub struct ComponentHead {
     /// The running bundle's `#[app::job_delivery]` method, set with `bundle` by the same entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_delivery: Option<String>,
+    /// The switch to `bundle`, if it named its restore point.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switched: Option<Switched>,
     /// Each timer's last applied slot: a tick for it or an earlier one changes nothing.
     #[serde(default)]
     pub timers: BTreeMap<String, u64>,
@@ -1273,13 +1354,27 @@ impl UsageBook {
     /// gap, the next entry finishes pruning. Every replica does this from the
     /// entries alone, so their books are the same.
     pub fn note(&mut self, ts_ms: u64, usage: &RunUsage) {
+        self.add_on(ts_ms, |day| day.add_run(usage));
+    }
+
+    /// Adds the call units of a compute run's result method, which is no run of the book:
+    /// nothing for an entry that carries none, so one logged before replays as it did.
+    pub fn note_units(&mut self, ts_ms: u64, units: u64) {
+        if units > 0 {
+            self.add_on(ts_ms, |day| {
+                day.call_units = day.call_units.saturating_add(units);
+            });
+        }
+    }
+
+    fn add_on(&mut self, ts_ms: u64, add: impl FnOnce(&mut DayUsage)) {
         let day = utc_day(ts_ms);
         let anchor = self
             .0
             .keys()
             .next_back()
             .map_or(day, |newest| day.min(newest.saturating_add(1)));
-        self.0.entry(day).or_default().add_run(usage);
+        add(self.0.entry(day).or_default());
         let oldest = anchor.saturating_sub(USAGE_DAYS - 1);
         self.0.retain(|d, _| *d >= oldest);
     }
@@ -1304,7 +1399,8 @@ impl ComponentHead {
 pub struct ComponentState {
     pub head: ComponentHead,
     /// The app's data, stored keys (generation prefix included). Shared with
-    /// running calls and views as their `StateView`.
+    /// running calls and views as their `StateView`. Empty on a node that keeps
+    /// records on disk ([`records`]).
     pub kv: Kv,
     /// The blobs the app holds, host records.
     pub blobs: BlobTable,
@@ -1316,10 +1412,12 @@ impl ComponentState {
     /// Read the app's storage and blob rows into memory (after a restart or a snapshot install).
     pub fn load(&mut self, state: &GroupState) -> eyre::Result<()> {
         let mut kv = Kv::default();
-        state.scan_hidden(rows::CKV, |k, v| {
-            let _prev = kv.insert(k.to_vec(), v.to_vec());
-            Ok(true)
-        })?;
+        if !state.orders(rows::CKV) {
+            state.scan_hidden(rows::CKV, |k, v| {
+                let _prev = kv.insert(k.to_vec(), v.to_vec());
+                Ok(true)
+            })?;
+        }
         self.kv = kv;
         self.blobs.load(state)
     }
@@ -1415,6 +1513,7 @@ impl AppMachine {
                     kind: rec.kind,
                     data: rec.data,
                     audience: rec.audience.unwrap_or(Audience::All),
+                    visitor: rec.visitor,
                 })
                 .collect();
         }
@@ -1439,7 +1538,15 @@ impl AppMachine {
     /// The state a component's run reads: the current version, shared.
     #[must_use]
     pub fn view(&self) -> Arc<dyn host::StateView> {
-        Arc::new(self.state.component.kv.clone())
+        match self.records_on_disk() {
+            Some(group) => Arc::new(records::DiskRecords(group.records(rows::CKV))),
+            None => Arc::new(self.state.component.kv.clone()),
+        }
+    }
+
+    /// The group, if this node reads its records from disk.
+    pub(crate) fn records_on_disk(&self) -> Option<&GroupState> {
+        self.state.kv.group().filter(|g| g.orders(rows::CKV))
     }
 
     /// The blobs a component's run sees: the current records, shared.
@@ -1499,6 +1606,7 @@ impl AppMachine {
                     accounts: vec![account.to_owned()],
                 }),
                 caller: Some(account.to_owned()),
+                visitor: None,
             },
         );
     }
@@ -1565,7 +1673,8 @@ impl AppMachine {
         }
         if outcome.status == Status::Ok {
             let c = &self.state.component;
-            let deltas = (!outcome.joins.is_empty()).then(|| diff_deltas(&c.kv, &outcome.diff));
+            let deltas = (!outcome.joins.is_empty())
+                .then(|| diff_deltas(|key| tx.get_hidden(rows::CKV, key), &outcome.diff));
             let starts = outcome.compute_starts.iter().flat_map(|s| &s.inputs);
             let mut used: Vec<&str> = starts.map(|i| i.id.as_str()).collect();
             used.extend(
@@ -1599,6 +1708,7 @@ impl AppMachine {
                 return Applied::conflict(index, why);
             }
         }
+        let on_disk = self.records_on_disk().is_some();
         let c = &mut self.state.component;
         c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
         if outcome.status == Status::Ok {
@@ -1628,21 +1738,18 @@ impl AppMachine {
             if !outcome.diff.is_empty() {
                 // References to blobs move with the values that hold them.
                 let mut deltas = BTreeMap::new();
-                // Copies only the paths a run's view still shares.
-                let kv = &mut c.kv;
                 for w in &outcome.diff {
-                    match &w.value {
-                        Some(v) => {
-                            tx.put_hidden(rows::CKV, &w.key.0, &v.0);
-                            let prev = kv.insert(w.key.0.clone(), v.0.clone());
-                            ref_deltas(&mut deltas, prev.as_deref(), Some(&v.0));
-                        }
-                        None => {
-                            tx.delete_hidden(rows::CKV, &w.key.0);
-                            let prev = kv.remove(&w.key.0);
-                            ref_deltas(&mut deltas, prev.as_deref(), None);
-                        }
+                    let new = w.value.as_ref().map(|v| v.0.as_slice());
+                    let prev = tx.replace_hidden(rows::CKV, &w.key.0, new);
+                    ref_deltas(&mut deltas, prev.as_deref(), new);
+                    if on_disk {
+                        continue;
                     }
+                    // Copies only the paths a run's view still shares.
+                    let _prev = match new {
+                        Some(v) => c.kv.insert(w.key.0.clone(), v.to_vec()),
+                        None => c.kv.remove(&w.key.0),
+                    };
                 }
                 deltas.retain(|_, d| *d != 0);
                 c.blobs.count(tx, &deltas, ts_ms);
@@ -1700,6 +1807,7 @@ impl AppMachine {
                         data: e.data.clone(),
                         audience: Some(e.audience.clone()),
                         caller: caller.map(str::to_owned),
+                        visitor: e.visitor.clone(),
                     },
                 );
             }
@@ -1785,6 +1893,42 @@ impl AppMachine {
             now,
             stamps,
         );
+    }
+
+    /// The ring position of the oldest event a live `node:` receipt points at (`u64::MAX` for
+    /// none; 0, so nothing is dropped, while there are more receipts to look at than one entry
+    /// may, by count or by a step of bytes: an old one holds a copy of its events). Receipts
+    /// found to hold nothing are not looked at again.
+    pub(crate) fn oldest_held_event(&mut self, tx: &StateTx<'_>, now_ms: u64) -> u64 {
+        let receipts = self.state.component.head.idempotency[1];
+        let oldest = self.state.events_first;
+        let Some(ring) = &mut self.state.ring_bytes else {
+            return u64::MAX;
+        };
+        ring.receipts_from = ring.receipts_from.max(receipts.first);
+        let mut read = 0;
+        for _ in 0..self.idem_limits.step {
+            if ring.receipts_from >= receipts.next {
+                return u64::MAX;
+            }
+            if read >= ring.step() {
+                return 0;
+            }
+            let raw = tx
+                .get(&rows::corder(1, ring.receipts_from))
+                .and_then(|key| tx.get_hidden(rows::CIDEM, &key));
+            read += raw.as_ref().map_or(0, |raw| raw.len() as u64);
+            let held = raw
+                .and_then(|raw| decode_in::<IdemRecord>(tx, rows::CIDEM, &raw))
+                .filter(|r| r.expires_ms > now_ms)
+                .and_then(|r| r.ring)
+                .filter(|span| span.first + u64::from(span.count) > oldest);
+            if let Some(span) = held {
+                return span.first;
+            }
+            ring.receipts_from += 1;
+        }
+        0
     }
 
     /// A call the head's job delivery method does not pair with its delivery: refused, and a
@@ -1992,6 +2136,12 @@ impl AppMachine {
             )
             | Err(_) => None,
         };
+        let added_from = self.state.events_next;
+        let event_budget = match &cmd {
+            Ok(ComponentCmd::Call(call)) => call.event_budget,
+            Ok(ComponentCmd::Tick(tick)) => tick.event_budget,
+            _ => None,
+        };
         match &cmd {
             Ok(ComponentCmd::Init {
                 id_term, id_seq, ..
@@ -2061,6 +2211,8 @@ impl AppMachine {
                 compute_bundle,
                 job_delivery,
                 base_index,
+                restore_point,
+                ts_ms,
             }) => {
                 let a = self.apply_component_outcome(
                     tx,
@@ -2073,9 +2225,18 @@ impl AppMachine {
                 if !a.conflict {
                     // Taken before `init` applied: the entry names the executor.
                     self.state.executor = Some(crate::types::Executor::Component);
-                    self.state.bundle = Some(bundle);
-                    self.state.component.head.compute_bundle = compute_bundle;
-                    self.state.component.head.job_delivery = job_delivery;
+                    let left = self.state.bundle.replace(bundle);
+                    let head = &mut self.state.component.head;
+                    let left_compute = std::mem::replace(&mut head.compute_bundle, compute_bundle);
+                    head.job_delivery = job_delivery;
+                    head.switched =
+                        left.zip(restore_point)
+                            .map(|(bundle, restore_point)| Switched {
+                                bundle,
+                                compute_bundle: left_compute,
+                                restore_point,
+                                ts_ms,
+                            });
                 }
                 a
             }
@@ -2382,10 +2543,15 @@ impl AppMachine {
             }
         };
         self.expire_component(tx, entry_ts_ms);
+        if let Some(budget) = event_budget.filter(|_| !applied.conflict) {
+            self.set_event_budget(budget);
+        }
         if let Some(now) =
             idempotency::expiry_now(self.state.component.head.last_ts_ms, entry_ts_ms)
         {
             self.state.component.expire_blobs(tx, now);
+            // Last, so the entry's own receipt holds its events.
+            self.trim_events(tx, now, added_from);
         }
         crate::app::applied_bytes(index, &applied)
     }
@@ -2466,16 +2632,47 @@ fn put_instance_secrets(tx: &mut StateTx<'_>, all: &InstanceSecrets) {
     }
 }
 
+/// Whether `row` holds an instance's own secrets.
+pub(crate) fn is_secrets_row(row: &calimero_log::PortableRow) -> bool {
+    matches!(row, calimero_log::PortableRow::Hidden { tag, .. } if *tag == rows::CSECRET)
+}
+
+/// Whether the row a group stores under `key` holds an instance's own secrets.
+pub(crate) fn is_secrets_key(key: &[u8]) -> bool {
+    key.first() == Some(&rows::CSECRET)
+}
+
+/// The state row that holds `all`; none without a secret.
+pub(crate) fn secrets_row(
+    all: &InstanceSecrets,
+) -> eyre::Result<Option<calimero_log::PortableRow>> {
+    if all.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(calimero_log::PortableRow::Hidden {
+        tag: rows::CSECRET,
+        key: SECRETS_ROW.to_vec(),
+        value: crate::stored::row(all)?,
+    }))
+}
+
 impl AppMachine {
     /// The instance's own secrets (`rows::CSECRET`), as applied here.
     #[must_use]
     pub fn instance_secrets(&self) -> InstanceSecrets {
-        self.state
-            .kv
-            .group()
-            .and_then(|g| g.get_hidden(rows::CSECRET, SECRETS_ROW))
-            .and_then(|raw| crate::stored::read(&raw).ok())
-            .unwrap_or_default()
+        self.try_instance_secrets().unwrap_or_default()
+    }
+
+    /// [`Self::instance_secrets`], or why they do not read.
+    pub(crate) fn try_instance_secrets(&self) -> eyre::Result<InstanceSecrets> {
+        let Some(g) = self.state.kv.group() else {
+            eyre::bail!("the app has no state here");
+        };
+        let raw = g.try_get_hidden(rows::CSECRET, SECRETS_ROW)?;
+        raw.map_or_else(
+            || Ok(InstanceSecrets::new()),
+            |r| Ok(crate::stored::read(&r)?),
+        )
     }
 }
 
@@ -2632,13 +2829,7 @@ impl host::Directory for SysDirectory {
     /// release created with it) hold this one, as the system state stands. An attached app
     /// is no member; an instance deleted since names none.
     fn unit_of(&self) -> Option<String> {
-        self.with(|s, a| {
-            s.apps
-                .records
-                .values()
-                .find(|p| p.app_id != a.app_id && p.links.values().any(|l| *l == a.app_id))
-                .map(|p| p.app_id.clone())
-        })
+        self.with(|s, a| s.unit_parent(&a.app_id).map(str::to_owned))
     }
 
     /// The scope of `account`'s grant ([`crate::system::SystemState::grant_scope`]), as JSON
@@ -2786,10 +2977,13 @@ mod tests {
         crate::stored::read(&entry[1..]).unwrap()
     }
 
+    mod builds;
+    mod disk_records;
     mod job_deliveries;
     mod job_receipts;
     mod job_ticks;
     mod jobs;
+    mod replays;
     mod runs;
     mod xcall_refs;
     use crate::component::blobs::BLOB_IDLE_MS;
@@ -2956,6 +3150,7 @@ mod tests {
                     opened: None,
                     page_key: false,
                     ring_events: false,
+                    event_budget: None,
                     judged: false,
                     via: None,
                     max_usage: None,
@@ -3009,6 +3204,7 @@ mod tests {
                     id_term: ids.id_term,
                     id_seq: ids.id_seq,
                     outcome: Outcome::from_host(out.clone()),
+                    event_budget: None,
                 }));
                 let of = EntryOf::Tick {
                     timer: "sweep",
@@ -3221,6 +3417,7 @@ mod tests {
                 opened: None,
                 page_key: false,
                 ring_events: false,
+                event_budget: None,
                 judged: false,
                 via: None,
                 max_usage: None,
@@ -3249,6 +3446,7 @@ mod tests {
                 id_term: 1,
                 id_seq: 1,
                 outcome,
+                event_budget: None,
             })))
             .unwrap();
             for bytes in [call, timer] {
@@ -3371,6 +3569,8 @@ mod tests {
         _dir: tempfile::TempDir,
         engine: Arc<calimero_log::Engine>,
         machine: AppMachine,
+        /// Its entries, replayed once the test is done with it.
+        log: replays::Log,
     }
 
     struct NoTransport;
@@ -3388,13 +3588,21 @@ mod tests {
 
     impl Rig {
         fn new() -> Self {
+            Self::keeping(records::as_tested())
+        }
+
+        /// A rig whose store keeps the rows under `ordered_tags` in the order of their keys.
+        fn keeping(ordered_tags: &'static [u8]) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let engine = calimero_log::Engine::open(
                 1,
                 dir.path(),
                 &[7; 32],
                 Arc::new(NoTransport),
-                calimero_log::Config::default(),
+                calimero_log::Config {
+                    ordered_tags,
+                    ..calimero_log::Config::default()
+                },
             )
             .unwrap();
             let mut machine = AppMachine::new("app".into());
@@ -3403,17 +3611,21 @@ mod tests {
                 _dir: dir,
                 engine,
                 machine,
+                log: replays::Log::default(),
             }
         }
 
         /// Applies `cmd` as entry `index`, its batch written unsynced (the temp dir goes with
         /// the test): a test of a thousand entries waited on the disk once per entry.
         fn apply(&mut self, index: u64, cmd: &[u8]) -> Applied {
-            let state = self.engine.group_state(5);
+            let state = self.machine.state.kv.group().unwrap().clone();
+            self.log.before(&self.machine, &state);
             let mut tx = StateTx::new(&state);
             let out = calimero_log::Machine::apply(&mut self.machine, index, cmd, &mut tx);
+            self.log.push(index, cmd, tx.digest());
             tx.commit_unsynced().unwrap();
             calimero_log::Machine::committed(&mut self.machine);
+            self.log.after(&self.machine);
             serde_json::from_slice(&out).unwrap()
         }
 
@@ -3421,11 +3633,15 @@ mod tests {
         /// a running group's Raft core on that entry.
         fn apply_stops(&mut self, index: u64, cmd: &[u8]) -> bool {
             let state = self.engine.group_state(5);
+            self.log.before(&self.machine, &state);
             let mut tx = StateTx::new(&state);
             let _out = calimero_log::Machine::apply(&mut self.machine, index, cmd, &mut tx);
+            let moved = tx.digest();
             let stops = tx.commit_unsynced().is_err();
             if !stops {
+                self.log.push(index, cmd, moved);
                 calimero_log::Machine::committed(&mut self.machine);
+                self.log.after(&self.machine);
             }
             stops
         }
@@ -3434,17 +3650,22 @@ mod tests {
         /// catching up from the log does: one `StateTx`, committed after the last entry.
         fn apply_batch(&mut self, first: u64, cmds: &[Vec<u8>]) -> Vec<Applied> {
             let state = self.engine.group_state(5);
+            self.log.before(&self.machine, &state);
             let mut tx = StateTx::new(&state);
+            let mut before = tx.digest();
             let out = cmds
                 .iter()
                 .zip(first..)
                 .map(|(cmd, index)| {
                     let out = calimero_log::Machine::apply(&mut self.machine, index, cmd, &mut tx);
+                    self.log.push_after(index, cmd, before, tx.digest());
+                    before = tx.digest();
                     serde_json::from_slice(&out).unwrap()
                 })
                 .collect();
             tx.commit_unsynced().unwrap();
             calimero_log::Machine::committed(&mut self.machine);
+            self.log.after(&self.machine);
             out
         }
     }
@@ -3473,6 +3694,7 @@ mod tests {
             opened: None,
             page_key: false,
             ring_events: false,
+            event_budget: None,
             judged: false,
             via: None,
             max_usage: None,
@@ -3511,6 +3733,7 @@ mod tests {
                 diff,
                 ..Outcome::default()
             },
+            event_budget: None,
         })))
         .unwrap()
     }
@@ -3833,6 +4056,54 @@ mod tests {
         }
         assert!(!r.apply(2, &current).conflict);
         assert_eq!(held(&r), [fid(1)]);
+    }
+
+    /// A call body as entries logged it before visitors' bodies (no `visitor`) reads unchanged,
+    /// and an account's body is written in the same bytes as then; a visitor's carries its key.
+    #[test]
+    fn a_call_body_logged_before_visitors_bodies_reads_unchanged() {
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Before {
+            mark: FileMark,
+            uploader: String,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            sources: Vec<String>,
+            #[serde(skip_serializing_if = "std::ops::Not::not")]
+            known: bool,
+        }
+        let before = Before {
+            mark: FileMark::fixture(1, 5),
+            uploader: "acct".into(),
+            sources: Vec::new(),
+            known: true,
+        };
+        let logged = crate::stored::entry(&before).unwrap();
+        let read: CallBody = crate::stored::read(&logged).unwrap();
+        assert_eq!(
+            read,
+            CallBody {
+                mark: FileMark::fixture(1, 5),
+                uploader: "acct".into(),
+                visitor: None,
+                sources: Vec::new(),
+                known: true,
+            }
+        );
+        assert_eq!(
+            crate::stored::entry(&read).unwrap(),
+            logged,
+            "the same bytes"
+        );
+        let visitor = CallBody {
+            uploader: link_uploader("l1"),
+            visitor: Some("k1".into()),
+            ..read
+        };
+        let again: CallBody =
+            crate::stored::read(&crate::stored::entry(&visitor).unwrap()).unwrap();
+        assert_eq!(again, visitor);
+        assert_eq!(again.uploader, "link:l1");
     }
 
     /// An app entry this replica cannot decode (a later release's command) fails its
@@ -4358,17 +4629,16 @@ mod tests {
         );
         assert_eq!(r.machine.state.component.head.timers["beat"], 2000);
         // The same slot again (a second leader's proposal), and an older one.
-        let _gone = r.machine.state.component.kv.remove(b"k".as_slice());
         assert!(
-            r.apply(3, &tick(2, 2000, Status::Ok, vec![w("k", "v")]))
+            r.apply(3, &tick(2, 2000, Status::Ok, vec![w("k", "again")]))
                 .conflict
         );
         assert!(
-            r.apply(4, &tick(3, 1000, Status::Ok, vec![w("k", "v")]))
+            r.apply(4, &tick(3, 1000, Status::Ok, vec![w("k", "again")]))
                 .conflict
         );
         assert!(
-            r.machine.view().get(b"k").is_none(),
+            r.machine.view().get(b"k", false) == Ok(Some(b"v".to_vec())),
             "an applied slot ran again"
         );
         assert_eq!(r.machine.state.component.head.timers["beat"], 2000);
@@ -4452,8 +4722,8 @@ mod tests {
         let _a = r.apply(2, &call(1, None, vec![w("k", "1")]));
         let held = r.machine.view();
         let _a = r.apply(3, &call(2, None, vec![w("k", "2")]));
-        assert_eq!(held.get(b"k"), Some(b"1".to_vec()));
-        assert_eq!(r.machine.view().get(b"k"), Some(b"2".to_vec()));
+        assert_eq!(held.get(b"k", false), Ok(Some(b"1".to_vec())));
+        assert_eq!(r.machine.view().get(b"k", false), Ok(Some(b"2".to_vec())));
     }
 
     /// The persistent map answers every read as a `BTreeMap` does:
@@ -4486,15 +4756,15 @@ mod tests {
             for (s, e) in [(&start, &end), (&start, &Vec::new()), (&end, &start)] {
                 for reverse in [false, true] {
                     assert_eq!(
-                        host::StateView::range(&held, s, e, reverse).collect::<Vec<_>>(),
-                        host::StateView::range(&map, s, e, reverse).collect::<Vec<_>>(),
+                        host::StateView::range(&held, s, e, reverse, false).collect::<Vec<_>>(),
+                        host::StateView::range(&map, s, e, reverse, false).collect::<Vec<_>>(),
                         "[{s:?}, {e:?}) reverse {reverse}"
                     );
                 }
             }
             assert_eq!(
-                host::StateView::get(&held, &start),
-                host::StateView::get(&map, &start)
+                host::StateView::get(&held, &start, false),
+                host::StateView::get(&map, &start, false)
             );
         }
         assert!(kv.iter().map(|(k, v)| (k.clone(), v.clone())).eq(map));
@@ -4513,7 +4783,7 @@ mod tests {
             .map(|n| w(&format!("key-{n:06}"), &"v".repeat(64)))
             .collect();
         let _f = r.apply(2, &call(1, None, fill));
-        assert_eq!(r.machine.view().range(b"", b"", false).count(), KEYS);
+        assert_eq!(r.machine.view().range(b"", b"", false, false).count(), KEYS);
 
         // Each write's median time, `viewing` with a view taken before each
         // write and held across it, as a replica serving steady reads does.
@@ -4534,7 +4804,7 @@ mod tests {
                     let took = start.elapsed();
                     next += 1;
                     if let Some(held) = held {
-                        let before = held.get(key.as_bytes()).map(|v| v.len());
+                        let before = held.get(key.as_bytes(), false).unwrap().map(|v| v.len());
                         assert_eq!(before, Some(64), "the view moved with the write");
                     }
                     took
@@ -4550,8 +4820,8 @@ mod tests {
             "a write under a view took {viewed:?}, one with no view {alone:?}"
         );
         let view = r.machine.view();
-        assert_eq!(view.get(b"key-000000"), Some(b"new".to_vec()));
-        assert_eq!(view.range(b"", b"", false).count(), KEYS);
+        assert_eq!(view.get(b"key-000000", false), Ok(Some(b"new".to_vec())));
+        assert_eq!(view.range(b"", b"", false, false).count(), KEYS);
     }
 
     fn with_ts(raw: &[u8], ts_ms: u64) -> Vec<u8> {
@@ -4731,6 +5001,7 @@ mod tests {
                     kind: format!("Set{n}"),
                     data: json!({ "value": "v".repeat(bytes) }),
                     audience: Audience::All,
+                    visitor: None,
                 })
                 .collect();
         }
@@ -4845,6 +5116,516 @@ mod tests {
         assert_eq!(rec.applied.events.len(), 2);
         assert_eq!(rec.ring, None);
         assert_eq!(replayed_events(&r, "mine"), ["Set0", "Set1"]);
+    }
+
+    /// A call at `ts_ms` under `key`, its receipt pointing at the ring, that emits an event of
+    /// each of `sizes` bytes and stamps `budget`.
+    fn emitting(
+        base: u64,
+        (key, ts_ms): (Option<&str>, u64),
+        sizes: &[usize],
+        budget: Option<u64>,
+    ) -> Vec<u8> {
+        let mut cmd: ComponentCmd = decode_entry(&call(base, key, Vec::new())).unwrap();
+        if let ComponentCmd::Call(c) = &mut cmd {
+            c.ts_ms = ts_ms;
+            c.ring_events = true;
+            c.event_budget = budget;
+            c.outcome.events = (sizes.iter())
+                .map(|bytes| EventOut {
+                    kind: "Set".to_owned(),
+                    data: json!("v".repeat(*bytes)),
+                    audience: Audience::All,
+                    visitor: None,
+                })
+                .collect();
+        }
+        encode_entry(&cmd)
+    }
+
+    /// `cmd`, its receipt keeping a copy of its events: a call from before `ringReplayEvents`.
+    fn copied(cmd: &[u8]) -> Vec<u8> {
+        let mut cmd: ComponentCmd = decode_entry(cmd).unwrap();
+        if let ComponentCmd::Call(c) = &mut cmd {
+            c.ring_events = false;
+        }
+        encode_entry(&cmd)
+    }
+
+    /// `cmd` with an action refused at once: its `ActionFailed` event goes ahead of the entry's own.
+    fn refusing(cmd: &[u8]) -> Vec<u8> {
+        let mut cmd: ComponentCmd = decode_entry(cmd).unwrap();
+        if let ComponentCmd::Call(c) = &mut cmd {
+            let action = ActionOut {
+                id: "same".into(),
+                method: "work".into(),
+                args: json!({}),
+            };
+            c.outcome.actions = vec![action.clone(), action];
+        }
+        encode_entry(&cmd)
+    }
+
+    /// Replaces every row of `to` with those of `from`, as a snapshot install does.
+    fn install_into(from: &Rig, to: &mut Rig) {
+        let state = to.engine.group_state(5);
+        let mut tx = StateTx::new(&state);
+        for (k, _) in state_rows(to) {
+            tx.delete(k);
+        }
+        for (k, v) in state_rows(from) {
+            tx.put(k, v);
+        }
+        tx.commit().unwrap();
+        calimero_log::Machine::restore(&mut to.machine, &[]).unwrap();
+    }
+
+    /// The entries whose events the ring holds, one per event.
+    fn ring(r: &Rig) -> Vec<u64> {
+        r.machine.events_from(0).iter().map(|e| e.index).collect()
+    }
+
+    /// The stored bytes of the events the ring holds.
+    fn ring_bytes(r: &Rig) -> u64 {
+        (r.machine.events_from(0).iter())
+            .map(|e| crate::stored::row(e).unwrap().len() as u64)
+            .sum()
+    }
+
+    /// Every row of the app's group, as the state digest is taken over them.
+    fn state_rows(r: &Rig) -> Vec<(Vec<u8>, Vec<u8>)> {
+        calimero_log::testing::portable_rows(&r.engine.group_state(5)).unwrap()
+    }
+
+    /// Past its byte limit the ring drops its oldest events, on the entry that stamps the limit
+    /// and on later ones that do not, and its total stays the bytes it holds.
+    #[test]
+    fn the_event_ring_drops_its_oldest_events_past_the_byte_limit() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(2, &emitting(1, (None, 1), &[1_000], Some(3_500)));
+        for index in 3..=4 {
+            let _a = r.apply(index, &emitting(index - 1, (None, 1), &[1_000], None));
+        }
+        assert_eq!(ring(&r), [2, 3, 4], "under the limit nothing goes");
+        let _a = r.apply(5, &emitting(4, (None, 1), &[1_000], None));
+        assert_eq!(ring(&r), [3, 4, 5]);
+        let _a = r.apply(6, &emitting(5, (None, 1), &[10, 10], None));
+        assert_eq!(ring(&r), [3, 4, 5, 6, 6]);
+        let _a = r.apply(7, &emitting(6, (None, 1), &[1_000; 3], None));
+        assert_eq!(ring(&r), [6, 6, 7, 7, 7], "as much goes as it added");
+        assert_eq!(
+            r.machine.state.ring_bytes.unwrap().total,
+            ring_bytes(&r),
+            "the total is what the ring holds"
+        );
+    }
+
+    /// The count limit still holds under a byte limit that is never reached, and what it drops
+    /// leaves the byte total.
+    #[test]
+    fn the_event_ring_still_drops_past_its_count() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(2, &emitting(1, (None, 1), &[500; 3], Some(u64::MAX)));
+        let fill = vec![1; crate::app::EVENT_RING - 1];
+        let _b = r.apply(3, &emitting(2, (None, 1), &fill, None));
+        let held = ring(&r);
+        assert_eq!(
+            (held.len(), held[0], held[1]),
+            (crate::app::EVENT_RING, 2, 3)
+        );
+        assert_eq!(r.machine.state.ring_bytes.unwrap().total, ring_bytes(&r));
+    }
+
+    /// Events a live `node:` receipt points at stay past the byte limit, so its retry answers all
+    /// of them; the first entry after the receipt expires drops them, though the class's floor
+    /// still keeps the receipt.
+    #[test]
+    fn a_live_receipt_holds_its_events_past_the_byte_limit() {
+        let ttl = idempotency::ttl_ms(1);
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(2, &emitting(1, (None, 1_000), &[1_000], Some(1_500)));
+        // A receipt with no events in front of the one that holds some.
+        let _b = r.apply(3, &emitting(2, (Some("node:c-none"), 1_000), &[], None));
+        let kept = emitting(3, (Some("node:c-kept"), 1_000), &[1_000; 3], None);
+        let _c = r.apply(4, &kept);
+        assert_eq!(ring(&r), [2, 4, 4, 4], "one receipt a step: not all seen");
+        let _d = r.apply(5, &emitting(4, (None, 999 + ttl), &[1_000], None));
+        assert_eq!(
+            ring(&r),
+            [4, 4, 4, 5],
+            "only what no receipt points at goes"
+        );
+        assert_eq!(replayed_events(&r, "node:c-kept").len(), 3);
+
+        let _e = r.apply(6, &emitting(5, (None, 1_000 + ttl), &[], None));
+        assert!(honoured(&r, "node:c-kept"), "the floor keeps the receipt");
+        assert_eq!(ring(&r), [4, 4, 5], "an entry that adds nothing drops one");
+        for index in 7..=8 {
+            let _f = r.apply(index, &emitting(index - 1, (None, 1_000 + ttl), &[], None));
+        }
+        assert_eq!(ring(&r), [5]);
+    }
+
+    /// An event larger than the whole limit empties nothing but what is older than it: the newest
+    /// event always stays, and goes once a newer one is there.
+    #[test]
+    fn an_event_larger_than_the_byte_limit_stays_while_it_is_the_newest() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(2, &emitting(1, (None, 1), &[100], Some(1_000)));
+        let _b = r.apply(3, &emitting(2, (None, 1), &[5_000], None));
+        assert_eq!(ring(&r), [3]);
+        let _c = r.apply(4, &emitting(3, (None, 1), &[100], None));
+        assert_eq!(ring(&r), [4]);
+        assert_eq!(r.machine.state.ring_bytes.unwrap().total, ring_bytes(&r));
+    }
+
+    /// An app from before the limit has no total: from the first stamped entry on, its ring is
+    /// counted from the newest event back until it is over, then the oldest go, a step per entry
+    /// of each. An entry with no stamp changes nothing, however large the ring.
+    #[test]
+    fn an_old_apps_ring_is_counted_and_trimmed_a_step_per_entry() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        for index in 2..=11 {
+            let _a = r.apply(index, &emitting(index - 1, (None, 1), &[1_000], None));
+        }
+        assert_eq!(ring(&r).len(), 10);
+        let head = r.machine.state.kv.group().unwrap().get(rows::HEAD).unwrap();
+        assert!(
+            !head.windows(9).any(|w| w == b"ringBytes"),
+            "an app with no limit keeps the head it had"
+        );
+
+        let _s = r.apply(12, &emitting(11, (None, 1), &[], Some(2_500)));
+        let at = |r: &Rig| {
+            let counted_from = r.machine.state.ring_bytes.unwrap().counted_from;
+            (counted_from, ring(r).len())
+        };
+        let mut steps = vec![at(&r)];
+        for index in 13..=21 {
+            let _a = r.apply(index, &emitting(index - 1, (None, 1), &[], None));
+            steps.push(at(&r));
+        }
+        assert_eq!(steps[..4], [(9, 10), (8, 10), (7, 9), (7, 8)]);
+        assert_eq!(ring(&r), [10, 11]);
+        assert_eq!(r.machine.state.ring_bytes.unwrap().total, ring_bytes(&r));
+    }
+
+    /// Every way a replica gets through one log ends on the same rows: entry by entry, in one
+    /// batch, and restarted between entries, across the first fill, a held and an expired
+    /// receipt, a changed limit, a tick's stamp and a refused entry's, which counts for nothing.
+    #[test]
+    fn replicas_and_a_replay_trim_the_event_ring_alike() {
+        let ttl = idempotency::ttl_ms(1);
+        let mut stamped: ComponentCmd =
+            decode_entry(&tick(9, 3 * ttl, Status::Ok, vec![])).unwrap();
+        if let ComponentCmd::Tick(t) = &mut stamped {
+            t.event_budget = Some(1_200);
+        }
+        let cmds = [
+            init(0),
+            emitting(1, (Some("node:c-old"), 1_000), &[900; 6], None),
+            emitting(1, (None, 1_000), &[], Some(1)),
+            emitting(3, (Some("mine"), 1_000), &[700], Some(4_000)),
+            emitting(4, (Some("node:c-new"), 2_000), &[800; 2], None),
+            emitting(5, (None, 1_500 + ttl), &[600], None),
+            emitting(6, (None, 2_000 + ttl), &[500], None),
+            emitting(7, (None, 2_100 + ttl), &[400; 4], Some(2_500)),
+            emitting(8, (None, 2_200 + ttl), &[], None),
+            encode_entry(&stamped),
+        ];
+        let quiet = (10..30).map(|base| emitting(base, (None, 3 * ttl), &[], None));
+        let cmds: Vec<_> = cmds.into_iter().chain(quiet).collect();
+        let mut one_by_one = Rig::new();
+        let mut restarted = Rig::new();
+        for (cmd, index) in cmds.iter().zip(1..) {
+            let a = one_by_one.apply(index, cmd);
+            assert_eq!(a.conflict, index == 3, "entry {index}: {a:?}");
+            let limited = one_by_one.machine.state.ring_bytes.is_some();
+            assert_eq!(limited, index > 3, "entry {index}");
+            let _a = restarted.apply(index, cmd);
+            restarted.machine = AppMachine::new("app".into());
+            let state = restarted.engine.group_state(5);
+            calimero_log::Machine::attach(&mut restarted.machine, state);
+            calimero_log::Machine::restore(&mut restarted.machine, &[]).unwrap();
+            assert_eq!(state_rows(&restarted), state_rows(&one_by_one), "{index}");
+        }
+        let mut batched = Rig::new();
+        let _a = batched.apply_batch(1, &cmds);
+        assert_eq!(state_rows(&batched), state_rows(&one_by_one));
+        let limit = one_by_one.machine.state.ring_bytes.unwrap();
+        assert_eq!(
+            (limit.budget, limit.total),
+            (1_200, ring_bytes(&one_by_one))
+        );
+        assert_eq!(ring(&one_by_one), [8, 8]);
+    }
+
+    /// A subscriber is told when the ring dropped an event it asks for, and never when everything
+    /// from its entry on is there, even with no event of that entry.
+    #[test]
+    fn a_subscriber_behind_the_event_ring_is_told() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(2, &emitting(1, (None, 1), &[1_000], None));
+        assert!(!r.machine.events_dropped_since(0), "nothing was dropped");
+        let _b = r.apply(3, &emitting(2, (None, 1), &[1_000; 2], Some(1_500)));
+        let _c = r.apply(4, &emitting(3, (None, 1), &[10], None));
+        let _q = r.apply(5, &emitting(4, (None, 1), &[], None));
+        assert_eq!(ring(&r), [3, 4], "entry 3 lost one of its two events");
+        for (from, told) in [(0, true), (2, true), (3, true), (4, false), (9, false)] {
+            assert_eq!(r.machine.events_dropped_since(from), told, "from {from}");
+        }
+        let _d = r.apply(6, &emitting(5, (None, 1), &[], None));
+        let _e = r.apply(7, &emitting(6, (None, 1), &[1_450], None));
+        assert_eq!(ring(&r), [7]);
+        for (from, told) in [(4, true), (5, false), (6, false)] {
+            assert_eq!(r.machine.events_dropped_since(from), told, "from {from}");
+        }
+    }
+
+    /// An open stream reads each event once and in order, and is told only of dropped events it
+    /// had yet to send.
+    #[test]
+    fn a_stream_reads_on_from_its_place_in_the_event_ring() {
+        let mut r = Rig::new();
+        let read = |r: &Rig, next: &mut u64| {
+            let unsent = r.machine.events_since(3, *next, u32::MAX);
+            *next = unsent.next;
+            let entries: Vec<u64> = unsent.events.iter().map(|e| e.index).collect();
+            (unsent.missing, entries)
+        };
+        let mut next = 0;
+        assert_eq!(read(&r, &mut next), (false, vec![]), "nothing applied");
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(2, &emitting(1, (None, 1), &[1_000], Some(2_500)));
+        assert_eq!(
+            read(&r, &mut next),
+            (false, vec![]),
+            "before its first entry"
+        );
+        let _b = r.apply(3, &emitting(2, (None, 1), &[1_000; 2], None));
+        assert_eq!(read(&r, &mut next), (false, vec![3, 3]));
+        assert_eq!(read(&r, &mut next), (false, vec![]), "sent once");
+        let _c = r.apply(4, &emitting(3, (None, 1), &[1_000], None));
+        assert!(r.machine.events_dropped_since(3), "a sent one is gone");
+        assert_eq!(read(&r, &mut next), (false, vec![4]));
+        let _d = r.apply(5, &emitting(4, (None, 1), &[1_000], None));
+        let _e = r.apply(6, &emitting(5, (None, 1), &[1_000], None));
+        let _f = r.apply(7, &emitting(6, (None, 1), &[1_000], None));
+        assert_eq!(read(&r, &mut next), (true, vec![6, 7]), "without entry 5's");
+        assert_eq!(read(&r, &mut next), (false, vec![]), "told once");
+
+        let _g = r.apply(8, &emitting(7, (None, 1), &[10; 3], None));
+        let state = r.engine.group_state(5);
+        let mut tx = StateTx::new(&state);
+        let middle = r.machine.state.events_next - 2;
+        tx.put(rows::event(middle), b"not an event".to_vec());
+        tx.commit_unsynced().unwrap();
+        assert_eq!(
+            read(&r, &mut next),
+            (true, vec![8, 8]),
+            "one does not read back"
+        );
+        assert_eq!(read(&r, &mut next), (false, vec![]));
+    }
+
+    /// Secrets that do not read are never taken for none.
+    #[test]
+    fn a_secrets_row_that_does_not_read_is_an_error() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        assert!(r.machine.try_instance_secrets().unwrap().is_empty());
+        let state = r.engine.group_state(5);
+        let mut tx = StateTx::new(&state);
+        tx.put_hidden(rows::CSECRET, SECRETS_ROW, b"not secrets");
+        tx.commit_unsynced().unwrap();
+        assert!(r.machine.try_instance_secrets().is_err());
+    }
+
+    /// A stream reads at most so many stored bytes at once, and goes on where it stopped.
+    #[test]
+    fn a_stream_reads_the_event_ring_in_batches_of_bounded_bytes() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let half = crate::app::MAX_EVENTS_READ_BYTES * 2 / 5;
+        let sizes = [half, half, half, half * 3, 1];
+        let _a = r.apply(2, &emitting(1, (None, 1), &sizes, Some(u64::MAX)));
+        let (mut next, mut batches) = (0, Vec::new());
+        while next < r.machine.state.events_next {
+            let unsent = r.machine.events_since(0, next, u32::MAX);
+            assert!(!unsent.missing);
+            next = unsent.next;
+            batches.push(unsent.events.len());
+        }
+        assert_eq!(batches, [2, 1, 1, 1], "one past the limit goes alone");
+    }
+
+    /// Makes the state in `r` what a backup of it seeds a new group with.
+    fn seed_from_itself(r: &mut Rig) {
+        let state = r.engine.group_state(5);
+        let mut tx = StateTx::new(&state);
+        for (key, value) in state_rows(r) {
+            match crate::app::restored_row(&key, value, Some(crate::app::EVENT_RING_BYTES)).unwrap()
+            {
+                Some(value) => tx.put(key, value),
+                None => drop(tx.take(key)),
+            }
+        }
+        tx.commit_unsynced().unwrap();
+        calimero_log::Machine::restore(&mut r.machine, &[]).unwrap();
+    }
+
+    /// A restored app starts with none of the backup's events: a stream gets only the new log's,
+    /// whatever their indexes, a receipt of before answers without its own, and the ring's
+    /// limits hold as before.
+    #[test]
+    fn a_restored_app_starts_with_an_empty_event_ring() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(2, &emitting(1, (None, 1), &[1_000], Some(3_500)));
+        for index in 3..=6 {
+            let _a = r.apply(index, &emitting(index - 1, (None, 1), &[1_000], None));
+        }
+        let _b = r.apply(7, &call_with_events(6, "node:c-old", 10, true));
+        assert_eq!(replayed_events(&r, "node:c-old"), ["Set0", "Set1"]);
+        let end = r.machine.state.events_next;
+
+        seed_from_itself(&mut r);
+        assert!(ring(&r).is_empty());
+        assert_eq!(r.machine.state.events_next, end, "places go on");
+        let told = |r: &Rig| [0, 1, 3].map(|from| r.machine.events_dropped_since(from));
+        assert_eq!(told(&r), [true, false, false], "only from before the log");
+
+        let restored = encode_entry(&ComponentCmd::Restored { from_index: 7 });
+        let _r = r.apply(2, &restored);
+        for index in 3..=5 {
+            let _a = r.apply(index, &emitting(index - 1, (None, 1), &[1_000], None));
+        }
+        assert_eq!(ring(&r), [3, 4, 5]);
+        assert!(replayed_events(&r, "node:c-old").is_empty());
+        let _a = r.apply(6, &emitting(5, (None, 1), &[1_000], None));
+        assert_eq!(ring(&r), [4, 5, 6], "the byte limit holds");
+        assert_eq!(r.machine.state.ring_bytes.unwrap().total, ring_bytes(&r));
+        let fill = vec![1; crate::app::EVENT_RING];
+        let _a = r.apply(7, &emitting(6, (None, 1), &fill, Some(u64::MAX)));
+        assert_eq!(ring(&r), vec![7; crate::app::EVENT_RING], "and the count");
+    }
+
+    /// A backup from before the byte limit: the restored app has it from the start, so a stream
+    /// from its first entry is not told of events it never missed.
+    #[test]
+    fn an_app_restored_from_before_the_byte_limit_missed_nothing() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(2, &emitting(1, (None, 1), &[1_000], None));
+        assert!(r.machine.state.ring_bytes.is_none());
+        seed_from_itself(&mut r);
+        let told = [0, 1, 3].map(|from| r.machine.events_dropped_since(from));
+        assert_eq!(told, [true, false, false]);
+        assert_eq!(r.machine.event_budget_to_stamp(), None);
+    }
+
+    /// An entry's `ActionFailed` event goes ahead of its own events: a subscriber is told when
+    /// only that one was dropped, or its client never learns that the action failed.
+    #[test]
+    fn a_subscriber_is_told_of_a_dropped_action_failure() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(2, &refusing(&emitting(1, (None, 1), &[1_000], None)));
+        assert_eq!(r.machine.events_from(0)[0].kind, "ActionFailed");
+        let budget = ring_bytes(&r) - 1;
+        let _b = r.apply(3, &emitting(2, (None, 1), &[], Some(budget)));
+        let _c = r.apply(4, &emitting(3, (None, 1), &[], None));
+        assert_eq!(ring(&r), [2], "only the failure is gone");
+        assert!(r.machine.events_dropped_since(2));
+        assert!(!r.machine.events_dropped_since(3));
+    }
+
+    /// A ring that dropped events by count before the byte limit does not know which: the entry
+    /// of its oldest event counts as cut. A drop by count under the limit is known again.
+    #[test]
+    fn a_subscriber_is_told_of_events_dropped_by_count() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(2, &refusing(&emitting(1, (None, 1), &[1], None)));
+        let fill = vec![1; crate::app::EVENT_RING - 1];
+        let _b = r.apply(3, &emitting(2, (None, 1), &fill, None));
+        let told = |r: &Rig| [2, 3, 4].map(|from| r.machine.events_dropped_since(from));
+        assert_eq!(ring(&r)[..2], [2, 3], "only the failure is gone");
+        assert_eq!(told(&r), [true, false, false]);
+        let _c = r.apply(4, &emitting(3, (None, 1), &[], Some(u64::MAX)));
+        assert_eq!(told(&r), [true, false, false], "the limit drops nothing");
+        let _d = r.apply(5, &emitting(4, (None, 1), &[1], None));
+        assert_eq!(ring(&r)[0], 3, "entry 2 is gone, entry 3 whole");
+        assert_eq!(told(&r), [true, false, false]);
+        let _e = r.apply(6, &emitting(5, (None, 1), &[1], None));
+        assert_eq!(told(&r), [true, true, false]);
+    }
+
+    /// While an entry may not look at every receipt, nothing is trimmed: one it did not reach may
+    /// hold the oldest event. Each entry goes on where the last stopped.
+    #[test]
+    fn nothing_is_trimmed_until_every_receipt_was_looked_at() {
+        let mut r = Rig::new();
+        r.machine.idem_limits.step = 2;
+        let _i = r.apply(1, &init(0));
+        for index in 2..=6 {
+            let key = format!("node:c-{index}");
+            let _a = r.apply(index, &emitting(index - 1, (Some(&key), 1), &[], None));
+        }
+        let _a = r.apply(7, &emitting(6, (None, 1), &[40_000; 4], None));
+        let _b = r.apply(8, &emitting(7, (None, 1), &[], Some(100_000)));
+        let mut held = Vec::new();
+        for index in 9..=13 {
+            let _c = r.apply(index, &emitting(index - 1, (None, 1), &[], None));
+            held.push(ring(&r).len());
+        }
+        // Counted over at entry 10, which looks at two of the five receipts, as entry 11 does.
+        assert_eq!(held, [4, 4, 4, 3, 2]);
+    }
+
+    /// An app as the limit finds it: an old ring, and live receipts that each hold a copy of their
+    /// events. One entry reads about one step of those, however many there are, so the trim
+    /// starts once they are all read. A replica that lagged and installs the rows in the middle of
+    /// that, or of the trim, goes on as the others do.
+    #[test]
+    fn old_receipts_are_read_a_step_at_a_time_and_a_snapshot_carries_the_trim() {
+        let mut r = Rig::new();
+        let mut lagging = [Rig::new(), Rig::new()];
+        for r in lagging.iter_mut().chain([&mut r]) {
+            let _i = r.apply(1, &init(0));
+        }
+        for index in 2..=9 {
+            let key = format!("node:c-{index}");
+            let old = copied(&emitting(index - 1, (Some(&key), 1), &[1_000], None));
+            let _a = r.apply(index, &old);
+        }
+        let quiet = |index: u64| emitting(index - 1, (None, 1), &[], None);
+        let _s = r.apply(10, &emitting(9, (None, 1), &[], Some(3_000)));
+        let mut held = Vec::new();
+        for index in 11..=26 {
+            let _a = r.apply(index, &quiet(index));
+            held.push(ring(&r).len());
+            for (replica, installs_at) in lagging.iter_mut().zip([14, 22]) {
+                if index == installs_at {
+                    install_into(&r, replica);
+                } else if index > installs_at {
+                    let _b = replica.apply(index, &quiet(index));
+                    assert_eq!(state_rows(replica), state_rows(&r), "{index}");
+                }
+            }
+        }
+        // Over at entry 12: entries 12 to 19 read a receipt each, and entry 19 drops the first.
+        assert_eq!(held, [8, 8, 8, 8, 8, 8, 8, 8, 7, 6, 5, 4, 3, 2, 2, 2]);
+        for replica in &lagging {
+            let told = [7, 8].map(|from| replica.machine.events_dropped_since(from));
+            assert_eq!(told, [true, false]);
+        }
     }
 
     /// The idempotency cap never takes a class below its floor. A burst of keyless
@@ -5003,6 +5784,7 @@ mod tests {
             writes: 2,
             bytes_written: 10,
             events: 1,
+            call_units: 4,
         }
     }
 
@@ -5060,6 +5842,7 @@ mod tests {
                 writes: 6,
                 bytes_written: 30,
                 events: 3,
+                call_units: 12,
             }
         );
         assert_eq!(head.usage.on(utc_day(day0) + 1).fuel, 11);
@@ -5133,6 +5916,59 @@ mod tests {
         );
     }
 
+    /// An entry with no units (one its leader logged below `Feature::CallUnits`) leaves the
+    /// book's row as an older release writes it, however much the run used.
+    #[test]
+    fn a_book_without_call_units_is_stored_as_before_them() {
+        let mut r = Rig::new();
+        let before = RunUsage {
+            call_units: 0,
+            ..cost(50_000_000, 1)
+        };
+        let _i = r.apply(1, &with_usage(&init(0), 1, before));
+        let row = |r: &Rig| serde_json::to_value(&r.machine.state.component.head.usage).unwrap();
+        assert_eq!(
+            row(&r)["0"],
+            json!({ "runs": 1, "fuel": 50_000_000, "wallMs": 1, "writes": 2,
+                "bytesWritten": 10, "events": 1 })
+        );
+        assert!(serde_json::to_value(before).unwrap()["callUnits"].is_null());
+        let _c = r.apply(2, &with_usage(&call(1, None, vec![]), 2, cost(1, 1)));
+        assert_eq!(row(&r)["0"]["callUnits"], json!(4));
+    }
+
+    /// A book's units stop at the top, as its other figures do.
+    #[test]
+    fn a_days_call_units_do_not_wrap() {
+        let mut day = DayUsage {
+            call_units: u64::MAX - 1,
+            ..DayUsage::default()
+        };
+        day.add_run(&cost(1, 1));
+        assert_eq!(day.call_units, u64::MAX);
+        day.add(&day.clone());
+        assert_eq!(day.call_units, u64::MAX);
+    }
+
+    /// A denied entry writes no bytes, so it is priced on its fuel alone.
+    #[test]
+    fn a_denied_entrys_call_units_are_its_fuels() {
+        let denied = |call_units| {
+            let usage = RunUsage {
+                bytes_written: 900_000,
+                call_units,
+                ..cost(25_000_000, 1)
+            };
+            let out = Outcome {
+                usage,
+                ..Outcome::default()
+            };
+            out.denied("entry too large").usage.call_units
+        };
+        assert_eq!(denied(220), 3);
+        assert_eq!(denied(0), 0, "an entry logged below the feature has none");
+    }
+
     #[test]
     fn a_denied_entry_keeps_the_runs_cost_but_commits_nothing() {
         let out = Outcome {
@@ -5146,9 +5982,51 @@ mod tests {
             RunUsage {
                 bytes_written: 0,
                 events: 0,
+                call_units: 1,
                 ..cost(9, 4)
             }
         );
+    }
+
+    #[test]
+    fn a_switch_keeps_the_restore_point_its_entry_names_until_the_next() {
+        let point = |name: &str| RestorePointFile {
+            node: 1,
+            group: 7,
+            source: crate::types::RestoreSource {
+                name: name.into(),
+                sha256: "s".into(),
+                index: 3,
+            },
+        };
+        let upgrade = |bundle: &str, base: u64, restore_point| {
+            enc(&ComponentCmd::Upgrade {
+                bundle: bundle.into(),
+                compute_bundle: Some(format!("{bundle}c")),
+                job_delivery: None,
+                base_index: base,
+                restore_point,
+                ts_ms: 1000 + base,
+            })
+            .unwrap()
+        };
+        let mut rig = Rig::new();
+        let switched = |rig: &Rig| rig.machine.state.component.head.switched.clone();
+        let _ = rig.apply(1, &upgrade("b1", 0, Some(point("p1"))));
+        assert_eq!(switched(&rig), None, "it left no code");
+        let _ = rig.apply(2, &upgrade("b2", 1, Some(point("p2"))));
+        let left = Switched {
+            bundle: "b1".into(),
+            compute_bundle: Some("b1c".into()),
+            restore_point: point("p2"),
+            ts_ms: 1001,
+        };
+        assert_eq!(switched(&rig), Some(left.clone()));
+        let _ = rig.apply(3, &upgrade("b3", 1, Some(point("p3"))));
+        assert_eq!(switched(&rig), Some(left), "that entry switched nothing");
+        let _ = rig.apply(4, &upgrade("b4", 3, None));
+        assert_eq!(rig.machine.state.bundle.as_deref(), Some("b4"));
+        assert_eq!(switched(&rig), None, "an entry of an earlier release");
     }
 
     #[test]
@@ -5159,6 +6037,8 @@ mod tests {
                 compute_bundle: compute.map(str::to_owned),
                 job_delivery: None,
                 base_index: base,
+                restore_point: None,
+                ts_ms: 0,
             })
             .unwrap()
         };
@@ -5503,6 +6383,7 @@ mod tests {
                 writes: 6,
                 bytes_written: 30,
                 events: 3,
+                call_units: 12,
             },
             "{r}"
         );
@@ -5560,6 +6441,7 @@ mod tests {
                     writes: 1,
                     bytes_written: 0,
                     events: 0,
+                    call_units: 5,
                 },
             })
         };
@@ -5575,6 +6457,7 @@ mod tests {
                 writes: 2,
                 bytes_written: 0,
                 events: 0,
+                call_units: 10,
             },
             "{r}"
         );
@@ -5631,6 +6514,8 @@ mod tests {
             compute_bundle: None,
             job_delivery: None,
             base_index: 3,
+            restore_point: None,
+            ts_ms: 0,
         });
         let _ = r.apply(4, &upgrade);
         let c = rx.try_recv().expect("an upgrade");

@@ -142,6 +142,10 @@ its own organization.
    So a signature binds once: it cannot be replayed on this cluster or
    another, nor after the key moved on.
 
+The number of publisher keys an organization binds is bounded, as are those of
+one account's organizations and of the cluster; the node judges it before it
+proposes the binding ([Quotas](/protocol/limits/#quotas)).
+
 **Rebinding.** Binding the key to another organization is the same flow with
 a new signature from the same key over the next generation. The organization
 it leaves can neither keep it nor stop it. The pinned key never changes, so a
@@ -349,7 +353,8 @@ or red (where its data may go, its signer, its state), and the class is judged
 again where it applies, so no node can pass a red update off as green. With
 `secondApprover`, a red update needs two distinct owners or admins: the first
 logs a pending approval with their own passkey (`POST
-/apps/{app}/upgrade-approvals`), the second applies it. Nothing updates on its
+/apps/{app}/upgrade-approvals`), the second applies it (the approvals of a
+[joint account](/protocol/identities/#joint-accounts), at least two, count as both). Nothing updates on its
 own by default; with `autoApply: noDestinations` a green update that removes no
 method and moves none of the apps it created, of an app with no destinations (no
 data leaves Calimero), applies on its own once the hold has passed since the release was logged (a deployment's
@@ -952,7 +957,7 @@ The design and its reasons are above; a module's own detail is in its `//!` doc,
 
 Code: `system::Governance`, `Authority`, shared with clients in `calimero_client::attest`.
 
-- The first leader writes `SystemCmd::Genesis` before any account exists (`CreateAccount` waits for it); a second genesis is refused.
+- The founder writes `SystemCmd::Genesis` before any account exists (`CreateAccount` waits for it); a second genesis is refused.
 - Every receipt-key quote binds it (`receipt_key_binding(key, governance, cluster, node)`, `AttestationDoc::governance`), so `verify_app_cluster` proves it.
 - `Node::attest_issuer` requires that bound form.
   It takes a peer's unbound `receipt-key.v2` quote only while the logged cluster version is below `RECEIPT_KEY_BOUND_SINCE` (`takes_unbound_receipt_key`).

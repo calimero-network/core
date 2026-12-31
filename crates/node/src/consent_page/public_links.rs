@@ -15,8 +15,8 @@ use serde_json::{json, Value};
 
 use super::{plain_date, Acted};
 use crate::api::{
-    create_public_link, may_create_public_link, may_revoke_public_link, public_link_terms,
-    revoke_public_link, ConfirmBody, Principal, PublicLinkBody,
+    create_public_link, may_create_public_link, may_revoke_public_link, public_link_body_terms,
+    public_link_terms, revoke_public_link, ConfirmBody, Principal, PublicLinkBody,
 };
 use crate::error::ApiError;
 use crate::node::Node;
@@ -37,6 +37,9 @@ pub struct CreatePublicLinkSubject {
     expires_at: Option<u64>,
     #[serde(default)]
     rate_per_minute: Option<u32>,
+    /// The largest byte body one visitor's call may send through the link (absent or 0: none).
+    #[serde(default)]
+    max_body_bytes: Option<u64>,
 }
 
 /// `revokePublicLink`: one of an instance's public links, by its key.
@@ -55,6 +58,7 @@ pub(super) enum LinkAction {
         label: Option<String>,
         expires_at: Option<u64>,
         rate_per_minute: Option<u32>,
+        max_body_bytes: Option<u64>,
     },
     Revoke {
         app: String,
@@ -70,6 +74,16 @@ pub(super) fn bounded(what: &str, v: &str) -> Result<(), ApiError> {
         ));
     }
     Ok(())
+}
+
+/// `bytes` as the page says it: whole MiB or KiB where it is one, else bytes.
+fn plain_bytes(bytes: u64) -> String {
+    match bytes {
+        b if b % (1 << 20) == 0 => format!("{} MiB", b >> 20),
+        b if b % (1 << 10) == 0 => format!("{} KiB", b >> 10),
+        1 => "1 byte".to_owned(),
+        b => format!("{b} bytes"),
+    }
 }
 
 /// The instance's name as the page shows it.
@@ -112,6 +126,7 @@ pub(super) async fn create_request(
         subject.rate_per_minute,
         now_secs(),
     )?;
+    let max_body_bytes = public_link_body_terms(node, subject.max_body_bytes)?;
     let until = subject.expires_at.map_or_else(
         || "until it is revoked".to_owned(),
         |at| format!("until {}", plain_date(at)),
@@ -126,12 +141,28 @@ pub(super) async fn create_request(
             )
         },
     );
-    let points = vec![
+    let mut points = vec![
         format!("Anyone who has the link can open what {name} makes public, without an account, {until}."),
         receives,
         format!("Each visitor can make up to {rate} requests a minute through it."),
-        "You, or whoever manages the app's access, can revoke it.".to_owned(),
     ];
+    if max_body_bytes > 0 {
+        points.push(format!(
+            "Visitors may send files up to {} through this link; what {name} keeps counts against its organization's storage.",
+            plain_bytes(max_body_bytes)
+        ));
+    }
+    points.push("You, or whoever manages the app's access, can revoke it.".to_owned());
+    let mut shown = json!({
+        "app": app.app_id,
+        "label": subject.label,
+        "expiresAt": subject.expires_at,
+        "ratePerMinute": rate,
+    });
+    // Named only when the link takes bodies, as the consent's arguments name it.
+    if max_body_bytes > 0 {
+        shown["maxBodyBytes"] = max_body_bytes.into();
+    }
     let model = json!({
         "kind": "createPublicLink",
         "scope": { "kind": "app", "app": app.app_id, "name": name, "org": app.org },
@@ -142,12 +173,7 @@ pub(super) async fn create_request(
         "before": "Until you approve, no link exists and nobody without access can open anything.",
         "after": format!("Once you approve, anyone with the link can open what {name} makes public."),
         "notes": [],
-        "publicLink": {
-            "app": app.app_id,
-            "label": subject.label,
-            "expiresAt": subject.expires_at,
-            "ratePerMinute": rate,
-        },
+        "publicLink": shown,
     });
     Ok((
         LinkAction::Create {
@@ -155,6 +181,7 @@ pub(super) async fn create_request(
             label: subject.label,
             expires_at: subject.expires_at,
             rate_per_minute: subject.rate_per_minute,
+            max_body_bytes: subject.max_body_bytes,
         },
         model,
     ))
@@ -217,6 +244,7 @@ pub(super) async fn act(
             label,
             expires_at,
             rate_per_minute,
+            max_body_bytes,
         } => {
             let made = create_public_link(
                 node,
@@ -226,6 +254,7 @@ pub(super) async fn act(
                     label: label.clone(),
                     expires_at: *expires_at,
                     rate_per_minute: *rate_per_minute,
+                    max_body_bytes: *max_body_bytes,
                     confirm,
                 },
             )

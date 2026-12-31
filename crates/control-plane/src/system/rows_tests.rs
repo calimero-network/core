@@ -11,7 +11,7 @@ use calimero_collections::encoding::key;
 use calimero_collections::KeyPart;
 
 use super::rows::{MemGroup, RowWrites, Store, Tracked};
-use super::{rows, shard, SystemState};
+use super::{rows, shard, MovedOut, SystemState};
 use crate::types::{Account, ActivityEntry, Org, OrgRole, RefreshRecord};
 
 /// A group, and a state reading it.
@@ -334,6 +334,20 @@ fn a_map_and_a_set_field_read_back_in_it_and_after() {
     );
 }
 
+#[test]
+fn where_a_clean_up_of_sign_ins_stopped_reads_back_in_it_and_after() {
+    round_trip(
+        |s| {
+            for i in 0..40 {
+                s.sessions.insert(format!("h{i}"), session("alice", "s1"));
+            }
+            s.sessions.forget_expired(1);
+        },
+        |s| s.sessions.refresh_checked.is_some(),
+        &true,
+    );
+}
+
 /// A small field is one row, written only when an entry took it mutably and its bytes
 /// changed.
 #[test]
@@ -484,6 +498,28 @@ fn a_row_that_does_not_decode_is_a_fault() {
     assert!(state.accounts.records.get("alice").is_none());
     assert!(state.store().unwrap().take_fault().is_some());
     assert!(state.store().unwrap().take_fault().is_none(), "taken once");
+}
+
+/// Where the clean-up of expired sign-ins stopped, and a sign-in it reads on the way: a replica
+/// that took either for absent would forget other ones than the rest.
+#[test]
+fn a_clean_up_that_reads_a_row_that_does_not_decode_is_a_fault() {
+    let position = Tracked::<Option<String>>::key("refresh_checked");
+    let sign_in = key::encode(&[
+        KeyPart::Str("refresh".into()),
+        KeyPart::Str("r".into()),
+        rows::lead(shard::Family::Sessions, "hash"),
+        KeyPart::Str("hash".into()),
+    ]);
+    for row in [position, sign_in] {
+        let (group, _) = attached();
+        let mut tx = group.tx();
+        tx.put(row, b"\xff not cbor".to_vec());
+        tx.commit();
+        let mut state = reopened(&group);
+        state.sessions.forget_expired(1);
+        assert!(state.store().unwrap().take_fault().is_some());
+    }
 }
 
 /// The rows `write` adds to an empty state, as `(key, value)`, sorted.
@@ -737,7 +773,10 @@ fn fill_remaining_areas(s: &mut SystemState) {
     let _new = s.apps.records.insert("app".into(), any(json!({"appId": "app", "name": "a", "group": 3, "bundle": "b1", "owner": "alice", "org": "o1", "replicas": [1], "createdAt": 1})));
     *s.apps.next_group = 11;
     let _new = s.apps.delegations.insert("alice".into(), BTreeMap::new());
-    let _new = s.apps.moved_out.insert("app2".into(), "o1".into());
+    let _new = s
+        .apps
+        .moved_out
+        .insert("app2".into(), MovedOut::To("o1".into()));
     let _new = s.apps.app_invites.insert(
         "inv".into(),
         any(json!({"app": "app", "expiresAt": 9, "usesLeft": 1})),
@@ -816,6 +855,66 @@ fn the_remaining_areas_read_back_from_json() {
     assert_eq!(serde_json::to_value(&restored).unwrap(), before);
     assert_eq!(restored.fleet.nodes.len(), 1);
     assert_eq!(restored.fleet.node_epoch.get(&7), Some(&2));
+}
+
+/// The id a founding drew and when it was are rows of their own; a cluster never founded again
+/// writes none, so its state reads and writes as one from before.
+#[test]
+fn what_a_founding_noted_reads_back() {
+    round_trip(
+        |s| *s.founding_id = Some("00ff".into()),
+        |s| s.founding_id.clone(),
+        &Some("00ff".to_owned()),
+    );
+    let again = super::FoundedAgain {
+        at: 9000,
+        backup_at: 8000,
+    };
+    round_trip(
+        |s| *s.founded_again = Some(again),
+        |s| *s.founded_again,
+        &Some(again),
+    );
+    let plain = serde_json::to_value(SystemState::default()).unwrap();
+    assert!(plain.get("foundingId").is_none(), "{plain}");
+    assert!(plain.get("foundedAgain").is_none(), "{plain}");
+}
+
+/// The differences of an app group are a row of its own, which reads back whole; a state without
+/// one writes no row, so it reads and writes as one from before.
+#[test]
+fn a_difference_reads_back() {
+    let digests = [(1, "aa".into()), (2, "bb".into())].into();
+    let record = super::DifferenceRecord {
+        app: "app".into(),
+        open: vec![super::Sighting::of(9, 1, &digests).unwrap()],
+        full: true,
+        full_by: [(1, 5)].into(),
+        from: Some(9),
+        decided_at: Some(7),
+        settled: [(
+            4,
+            serde_json::from_value(serde_json::json!({ "index": 3 })).unwrap(),
+        )]
+        .into(),
+    };
+    round_trip(
+        |s| {
+            let _new = s.apps.differences.insert(3, record.clone());
+        },
+        |s| s.apps.differences.get(&3).cloned(),
+        &Some(record.clone()),
+    );
+    round_trip(
+        |s| {
+            let _new = s.apps.earlier_groups.insert("app".into(), [3, 5].into());
+        },
+        |s| s.apps.earlier_groups.get("app").cloned(),
+        &Some([3, 5].into()),
+    );
+    let plain = serde_json::to_value(SystemState::default()).unwrap();
+    assert!(plain.get("differences").is_none(), "{plain}");
+    assert!(plain.get("earlierGroups").is_none(), "{plain}");
 }
 
 /// The rows of the families that ranges split are led by their owner's hash
@@ -1040,6 +1139,47 @@ fn a_snapshot_install_drops_the_cached_records() {
     assert_eq!(s.accounts.records.get("alice").unwrap().name, "installed");
 }
 
+/// A move that waits in its target reads back after a restart, from a snapshot and from JSON.
+#[test]
+fn a_move_that_waits_reads_back_as_it_was_written() {
+    let (group, mut s) = attached();
+    let waiting = serde_json::json!({
+        "judged": {
+            "app": {
+                "appId": "app", "name": "a", "group": 3, "bundle": "b1", "owner": "alice",
+                "org": "o1", "replicas": [1], "createdAt": 1
+            },
+            "reached": [["alice", "member"]], "ownerReached": true, "nonce": "n"
+        },
+        "actor": "alice", "to": "o1"
+    });
+    let _new =
+        (s.apps.waiting_moves).insert("app".into(), serde_json::from_value(waiting).unwrap());
+    let to = "o1".to_owned();
+    let gone = MovedOut::By {
+        to,
+        nonce: "n".into(),
+    };
+    let _new = s.apps.moved_out.insert("app2".into(), gone);
+    let _new = s.apps.moved_in.insert("app3".into(), "n".into());
+    let notes = |s: &SystemState| {
+        let apps = &s.apps;
+        serde_json::json!([
+            apps.waiting_moves["app"],
+            apps.moved_out["app2"],
+            apps.moved_in["app3"]
+        ])
+    };
+    let written = notes(&s);
+    commit(&group, &mut s);
+    let rows = s.to_rows().unwrap();
+    let copy = SystemState::from_rows(rows.iter().map(|(k, v)| (k.as_slice(), v.as_slice())));
+    let read: SystemState = serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
+    for s in [reopened(&group), copy.unwrap(), read] {
+        assert_eq!(notes(&s), written);
+    }
+}
+
 /// While an entry applies, a read reads the rows and leaves the cache as it was.
 #[test]
 fn apply_reads_the_rows_not_the_cache() {
@@ -1054,4 +1194,28 @@ fn apply_reads_the_rows_not_the_cache() {
     assert!(store.reads() >= reads + 2, "each read reads the row");
     assert_eq!(s.accounts.records.cached(), 0);
     store.applying(false);
+}
+
+/// A key has no limit of its own in the node's store: an id as long as the largest entry is
+/// absent, then written, indexed and read back as any other.
+#[test]
+fn an_id_of_any_length_reads_back_in_it_and_after() {
+    let long = "\0".repeat(1 << 20);
+    round_trip(
+        |s| {
+            assert!(!s.accounts.credentials.contains_key(&long));
+            let _new = s.accounts.credentials.insert(long.clone(), "alice".into());
+            let _new = s.accounts.records.insert(long.clone(), account("a"));
+        },
+        |s| {
+            let of_alice = rows::owned(shard::Family::Accounts, "alice");
+            let found = (s.accounts.credentials).find("account", &of_alice, None, None);
+            (
+                s.accounts.records.contains_key(&long),
+                s.accounts.credentials.iter().any(|(id, _)| id == long),
+                found.iter().any(|(id, _)| *id == long),
+            )
+        },
+        &(true, true, true),
+    );
 }

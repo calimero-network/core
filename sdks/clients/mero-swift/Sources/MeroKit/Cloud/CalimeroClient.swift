@@ -941,6 +941,8 @@ public actor CalimeroClient {
     /// ``CloudEvent/id`` seen before), then live: what a stream that broke
     /// resumes with. The node replays from the start of `after`'s log entry,
     /// so the events of that entry up to and including `after` are skipped.
+    /// An app restored since counts its entries from 1 again: its events have
+    /// lower indexes, and an `events-reset` may come first.
     /// An id that is not `<index>:<seq>` throws ``AccountError/invalidInput(_:)``.
     public nonisolated func events(_ app: String, after: String) -> AsyncThrowingStream<CloudEvent, Error> {
         guard let last = CloudEvent.position(after) else {
@@ -952,10 +954,13 @@ public actor CalimeroClient {
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
+                    var skipping = true
                     for try await event in replay {
-                        if let at = CloudEvent.position(event.id), (at.index, at.seq) <= (last.index, last.seq) {
+                        if skipping, let at = CloudEvent.position(event.id), at.index == last.index, at.seq <= last.seq
+                        {
                             continue
                         }
+                        skipping = false
                         continuation.yield(event)
                     }
                     continuation.finish()

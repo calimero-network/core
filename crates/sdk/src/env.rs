@@ -86,6 +86,12 @@ pub enum Audience {
     Org,
     /// The admins of the app's org.
     OrgAdmins,
+    /// These public link visitors, by key (`Caller::Visitor::key`, 64 lowercase hex), at most
+    /// 1,000. Only they hear it, on the instance's `/events` stream; no member does. A node
+    /// takes it once the cluster version brings `visitorEvents`; before, `emit` answers the
+    /// `Emit` error
+    /// ([Events addressed to visitors](https://calimero-network.github.io/core/protocol/reads/#events-addressed-to-visitors)).
+    Visitors(Vec<String>),
 }
 
 /// A timer tick, in milliseconds since the epoch.

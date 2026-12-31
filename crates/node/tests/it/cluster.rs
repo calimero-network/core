@@ -20,9 +20,13 @@ use reqwest::Method;
 mod apps;
 mod attestation;
 mod calls;
+mod cluster_key;
 mod cluster_version;
+mod differences;
+mod founding;
 mod frontends;
 mod governance;
+mod leads;
 mod membership;
 mod metrics;
 mod ops;
@@ -31,8 +35,10 @@ mod packages;
 mod placement;
 mod presence;
 mod private_releases;
+mod proof;
 mod raft;
 mod release_approvals;
+mod removal;
 mod sessions;
 mod system_group;
 mod upgrades;
@@ -50,7 +56,7 @@ struct Starting {
 impl Cluster {
     /// Start one more node, not a founder: it knows the cluster's addresses
     /// but joins only once the operator registers it (`/ops/nodes`).
-    async fn join(&mut self) -> usize {
+    pub(crate) async fn join(&mut self) -> usize {
         self.join_with(|_| {}).await
     }
 
@@ -148,9 +154,15 @@ impl Cluster {
         joined
     }
 
+    /// Stop node `i` as a crash does: its groups first, so it hands no lead on.
+    pub async fn crash(&mut self, i: usize) {
+        self.nodes[i].as_ref().unwrap().node.engine.shutdown().await;
+        self.stop(i).await;
+    }
+
     /// Stop node `i` and start it again on its data directory, as a restart
     /// (or a rolling upgrade of its binary) does.
-    async fn restart(&mut self, i: usize) {
+    pub(crate) async fn restart(&mut self, i: usize) {
         self.stop(i).await;
         self.start_again(i).await;
     }
@@ -165,6 +177,11 @@ impl Cluster {
             .collect();
         let mut config = node_config(i as u64 + 1, &peers, self._dirs[i].path());
         config.cluster.clone_from(&self.name);
+        self.start_again_as(i, config).await;
+    }
+
+    /// Start stopped node `i` again with `config`.
+    pub(crate) async fn start_again_as(&mut self, i: usize, mut config: calimero_node::Config) {
         config.bootstrap = false;
         // The stopped node's tasks may hold its store for a moment, longer on a loaded runner
         // or a sparse cluster's six nodes.
@@ -301,13 +318,28 @@ fn mpk_full(
     frontend: &[(&str, &[u8])],
     upgrades: Option<calimero_bundle::UpgradeAuthority>,
 ) -> Vec<u8> {
+    mpk_edited(package, version, wasm, key, outbound, frontend, |m| {
+        m.upgrades = upgrades;
+    })
+}
+
+/// [`mpk_full`] with its manifest changed by `edit` before it is signed.
+fn mpk_edited(
+    package: &str,
+    version: &str,
+    wasm: &[u8],
+    key: &ed25519_dalek::SigningKey,
+    outbound: &[&str],
+    frontend: &[(&str, &[u8])],
+    edit: impl FnOnce(&mut calimero_bundle::BundleManifest),
+) -> Vec<u8> {
     use sha2::Digest;
     let artifact = |path: &str, bytes: &[u8]| calimero_bundle::BundleArtifact {
         path: path.to_owned(),
         hash: hex::encode(sha2::Sha256::digest(bytes)),
         size: bytes.len() as u64,
     };
-    let manifest = calimero_bundle::BundleManifest {
+    let mut manifest = calimero_bundle::BundleManifest {
         version: "1.0".to_owned(),
         package: package.to_owned(),
         app_version: version.to_owned(),
@@ -327,13 +359,15 @@ fn mpk_full(
             entry: frontend[0].0.to_owned(),
             files: frontend.iter().map(|(p, b)| artifact(p, b)).collect(),
             connect: Vec::new(),
+            embed: Vec::new(),
         }),
         frontend_aliases: Vec::new(),
-        upgrades,
+        upgrades: None,
         instance_org: None,
         guests: None,
         files: None,
         bytes: None,
+        visitors: None,
         lineage: None,
         outbound: outbound.iter().map(|u| (*u).to_owned()).collect(),
         secrets: None,
@@ -342,6 +376,7 @@ fn mpk_full(
         recipes: Vec::new(),
         signature: None,
     };
+    edit(&mut manifest);
     let mut manifest = serde_json::to_value(&manifest).unwrap();
     calimero_bundle::sign_manifest_json(&mut manifest, key).unwrap();
     let mut entries = vec![

@@ -460,11 +460,11 @@ extension CalimeroClient {
 
         /// Hand an app to another account: `POST /apps/{app}/transfer` (`app_transfer`).
         ///
-        /// The owner (for an organization's app, while a member and in the app's team), or an organization admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for). Answers `null`.
+        /// The owner (for an organization's app, while a member and in the app's team), or an organization admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for). With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then). A joint account takes an app only in an organization it owns. Answers `null`.
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
-        public func transfer(app: Swift.String, to: Swift.String, passkey: (any PasskeyProvider)? = nil) async throws {
-            let input = Operations.AppTransfer.Input(path: .init(app: app), body: .json(.init(to: to)))
+        public func transfer(app: Swift.String, to: Swift.String, jointAccount: Swift.String? = nil, passkey: (any PasskeyProvider)? = nil) async throws {
+            let input = Operations.AppTransfer.Input(path: .init(app: app), body: .json(.init(to: to, jointAccount: jointAccount)))
             return try await client.perform(passkey: passkey) { api in
                 _ = try await api.appTransfer(input).ok
             }
@@ -485,12 +485,12 @@ extension CalimeroClient {
 
         /// Undo an app's last upgrade: `POST /apps/{app}/undo` (`app_undo`).
         ///
-        /// An owner or admin of the app's organization, within a week of the upgrade (judged on the logged times), with a step-up over `<app> / __undo_upgrade / { apps: { <app>: { to, bundle, from, restorePoint } } }`. The app, and the members its unit's upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point's state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost (`apps[].lostWrites`, as `GET` showed it). Answers once each group takes calls again, or after a minute with `restored: false` (calls answer `409 APP_RESTORING` meanwhile; sending the undo again seeds it again). `409 NO_RESTORE_POINT`, `UNDO_WINDOW_PASSED`, `UNDO_STALE` (the app moved on), `UNDO_RELEASE_GONE` (the release it would return to is no longer installed), `UNDO_NOT_AS_NAMED` (a member its unit's run moved: undo its instance), `RESTORE_POINT_UNAVAILABLE` (its node does not answer), each before the step-up. A pinned instance (its record's `lineage`) goes back only to a release of its own package and publisher, an older one included: `409 OUTSIDE_LINEAGE`, before the step-up.
+        /// An owner or admin of the app's organization, within a week of the upgrade (judged on the logged times), with a step-up over `<app> / __undo_upgrade / { apps: { <app>: { to, bundle, from, restorePoint } } }`. The app, and the members its unit's upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point's state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost to them (`apps[].lostWrites`, as `GET` showed it); their newest state is kept first (`kept`), and where it cannot be, `409 NEWEST_STATE_NOT_KEPT` and nothing is undone, unless `withoutKeptState` gives it up. Each app keeps the secret values it had when the undo started; where its group does not confirm them, `409 PRESENT_SECRETS_UNREACHABLE` and nothing is undone, unless `useBackupSecrets` (in the step-up's arguments too, as `useBackupSecrets: true`, only then) takes the restore point's (only from the cluster version of `presentSecrets` on: `409 FEATURE_NOT_ACTIVE` below it). Answers once each group takes calls again, or after a minute with `restored: false` (calls answer `409 APP_RESTORING` meanwhile; sending the undo again seeds it again), or at once with `overtaken: true` when a later undo or restore gave an app another group. `409 NO_RESTORE_POINT`, `UNDO_WINDOW_PASSED`, `UNDO_STALE` (the app moved on), `UNDO_RELEASE_GONE` (the release it would return to is no longer installed), `UNDO_NOT_AS_NAMED` (a member its unit's run moved: undo its instance), `RESTORE_POINT_UNAVAILABLE` (its node does not answer, is still reading the files after 20 s (it goes on: try again), or found one missing, or the upgrade changed the compute component and kept no file: upgrade the app to another release), each before the step-up. A pinned instance (its record's `lineage`) goes back only to a release of its own package and publisher, an older one included: `409 OUTSIDE_LINEAGE`, before the step-up.
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func undo(app: Swift.String, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.UndoDone {
-            let input = Operations.AppUndo.Input(path: .init(app: app), body: .json(.init()))
+        public func undo(app: Swift.String, withoutKeptState: Swift.Bool? = nil, useBackupSecrets: Swift.Bool? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.UndoDone {
+            let input = Operations.AppUndo.Input(path: .init(app: app), body: .json(.init(withoutKeptState: withoutKeptState, useBackupSecrets: useBackupSecrets)))
             return try await client.perform(passkey: passkey) { api in
                 try await api.appUndo(input).ok.body.json
             }
@@ -498,7 +498,7 @@ extension CalimeroClient {
 
         /// The upgrade an app may undo: `GET /apps/{app}/undo` (`app_undo_view`).
         ///
-        /// `apps` is the app and at most `MAX_USES` (16) members, so not paged. For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
+        /// `apps` is the app and at most `MAX_USES` (16) members, so not paged. For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering, and no check having found a file of it missing); else `reason` says why. It reads no file: each app's `files` says how far the check is that an undo starts, and only `checked` that all are there. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo may lose: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
         ///
         /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
         @discardableResult
@@ -537,12 +537,12 @@ extension CalimeroClient {
 
         /// Upgrade an app instance: `POST /apps/{app}/upgrade` (`app_upgrade`).
         ///
-        /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
+        /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`). A restore point is taken first, the week's way back (`POST /apps/{app}/undo`); where none can be, `503 RESTORE_POINT_NOT_TAKEN` and nothing ran, unless `withoutRestorePoint` says to go on without one. With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then).
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func upgrade(app: Swift.String, bundle: Swift.String? = nil, package: Swift.String? = nil, version: Swift.String? = nil, service: Swift.String? = nil, migrate: Swift.String? = nil, moveLineage: Swift.Bool? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.UpgradeApplied {
-            let input = Operations.AppUpgrade.Input(path: .init(app: app), body: .json(.init(bundle: bundle, package: package, version: version, service: service, migrate: migrate, moveLineage: moveLineage)))
+        public func upgrade(app: Swift.String, bundle: Swift.String? = nil, package: Swift.String? = nil, version: Swift.String? = nil, service: Swift.String? = nil, migrate: Swift.String? = nil, moveLineage: Swift.Bool? = nil, withoutRestorePoint: Swift.Bool? = nil, jointAccount: Swift.String? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.UpgradeApplied {
+            let input = Operations.AppUpgrade.Input(path: .init(app: app), body: .json(.init(bundle: bundle, package: package, version: version, service: service, migrate: migrate, moveLineage: moveLineage, withoutRestorePoint: withoutRestorePoint, jointAccount: jointAccount)))
             return try await client.perform(passkey: passkey) { api in
                 try await api.appUpgrade(input).ok.body.json
             }
@@ -554,8 +554,8 @@ extension CalimeroClient {
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func upgradeUnit(app: Swift.String, version: Swift.String, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.UpgradeRunPage {
-            let input = Operations.AppUpgradeUnit.Input(path: .init(app: app), body: .json(.init(version: version)))
+        public func upgradeUnit(app: Swift.String, version: Swift.String, withoutRestorePoint: Swift.Bool? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.UpgradeRunPage {
+            let input = Operations.AppUpgradeUnit.Input(path: .init(app: app), body: .json(.init(version: version, withoutRestorePoint: withoutRestorePoint)))
             return try await client.perform(passkey: passkey) { api in
                 try await api.appUpgradeUnit(input).ok.body.json
             }
@@ -626,9 +626,35 @@ extension CalimeroClient {
             }
         }
 
+        /// The websites that may frame an instance's pages: `GET /apps/{app}/embed-sites` (`embed_sites_get`).
+        ///
+        /// For whoever manages the instance (its owner or an admin of its organization): the websites they named (`sites`, in the order given) and whether its organization allows embedding (`allowEmbedding`). A page is framed by one of them only where the release the instance runs marks it (`frontend.embed`) and only on the instance's route, `/app/{app}/{path}` of the package's frontend host.
+        ///
+        /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+        @discardableResult
+        public func embedSitesGet(app: Swift.String) async throws -> Components.Schemas.EmbedSites {
+            let input = Operations.EmbedSitesGet.Input(path: .init(app: app))
+            return try await client.perform { api in
+                try await api.embedSitesGet(input).ok.body.json
+            }
+        }
+
+        /// Name the websites that may frame an instance's pages: `PUT /apps/{app}/embed-sites` (`embed_sites_set`).
+        ///
+        /// The whole list, replacing the one before; empty: no website frames the instance. Each is an origin as `frontend.connect` writes one: `https://` and a lowercase DNS name of two labels or more, its leftmost label optionally `*` (every subdomain), with no port or path; at most 16 (a wildcard counts as one), none twice (`400 BAD_EMBED_SITE`, `400 TOO_MANY_EMBED_SITES`, before the step-up). The pages the instance's release marks (`frontend.embed`) are then served on its route, `/app/{app}/{path}` of the package's frontend host, with `frame-ancestors 'self'` and these websites, while its organization allows embedding (`allowEmbedding`). Whoever manages the instance (its owner or an admin of its organization); needs a cluster version that brings `embedSites`. `412` first.
+        ///
+        /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+        @discardableResult
+        public func embedSitesSet(app: Swift.String, sites: [Swift.String], passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.EmbedSites {
+            let input = Operations.EmbedSitesSet.Input(path: .init(app: app), body: .json(.init(sites: sites)))
+            return try await client.perform(passkey: passkey) { api in
+                try await api.embedSitesSet(input).ok.body.json
+            }
+        }
+
         /// An app's events as server-sent events: `GET /apps/{app}/events` (`events`).
         ///
-        /// Committed events from index `from`, then live ones, each to its audience. With `watch=true`, a watch stream instead: its first frame is `event: stream` with `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub, index, error }` for an app error) when a watched view's answer changed (the first change at once, then at most one per the watch's interval), `event: view-changed` (`{ sub, index }`) when the new answer is over 64 KiB (read it), and `event: watch-ended` (`{ sub, reason }`: `access-lost`, `view-refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`) resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches must be added again.
+        /// Committed events from index `from`, then live ones, each to its audience. `from` = 2^53 - 1 asks for live events only; a lower one past the app's newest entry is an index of the log from before a restore, and the stream starts with `events-reset`. When the node may no longer have an event the stream has yet to send, a frame says `event: events-reset` (`{}`, no id) ahead of what follows: read the state again. With `watch=true`, a watch stream instead: its first frame is `event: stream` with `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub, index, error }` for an app error) when a watched view's answer changed (the first change at once, then at most one per the watch's interval), `event: view-changed` (`{ sub, index }`) when the new answer is over 64 KiB (read it), and `event: watch-ended` (`{ sub, reason }`: `access-lost`, `view-refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`) resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches must be added again. A public link's visitor opens it where the instance's release declares `visitors.events` and hears only the events addressed to its key (`visitors` audience) and its own calls' `caller` events, never `all`; its link is judged again with every batch, and opening takes one token of the link's rate.
         ///
         /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
         @discardableResult
@@ -641,12 +667,12 @@ extension CalimeroClient {
 
         /// Export the whole app: `POST /apps/{app}/export` (`export_app`).
         ///
-        /// The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the files a run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.
+        /// The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app or whose copy is behind) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the files a run holds. A node that does not host the app answers `503`; one that cannot show within 2 s that it holds every write confirmed before the request answers `503 NOT_CAUGHT_UP`, and another replica may answer; `503` too from one that cannot show the caller still manages the app, and a stream already going stops when they no longer do. With `jointAccount`, a member exports for that joint account: the approval states who receives it (`to`, a member; the caller when left out), each member sends the same request naming the same `to` (`409 JOINT_APPROVALS_NEEDED` until enough did, and `needed: 0` for a member it is not for), and it streams once, to `to` alone: a stream cut short needs new approvals.
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func exportApp(app: Swift.String, passkey: (any PasskeyProvider)? = nil) async throws -> Data {
-            let input = Operations.ExportApp.Input(path: .init(app: app), body: .json(.init()))
+        public func exportApp(app: Swift.String, jointAccount: Swift.String? = nil, to: Swift.String? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Data {
+            let input = Operations.ExportApp.Input(path: .init(app: app), body: .json(.init(jointAccount: jointAccount, to: to)))
             return try await client.perform(passkey: passkey) { api in
                 try await Data(collecting: api.exportApp(input).ok.body.applicationVnd_calimero_stream, upTo: .max)
             }
@@ -654,7 +680,7 @@ extension CalimeroClient {
 
         /// An app's export log: `GET /apps/{app}/export/log` (`export_log`).
         ///
-        /// Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization.
+        /// Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization, and every member of a joint account that is either.
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend).
         @discardableResult
@@ -667,13 +693,13 @@ extension CalimeroClient {
 
         /// Export one file of the app: `POST /apps/{app}/export/{reference}` (`export_ref`).
         ///
-        /// The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`).
+        /// The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). Where a joint account owns the organization, a member alone is `403`: its members export the file with `jointAccount`, as the whole app (`412`, then `409 JOINT_APPROVALS_NEEDED` until enough approved), to `to` alone, once.
         ///
-        /// **Who:** signed in (a session or an API key).
+        /// **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func exportRef(app: Swift.String, reference: Swift.String) async throws -> Data {
-            let input = Operations.ExportRef.Input(path: .init(app: app, reference: reference))
-            return try await client.perform { api in
+        public func exportRef(app: Swift.String, reference: Swift.String, jointAccount: Swift.String? = nil, to: Swift.String? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Data {
+            let input = Operations.ExportRef.Input(path: .init(app: app, reference: reference), body: .json(.init(jointAccount: jointAccount, to: to)))
+            return try await client.perform(passkey: passkey) { api in
                 try await Data(collecting: api.exportRef(input).ok.body.applicationVnd_calimero_stream, upTo: .max)
             }
         }
@@ -719,7 +745,7 @@ extension CalimeroClient {
 
         /// Who is present: `GET /apps/{app}/presence` (`presence_get`).
         ///
-        /// One entry per present device (a session's passkey, or an API key): its account, device and state (hex).
+        /// One entry per present device (a session's passkey, or an API key): its account, device and state (hex). A visitor through one of the instance's public links, where its release declares `visitors.presence`, sees only the members' entries addressed to it (`403 VISITOR_ONLY` where the release does not, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings `visitorPresence`); each request takes one of the link's `ratePerMinute` (`429 TOO_MANY_VISITS`).
         ///
         /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
         @discardableResult
@@ -732,12 +758,12 @@ extension CalimeroClient {
 
         /// Publish presence: `POST /apps/{app}/presence` (`presence_publish`).
         ///
-        /// The caller's presence state (hex), in sequence; not logged. A `null` (or absent) `state` retracts it.
+        /// The caller's presence state (hex), in sequence; not logged. A `null` (or absent) `state` retracts it. A member's `to` (at most 16 visitor keys, 64 lowercase hex) addresses the entry to those visitors too, once the cluster version brings `visitorPresence` (`409 FEATURE_NOT_ACTIVE` before). A visitor through one of the instance's public links publishes as `(visitor:<key>, link:<link>)`, where the release declares `visitors.presence`: members see it, no visitor does, and it addresses no one (`400 BAD_REQUEST` with `to`).
         ///
         /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
         @discardableResult
-        public func presencePublish(app: Swift.String, seq: Swift.Int64, state: Swift.String?? = nil) async throws -> OpenAPIRuntime.OpenAPIObjectContainer {
-            let input = Operations.PresencePublish.Input(path: .init(app: app), body: .json(.init(seq: seq, state: state ?? nil)))
+        public func presencePublish(app: Swift.String, seq: Swift.Int64, state: Swift.String?? = nil, to: [Swift.String]? = nil) async throws -> OpenAPIRuntime.OpenAPIObjectContainer {
+            let input = Operations.PresencePublish.Input(path: .init(app: app), body: .json(.init(seq: seq, state: state ?? nil, to: to)))
             var nulls: Set<String> = []
             if case .some(.none) = state { nulls.insert("state") }
             return try await client.perform(nulls: nulls) { api in
@@ -746,6 +772,8 @@ extension CalimeroClient {
         }
 
         /// Presence as server-sent events: `GET /apps/{app}/presence/stream` (`presence_stream`).
+        ///
+        /// A `snapshot`, then a `presence` diff per change, as `GET /apps/{app}/presence` shows them: a visitor sees only the entries addressed to it, and an author leave (`state: null`) once it no longer is. A visitor holds at most 4 such streams on a node and a link's visitors 256 (`429 RATE_LIMITED`).
         ///
         /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
         @discardableResult
@@ -756,14 +784,27 @@ extension CalimeroClient {
             }
         }
 
-        /// Make a public link of an instance: `POST /apps/{app}/public-links` (`public_link_create`).
+        /// Set the bodies a public link takes: `POST /apps/{app}/public-links/{link}` (`public_link_bodies`).
         ///
-        /// A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor (`Caller::Visitor { link, key }`), whatever its access: send `Authorization: Bearer vis1.<token>.<visitor key>.<at>.<signature>`, the visitor's own Ed25519 key (64 hex) signing `"calimero.visitor.v1\0" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's clock. Whoever may change the instance's access, while its organization allows public links (`409 PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node; `expiresAt` (Unix seconds) is optional. The token is answered once; the log keeps only its public key (`link`). At most 16 per instance. `412` first;
+        /// `maxBodyBytes` (0 to 16 MiB; 0: none) is the largest byte body one visitor's call may send through the link, to a method that takes visitors' bodies in a release that declares `visitors.bodies`. Whoever may change the instance's access; needs a cluster version that brings `visitorBodies`. The link keeps its other terms. `412` first.
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func publicLinkCreate(app: Swift.String, label: Swift.String? = nil, expiresAt: Swift.Int64? = nil, ratePerMinute: Swift.Int64? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.PublicLinkMade {
-            let input = Operations.PublicLinkCreate.Input(path: .init(app: app), body: .json(.init(label: label, expiresAt: expiresAt, ratePerMinute: ratePerMinute)))
+        public func publicLinkBodies(app: Swift.String, link: Swift.String, maxBodyBytes: Swift.Int64, passkey: (any PasskeyProvider)? = nil) async throws -> OpenAPIRuntime.OpenAPIObjectContainer {
+            let input = Operations.PublicLinkBodies.Input(path: .init(app: app, link: link), body: .json(.init(maxBodyBytes: maxBodyBytes)))
+            return try await client.perform(passkey: passkey) { api in
+                try await api.publicLinkBodies(input).ok.body.json
+            }
+        }
+
+        /// Make a public link of an instance: `POST /apps/{app}/public-links` (`public_link_create`).
+        ///
+        /// A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor (`Caller::Visitor { link, key }`), whatever its access: send `Authorization: Bearer vis1.<token>.<visitor key>.<at>.<signature>`, the visitor's own Ed25519 key (64 hex) signing `"calimero.visitor.v1\0" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's clock. Whoever may change the instance's access, while its organization allows public links (`409 PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node; `expiresAt` (Unix seconds) is optional. `maxBodyBytes` (default 0, at most 16 MiB) is the largest byte body one visitor's call may send through it, to a method that takes visitors' bodies in a release that declares `visitors.bodies`; more than 0 needs a cluster version that brings `visitorBodies` (`409 FEATURE_NOT_ACTIVE`). The token is answered once; the log keeps only its public key (`link`). At most 16 per instance. `412` first;
+        ///
+        /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+        @discardableResult
+        public func publicLinkCreate(app: Swift.String, label: Swift.String? = nil, expiresAt: Swift.Int64? = nil, ratePerMinute: Swift.Int64? = nil, maxBodyBytes: Swift.Int64? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.PublicLinkMade {
+            let input = Operations.PublicLinkCreate.Input(path: .init(app: app), body: .json(.init(label: label, expiresAt: expiresAt, ratePerMinute: ratePerMinute, maxBodyBytes: maxBodyBytes)))
             return try await client.perform(passkey: passkey) { api in
                 try await api.publicLinkCreate(input).ok.body.json
             }
@@ -994,12 +1035,12 @@ extension CalimeroClient {
 
         /// Make an API key: `POST /auth/apikeys` (`apikey_create`).
         ///
-        /// Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`; `upgrades` makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with `upgrades`) names confirm call methods of the key's own `apps` that the same passkey approves, each naming the new key: every string argument exactly `key:$key` is written `key:<keyId>` (a follow-up without one is `400 BAD_FOLLOW_UP`), the consent and the system log state each call's arguments only by hash (`argsHash`: SHA-256 of a 16-byte salt, then the arguments as the `412` echoes them, keys sorted by UTF-8 bytes, in compact JSON), the `412` details list them so (`then`), and the retry runs them in order before making the key; the first that fails answers `422 FOLLOW_UP_FAILED` (`details: { index, app, method, error, applied }`) and no key is made. A key write that fails after follow-ups ran adds `applied` and `keyWrite` (`refused`, or `unknown` when it may still land: list the keys and revoke it if unwanted) to its error's `details`. `412` first. The key is shown once.
+        /// Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`. `package` makes a package key, scoped to an app rather than to some of its instances: it reaches every instance of that package the account reaches, those made later included, and creates more of them (`POST /apps`, unless read-only or scoped to `methods`); with `org`, only in that organization. `package` goes with neither `apps` nor `upgrades`, and `org` only with `package` (`400 BAD_PACKAGE_KEY`); a package the account cannot use and an organization it is not in are `404`; until every node runs a release that keeps the limit it is `409 FEATURE_NOT_ACTIVE`. `upgrades` makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with `upgrades`) names confirm call methods of the key's own `apps` that the same passkey approves, each naming the new key: every string argument exactly `key:$key` is written `key:<keyId>` (a follow-up without one is `400 BAD_FOLLOW_UP`), the consent and the system log state each call's arguments only by hash (`argsHash`: SHA-256 of a 16-byte salt, then the arguments as the `412` echoes them, keys sorted by UTF-8 bytes, in compact JSON), the `412` details list them so (`then`), and the retry runs them in order before making the key; the first that fails answers `422 FOLLOW_UP_FAILED` (`details: { index, app, method, error, applied }`) and no key is made. A key write that fails after follow-ups ran adds `applied` and `keyWrite` (`refused`, or `unknown` when it may still land: list the keys and revoke it if unwanted) to its error's `details`. `412` first. The key is shown once.
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func apikeyCreate(label: Swift.String? = nil, apps: [Swift.String]? = nil, methods: [Swift.String]? = nil, readOnly: Swift.Bool? = nil, allowConfirm: Swift.Bool? = nil, ttlSecs: Swift.Int64? = nil, upgrades: Operations.ApikeyCreate.Input.Body.JsonPayload.UpgradesPayload? = nil, then: Operations.ApikeyCreate.Input.Body.JsonPayload.ThenPayload? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.ApiKeyMade {
-            let input = Operations.ApikeyCreate.Input(body: .json(.init(label: label, apps: apps, methods: methods, readOnly: readOnly, allowConfirm: allowConfirm, ttlSecs: ttlSecs, upgrades: upgrades, then: then)))
+        public func apikeyCreate(label: Swift.String? = nil, apps: [Swift.String]? = nil, package: Swift.String? = nil, org: Swift.String? = nil, methods: [Swift.String]? = nil, readOnly: Swift.Bool? = nil, allowConfirm: Swift.Bool? = nil, ttlSecs: Swift.Int64? = nil, upgrades: Operations.ApikeyCreate.Input.Body.JsonPayload.UpgradesPayload? = nil, then: Operations.ApikeyCreate.Input.Body.JsonPayload.ThenPayload? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.ApiKeyMade {
+            let input = Operations.ApikeyCreate.Input(body: .json(.init(label: label, apps: apps, package: package, org: org, methods: methods, readOnly: readOnly, allowConfirm: allowConfirm, ttlSecs: ttlSecs, upgrades: upgrades, then: then)))
             return try await client.perform(passkey: passkey) { api in
                 try await api.apikeyCreate(input).ok.body.json
             }
@@ -1053,14 +1094,79 @@ extension CalimeroClient {
             }
         }
 
+        /// Accept a joint account: `POST /joint-accounts/{account}/accept` (`joint_accept`).
+        ///
+        /// As one of its members, with a passkey over its name, members and threshold (`412` first).
+        ///
+        /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+        @discardableResult
+        public func jointAccept(account: Swift.String, passkey: (any PasskeyProvider)? = nil) async throws -> OpenAPIRuntime.OpenAPIObjectContainer {
+            let input = Operations.JointAccept.Input(path: .init(account: account))
+            return try await client.perform(passkey: passkey) { api in
+                try await api.jointAccept(input).ok.body.json
+            }
+        }
+
+        /// Approve a waiting action: `POST /joint-accounts/{account}/approve` (`joint_approve`).
+        ///
+        /// As a member of the joint account, the action `GET /joint-accounts` lists with this `id`: with your passkey (`412` first). It records the approval and carries nothing out: once `needed` is 0, the request that proposed the action goes through when a member sends it again. `404` when the action was done or expired.
+        ///
+        /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+        @discardableResult
+        public func jointApprove(account: Swift.String, action: Swift.String, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.JointApprovals {
+            let input = Operations.JointApprove.Input(path: .init(account: account), body: .json(.init(action: action)))
+            return try await client.perform(passkey: passkey) { api in
+                try await api.jointApprove(input).ok.body.json
+            }
+        }
+
+        /// Make a joint account: `POST /joint-accounts` (`joint_create`).
+        ///
+        /// An account 2 to 10 accounts hold together (`members`, you among them), which acts only when `threshold` of them (all when left out, at least 2) approve the same action with their own passkeys. Nobody signs in to it, and its members and threshold never change. It holds and does nothing until every other member accepts it. `412` first. `400 REJECTED` where the operator upgrades the cluster's apps; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.
+        ///
+        /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+        @discardableResult
+        public func jointCreate(name: Swift.String, members: [Swift.String], threshold: Swift.Int64? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.JointAccountMade {
+            let input = Operations.JointCreate.Input(body: .json(.init(name: name, members: members, threshold: threshold)))
+            return try await client.perform(passkey: passkey) { api in
+                try await api.jointCreate(input).ok.body.json
+            }
+        }
+
+        /// Your joint accounts: `GET /joint-accounts` (`joint_list`).
+        ///
+        /// Each joint account you are a member of: its members and whether each accepted, how many must approve (`threshold`), and the actions waiting on them, with who approved each. An action done or expired may stay listed until the next approval.
+        ///
+        /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+        @discardableResult
+        public func jointList() async throws -> Components.Schemas.JointAccounts {
+            let input = Operations.JointList.Input()
+            return try await client.perform { api in
+                try await api.jointList(input).ok.body.json
+            }
+        }
+
+        /// Take back your approval: `POST /joint-accounts/{account}/withdraw` (`joint_withdraw`).
+        ///
+        /// Of the action `GET /joint-accounts` lists with this `id`, with your passkey (`412` first); an action nobody approves any more disappears. It may not stop one that already has enough approvals. `404` when you have no approval of it.
+        ///
+        /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+        @discardableResult
+        public func jointWithdraw(account: Swift.String, action: Swift.String, passkey: (any PasskeyProvider)? = nil) async throws -> OpenAPIRuntime.OpenAPIObjectContainer {
+            let input = Operations.JointWithdraw.Input(path: .init(account: account), body: .json(.init(action: action)))
+            return try await client.perform(passkey: passkey) { api in
+                try await api.jointWithdraw(input).ok.body.json
+            }
+        }
+
         /// Start a sign-in: `POST /auth/passkey/login/begin` (`login_begin`).
         ///
-        /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+        /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `opens` (with `holderKey` only, at most 32) names the packages that session may open in the same browser without the passkey again (`POST /account/requests/{request}/open`): the challenge states them. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
         ///
         /// **Who:** anyone.
         @discardableResult
-        public func loginBegin(origin: Swift.String? = nil, holderKey: Swift.String? = nil, then: Operations.LoginBegin.Input.Body.JsonPayload.ThenPayload? = nil) async throws -> Components.Schemas.PasskeyChallenge {
-            let input = Operations.LoginBegin.Input(body: .json(.init(origin: origin, holderKey: holderKey, then: then)))
+        public func loginBegin(origin: Swift.String? = nil, holderKey: Swift.String? = nil, opens: [Swift.String]? = nil, then: Operations.LoginBegin.Input.Body.JsonPayload.ThenPayload? = nil) async throws -> Components.Schemas.PasskeyChallenge {
+            let input = Operations.LoginBegin.Input(body: .json(.init(origin: origin, holderKey: holderKey, opens: opens, then: then)))
             return try await client.perform { api in
                 try await api.loginBegin(input).ok.body.json
             }
@@ -1192,12 +1298,12 @@ extension CalimeroClient {
 
         /// Refresh a session: `POST /auth/refresh` (`refresh`).
         ///
-        /// A new session and the refresh token to use next (the same one until it is an hour old). A reused, superseded token ends the sessions it opened. A token bound to a holder key needs `holderProof`: `signature` (base64url, the 64-byte `r ‖ s` of ECDSA P-256 with SHA-256) by that key over `"calimero.refresh-holder.v1\0" ‖ b64url(SHA-256(refreshToken)) ‖ "\0" ‖ at ‖ "\0"`, `at` being Unix seconds within 120 of the node's clock; `401 HOLDER_PROOF_REQUIRED` without it, `401 BAD_HOLDER_PROOF` when it does not verify. Neither spends the token. A superseded token bound to a holder key ends its sessions only with that key's `holderProof` for it, so a copy without one is refused the same way and ends nothing.
+        /// A new session and the refresh token to use next (the same one until it is an hour old). A reused, superseded token ends the sessions it opened. A token bound to a holder key needs `holderProof`: `signature` (base64url, the 64-byte `r ‖ s` of ECDSA P-256 with SHA-256) by that key over `"calimero.refresh-holder.v1\0" ‖ b64url(SHA-256(refreshToken)) ‖ "\0" ‖ at ‖ "\0"`, `at` being Unix seconds within 120 of the node's clock; `401 HOLDER_PROOF_REQUIRED` without it, `401 BAD_HOLDER_PROOF` when it does not verify. Neither spends the token. A superseded token bound to a holder key ends its sessions only with that key's `holderProof` for it, so a copy without one is refused the same way and ends nothing. `opens` keeps only the packages it names of those the session may open (`login/begin { opens }`), for good; absent, all of them.
         ///
         /// **Who:** anyone.
         @discardableResult
-        public func refresh(refreshToken: Swift.String, holderProof: Operations.Refresh.Input.Body.JsonPayload.HolderProofPayload? = nil) async throws -> Components.Schemas.Session {
-            let input = Operations.Refresh.Input(body: .json(.init(refreshToken: refreshToken, holderProof: holderProof)))
+        public func refresh(refreshToken: Swift.String, holderProof: Operations.Refresh.Input.Body.JsonPayload.HolderProofPayload? = nil, opens: [Swift.String]? = nil) async throws -> Components.Schemas.Session {
+            let input = Operations.Refresh.Input(body: .json(.init(refreshToken: refreshToken, holderProof: holderProof, opens: opens)))
             return try await client.perform { api in
                 try await api.refresh(input).ok.body.json
             }
@@ -1280,7 +1386,7 @@ extension CalimeroClient {
 
         /// Ask the account's owner to approve: `POST /consent/requests` (`consent_page_create`).
         ///
-        /// From an app's frontend: an instance of a release or a deployment's offer (`install`: the install sheet, what gets created, where data can go and that updates wait for an approval; `outcome` names the `appId` and its `links`), an update policy (`updatePolicy`, an owner or admin of the organization), the node's updates page (`updates`, at `/updates/{request}`: the person unlocks it with their passkey, then it lists the updates waiting across the apps they approve and their organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new organization, a new invite or joining with one, leaving an organization, a member's removal, role, teams or capabilities, an invite's revocation, an organization's name, its deletion, defaults or all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates page reads root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
+        /// From an app's frontend: an instance of a release or a deployment's offer (`install`: the install sheet, what gets created, where data can go and that updates wait for an approval; `outcome` names the `appId` and its `links`), an update policy (`updatePolicy`, an owner or admin of the organization), the node's updates page (`updates`, at `/updates/{request}`: the person unlocks it with their passkey, then it lists the updates waiting across the apps they approve and their organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new organization, a new invite or joining with one, leaving an organization, a member's removal, role, teams or capabilities, an invite's revocation, an organization's name, its deletion, apps added to it (`addApps`, an admin's, of any packages the person may use, for an organization that has app teams: one approval gives each package its app team), defaults or all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates page reads root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
         ///
         /// **Who:** a passkey session (an API key is refused).
         @discardableResult
@@ -1293,7 +1399,7 @@ extension CalimeroClient {
 
         /// What became of a consent request: `GET /consent/{request}/result` (`consent_page_result`).
         ///
-        /// `decidedAt` (Unix seconds) is `null` while it is pending. `outcome`, once approved, is what the approval made: `{ orgId }` for `createOrg` (with `teamId`, the asking app's own team the organization starts with, when an app's frontend asked on a cluster that makes it), `{ token }` for `createInvite`, `{ org }` for `acceptInvite`, `{ orgId, name }` for `renameOrg`, `{ apps }` (the apps deleted) for `deleteOrg`; absent for the other kinds.
+        /// `decidedAt` (Unix seconds) is `null` while it is pending. `outcome`, once approved, is what the approval made: `{ orgId }` for `createOrg` (with `teamId`, the asking app's own team the organization starts with, when an app's frontend asked on a cluster that makes it), `{ token }` for `createInvite`, `{ org }` for `acceptInvite`, `{ orgId, name }` for `renameOrg`, `{ apps }` (the apps deleted) for `deleteOrg`, `{ mode, teams }` (what `POST /orgs/{org}/app-teams` answers) for `addApps`; absent for the other kinds.
         ///
         /// **Who:** a passkey session (an API key is refused).
         @discardableResult
@@ -1316,14 +1422,27 @@ extension CalimeroClient {
 
         /// Send a person to the account page: `POST /account/requests` (`account_page_create`).
         ///
-        /// An app's page, with no session, asks the node to sign its user up (`signUp`) or in (`signIn`) on the node's own account page (`url`, at `/account/{request}`), where the passkey is made or used under the cluster's rp-id and held to no site, so it also approves on the consent page. `returnTo` must be an origin the cluster serves `package` on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (`400 RETURN_TO_NOT_ALLOWED`). `holderKey` (base64url of an uncompressed P-256 point, the app's non-extractable key) binds the session the page opens, which is bound to `package` (and to `returnTo`'s origin when it is a registered one), as a sign-in on the app's own page is. `sealKey` (the same shape, a one-time key) is what the page seals the answer to: it sends the person to `returnTo#state={requestId}&box={sealed}`, where `sealed` is `base64url(epk ‖ iv ‖ ciphertext)` of `{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }`, ECDH P-256, HKDF-SHA256 (empty salt, info `calimero.account-page.v1`), AES-256-GCM with the request id as additional data; a cancel sends `returnTo#state={requestId}&cancelled=1`. A sign-up is judged by the cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403 SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with. `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). The request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
+        /// An app's page, with no session, asks the node to sign its user up (`signUp`) or in (`signIn`) on the node's own account page (`url`, at `/account/{request}`), where the passkey is made or used under the cluster's rp-id and held to no site, so it also approves on the consent page. `returnTo` must be an origin the cluster serves `package` on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (`400 RETURN_TO_NOT_ALLOWED`). `holderKey` (base64url of an uncompressed P-256 point, the app's non-extractable key) binds the session the page opens, which is bound to `package` (and to `returnTo`'s origin when it is a registered one), as a sign-in on the app's own page is. `sealKey` (the same shape, a one-time key) is what the page seals the answer to: it sends the person to `returnTo#state={requestId}&box={sealed}`, where `sealed` is `base64url(epk ‖ iv ‖ ciphertext)` of `{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }`, ECDH P-256, HKDF-SHA256 (empty salt, info `calimero.account-page.v1`), AES-256-GCM with the request id as additional data; a cancel sends `returnTo#state={requestId}&cancelled=1`. A sign-up is judged by the cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403 SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with. `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). `opens` names the packages the session may open, as on `login/begin`. The request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
         ///
         /// **Who:** anyone.
         @discardableResult
-        public func accountPageCreate(package: Swift.String, returnTo: Swift.String, holderKey: Swift.String, sealKey: Swift.String, mode: Operations.AccountPageCreate.Input.Body.JsonPayload.ModePayload, invite: Swift.String? = nil, name: Swift.String? = nil, deployment: Swift.String? = nil) async throws -> Components.Schemas.AccountRequestMade {
-            let input = Operations.AccountPageCreate.Input(body: .json(.init(package: package, returnTo: returnTo, holderKey: holderKey, sealKey: sealKey, mode: mode, invite: invite, name: name, deployment: deployment)))
+        public func accountPageCreate(package: Swift.String, returnTo: Swift.String, holderKey: Swift.String, sealKey: Swift.String, mode: Operations.AccountPageCreate.Input.Body.JsonPayload.ModePayload, invite: Swift.String? = nil, name: Swift.String? = nil, deployment: Swift.String? = nil, opens: [Swift.String]? = nil) async throws -> Components.Schemas.AccountRequestMade {
+            let input = Operations.AccountPageCreate.Input(body: .json(.init(package: package, returnTo: returnTo, holderKey: holderKey, sealKey: sealKey, mode: mode, invite: invite, name: name, deployment: deployment, opens: opens)))
             return try await client.perform { api in
                 try await api.accountPageCreate(input).ok.body.json
+            }
+        }
+
+        /// Open an app from a session that may: `POST /account/requests/{request}/open` (`account_page_open_app`).
+        ///
+        /// Signs the person in to the app of a `signIn` account request with no page and no passkey, for a session whose passkey approved it (`login/begin { opens }`): `refreshToken` is that session's, with its `holderProof` as on `/auth/refresh`, and it is not spent (a superseded one is `401`: refresh first). Answers `redirect`, the request's `returnTo` with the app's session sealed to the app's `sealKey` in its fragment, as the account page answers, so whoever made the request reads that. The app's session is bound to its package and its own holder key and belongs to the same browser session: signing out, or removing the passkey, ends both. `403 APP_NOT_APPROVED`: the passkey did not approve the package, another publisher signs it, or the passkey was made for another site; the app then signs in itself. Any node takes it. The request is used up unless this refuses the session first, or it names no sign-in request.
+        ///
+        /// **Who:** anyone.
+        @discardableResult
+        public func accountPageOpenApp(request: Swift.String, refreshToken: Swift.String, holderProof: Operations.AccountPageOpenApp.Input.Body.JsonPayload.HolderProofPayload? = nil) async throws -> Components.Schemas.AccountRequestOpened {
+            let input = Operations.AccountPageOpenApp.Input(path: .init(request: request), body: .json(.init(refreshToken: refreshToken, holderProof: holderProof)))
+            return try await client.perform { api in
+                try await api.accountPageOpenApp(input).ok.body.json
             }
         }
 
@@ -1877,7 +1996,7 @@ extension CalimeroClient {
 
         /// Turn the organization's egress off or on: `POST /orgs/{org}/egress` (`org_egress`).
         ///
-        /// `egress: false` turns egress off for every app of the organization: from each app's next outbound request on, nothing leaves the cluster for it, whatever its release declares and whatever an approval (the organization's or the operator's) says, and the organization approves no new outbound host (`409 EGRESS_OFF`). `egress: true` turns it back on, a red change made only on the consent page (`kind: setEgress`); from any other client `403 CONSENT_PAGE_REQUIRED`. The owner or an admin, with a passkey (`412` first); `403` to a member below admin, `404` to anyone outside it.
+        /// `egress: false` turns egress off for every app of the organization: once the node that runs an app has the change, no outbound request leaves the cluster for it, a running action's neither, whatever its release declares and whatever an approval (the organization's or the operator's) says, and the organization approves no new outbound host (`409 EGRESS_OFF`). `egress: true` turns it back on, a red change made only on the consent page (`kind: setEgress`); from any other client `403 CONSENT_PAGE_REQUIRED`. The owner or an admin, with a passkey (`412` first); `403` to a member below admin, `404` to anyone outside it.
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
@@ -2048,12 +2167,12 @@ extension CalimeroClient {
 
         /// Change the organization's settings: `POST /orgs/{org}/settings` (`org_settings`).
         ///
-        /// `allowGuests` (default on): whether its instances take guests, accounts named on one instance (an `account` grant) that are not members, where the instance's release allows them too (`guests: allowed` in its signed manifest); off, every guest stops reaching its instances at their next request. `allowPublicLinks` (default on): whether its instances' public links admit visitors; off, creating one is refused and existing ones admit nobody at the visitor's next call. A setting left out is kept; none is `400`. The owner or an admin; `412` first.
+        /// `allowGuests` (default on): whether its instances take guests, accounts named on one instance (an `account` grant) that are not members, where the instance's release allows them too (`guests: allowed` in its signed manifest); off, every guest stops reaching its instances at their next request. `allowPublicLinks` (default on): whether its instances' public links admit visitors; off, creating one is refused and existing ones admit nobody at the visitor's next call. `allowEmbedding` (default on): whether other websites may frame its instances' pages, where the instance's release marks them and its owner named the websites (`PUT /apps/{app}/embed-sites`); off, every page is served with `frame-ancestors 'self'` from the next request; it needs a cluster version that brings `embedSites` (`409 FEATURE_NOT_ACTIVE`, before the step-up). A setting left out is kept; none is `400`. The owner or an admin; `412` first.
         ///
         /// **Who:** a passkey session (an API key is refused). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func settings(org: Swift.String, allowGuests: Swift.Bool? = nil, allowPublicLinks: Swift.Bool? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.OrgSettingsSet {
-            let input = Operations.OrgSettings.Input(path: .init(org: org), body: .json(.init(allowGuests: allowGuests, allowPublicLinks: allowPublicLinks)))
+        public func settings(org: Swift.String, allowGuests: Swift.Bool? = nil, allowPublicLinks: Swift.Bool? = nil, allowEmbedding: Swift.Bool? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.OrgSettingsSet {
+            let input = Operations.OrgSettings.Input(path: .init(org: org), body: .json(.init(allowGuests: allowGuests, allowPublicLinks: allowPublicLinks, allowEmbedding: allowEmbedding)))
             return try await client.perform(passkey: passkey) { api in
                 try await api.orgSettings(input).ok.body.json
             }
@@ -2078,8 +2197,8 @@ extension CalimeroClient {
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func upgrade(org: Swift.String, package: Swift.String, version: Swift.String, team: Swift.String? = nil, cascade: Swift.Bool? = nil, migrate: Swift.String? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.UpgradeRunPage {
-            let input = Operations.OrgUpgrade.Input(path: .init(org: org), body: .json(.init(package: package, version: version, team: team, cascade: cascade, migrate: migrate)))
+        public func upgrade(org: Swift.String, package: Swift.String, version: Swift.String, team: Swift.String? = nil, cascade: Swift.Bool? = nil, migrate: Swift.String? = nil, withoutRestorePoint: Swift.Bool? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.UpgradeRunPage {
+            let input = Operations.OrgUpgrade.Input(path: .init(org: org), body: .json(.init(package: package, version: version, team: team, cascade: cascade, migrate: migrate, withoutRestorePoint: withoutRestorePoint)))
             return try await client.perform(passkey: passkey) { api in
                 try await api.orgUpgrade(input).ok.body.json
             }
@@ -2130,8 +2249,8 @@ extension CalimeroClient {
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func publisherUpgrade(org: Swift.String, package: Swift.String, version: Swift.String, migrate: Swift.String? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.UpgradeRunPage {
-            let input = Operations.PublisherUpgrade.Input(path: .init(org: org, package: package), body: .json(.init(version: version, migrate: migrate)))
+        public func publisherUpgrade(org: Swift.String, package: Swift.String, version: Swift.String, migrate: Swift.String? = nil, withoutRestorePoint: Swift.Bool? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.UpgradeRunPage {
+            let input = Operations.PublisherUpgrade.Input(path: .init(org: org, package: package), body: .json(.init(version: version, migrate: migrate, withoutRestorePoint: withoutRestorePoint)))
             return try await client.perform(passkey: passkey) { api in
                 try await api.publisherUpgrade(input).ok.body.json
             }

@@ -2,7 +2,9 @@
 //! the person, and synchronous calls such as a captcha check.
 
 use super::*;
+use crate::harness::poll;
 use calimero_node::component::xcall::DELEGATION_REQUIRED;
+use calimero_node::system::compare_versions;
 
 /// A delivered xcall starts an action of its target, as any logged run may. The action runs
 /// as the sending app, and when it fails the target's `onActionFailed` hears, as that app.
@@ -238,11 +240,102 @@ async fn component_xcalls_are_delivered_in_order_or_dead_lettered() {
     assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
 }
 
+/// A message whose target moved to another organization before it judged the call is dead-lettered
+/// once, as soon as the source's node knows of the move, and `onXcallFailed` is told once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_message_whose_target_moved_before_it_ran_is_dead_lettered() {
+    let read_wait = Duration::from_secs(1);
+    let c = Cluster::start_with(3, |cfg| cfg.read_wait = read_wait).await;
+    let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let bundle = alice.packages().bundle_put(kv_wasm()).await.unwrap().hash;
+    let home = home_org(&alice).await;
+    let other = alice.orgs().create("other", None, None).await.unwrap();
+    let other = other.org_id;
+    // The source's node falls behind on root below: it leads nothing the move writes to.
+    let sends = (1..3)
+        .find(|i| !node(*i).system.status().is_leader)
+        .unwrap();
+    for org in [&home, &other] {
+        poll::until(poll::EVENTUALLY, "it holds the organization", || {
+            node(sends).tenant_replica(org).is_some()
+        })
+        .await;
+        common::another_leads_org(&c.nodes, sends, org).await;
+    }
+    let mut apps = Vec::new();
+    for (name, leads) in [("source", sends), ("target", 3 - sends)] {
+        let body = json!({ "name": name, "bundle": bundle, "org": home });
+        let app = alice.apps().create(typed(body)).await.unwrap().app_id;
+        poll::eventually(poll::EVENTUALLY, "its node leads the app", || async {
+            let now = c.app_leader(&app).ok_or("no leader")?;
+            if now != leads {
+                let group = node(now).hosted(&app).unwrap();
+                let _handed = group.hand_lead_to(node(leads).config.node_id).await;
+                return Err("another leads");
+            }
+            Ok(())
+        })
+        .await;
+        apps.push(app);
+    }
+    let (source, target) = (&apps[0], &apps[1]);
+
+    let pause = |on| {
+        for cfg in &c.configs {
+            calimero_node::testing::pause_xcalls(&cfg.data_dir, on);
+        }
+    };
+    pause(true);
+    let relay = json!({ "app": target, "key": "k", "value": "1" });
+    let sent = (alice.apps()).call(source, "relay", Some(relay), None, None, None);
+    let _sent = sent.await.unwrap();
+    let runs = || (0..3).map(|i| node(i).logged_runs()).sum::<u64>();
+    let before = runs();
+    let (reached, judge) = node(3 - sends).hold_next_judgment();
+    pause(false);
+    reached.notified().await;
+    let dir = &node(sends).config.data_dir;
+    let root = calimero_node::node::SYSTEM_GROUP;
+    calimero_log::testing::hold_apply(dir, root);
+    let moved = (alice.apps()).app_move(target, &other, Some(false), Some(&mut pk));
+    let _moved = moved.await.unwrap();
+    judge.notify_one();
+    // Past the wait for root of the attempt the target refuses.
+    tokio::time::sleep(read_wait * 3).await;
+    let report = || {
+        let group = node(sends).hosted(source).unwrap();
+        let report = group.read_local(|m, _| (m.xcalls_report(), m.dead_letters().len()));
+        (report.0["pending"].clone(), report.1)
+    };
+    let behind = report();
+    calimero_log::testing::release_apply(dir, root);
+    assert_eq!(behind, (json!(1), 0), "it waits while its node is behind");
+
+    let told = eventually(&alice, source, "xcallFailures", json!({}), |f| {
+        f["setFromApp"].is_string()
+    })
+    .await;
+    let told = told["setFromApp"].as_str().unwrap();
+    assert!(told.contains("not in the same organization"), "{told}");
+    assert_eq!(report(), (json!(0), 1));
+    assert_eq!(runs() - before, 1, "onXcallFailed alone ran, once");
+}
+
 /// Each xcall a client's call sends starts a chain that ends once it has taken
 /// `MAX_XCALL_CHAIN` deliveries, however it fans out: the messages past it go to the
 /// source's dead letters, and the app runs no more with no client calling.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_app_that_xcalls_itself_stops_at_the_chain_budget() {
+    stops_at_the_chain_budget(1).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_that_xcalls_itself_twice_a_run_stops_at_each_chains_budget() {
+    stops_at_the_chain_budget(2).await;
+}
+
+async fn stops_at_the_chain_budget(fanout: u32) {
     use calimero_node::component::xcall::MAX_XCALL_CHAIN;
 
     let c = Cluster::start(3).await;
@@ -257,58 +350,56 @@ async fn an_app_that_xcalls_itself_stops_at_the_chain_budget() {
         let got = strong_view(cl, app, "get", json!({ "key": "hops" })).await;
         got.as_str().map_or(0, |n| n.parse::<u32>().unwrap())
     }
-    for fanout in [1_u32, 2] {
-        let app = alice
-            .apps()
-            .create(typed(
-                json!({ "name": format!("hop{fanout}"), "bundle": &bundle }),
-            ))
-            .await
-            .map(|a| a.app_id)
-            .unwrap();
-        let _r = alice
-            .apps()
-            .call(
-                &app,
-                "hop",
-                Some(json!({ "fanout": fanout })),
-                None,
-                None,
-                None,
-            )
-            .await
-            .unwrap();
-        let dead = crate::harness::poll::eventually(
-            Duration::from_secs(120),
-            "the chain ends in a dead letter with nothing pending",
-            || async {
-                let x = alice
-                    .apps()
-                    .xcalls(&app, None, None)
-                    .await
-                    .map(wire)
-                    .unwrap();
-                let dead = x["items"].as_array().cloned().unwrap_or_default();
-                if !dead.is_empty() && x["pending"] == json!(0) {
-                    Ok(dead)
-                } else {
-                    Err((hops(&alice, &app).await, x["pending"].clone()))
-                }
-            },
+    let app = alice
+        .apps()
+        .create(typed(
+            json!({ "name": format!("hop{fanout}"), "bundle": &bundle }),
+        ))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    let _r = alice
+        .apps()
+        .call(
+            &app,
+            "hop",
+            Some(json!({ "fanout": fanout })),
+            None,
+            None,
+            None,
         )
-        .await;
-        assert!(
-            dead.iter()
-                .all(|d| d["reason"].as_str().unwrap().contains("budget")),
-            "{dead:?}"
-        );
-        // The client's call, then each message it sent starts a chain, whose runs hand on
-        // what is left: every chain takes its whole budget, and no more.
-        let ran = hops(&alice, &app).await;
-        assert_eq!(ran, 1 + fanout * MAX_XCALL_CHAIN);
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        assert_eq!(hops(&alice, &app).await, ran, "the app kept running");
-    }
+        .await
+        .unwrap();
+    let dead = crate::harness::poll::eventually(
+        Duration::from_secs(120),
+        "the chain ends in a dead letter with nothing pending",
+        || async {
+            let x = alice
+                .apps()
+                .xcalls(&app, None, None)
+                .await
+                .map(wire)
+                .unwrap();
+            let dead = x["items"].as_array().cloned().unwrap_or_default();
+            if !dead.is_empty() && x["pending"] == json!(0) {
+                Ok(dead)
+            } else {
+                Err((hops(&alice, &app).await, x["pending"].clone()))
+            }
+        },
+    )
+    .await;
+    assert!(
+        dead.iter()
+            .all(|d| d["reason"].as_str().unwrap().contains("budget")),
+        "{dead:?}"
+    );
+    // The client's call, then each message it sent starts a chain, whose runs hand on
+    // what is left: every chain takes its whole budget, and no more.
+    let ran = hops(&alice, &app).await;
+    assert_eq!(ran, 1 + fanout * MAX_XCALL_CHAIN);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(hops(&alice, &app).await, ran, "the app kept running");
 }
 
 /// An xcall sent from `onXcallFailed` carries on the failed message's chain: an app whose
@@ -666,6 +757,15 @@ async fn an_app_calls_another_as_the_person_only_with_their_grant() {
         listed["items"],
         json!([{ "target": target, "methods": ["recordWho", "whoView"] }])
     );
+    // It is not another app's key's to take back, nor a read-only one's.
+    for scope in [
+        json!({ "package": "com.test.d-cal" }),
+        json!({ "package": "com.test.d-plugin", "readOnly": true }),
+    ] {
+        let key = common::with_key(p.c.client(1), &p.alice, &mut p.pk, scope.clone()).await;
+        let e = key.apps().undelegate(&source, &target).await.unwrap_err();
+        assert_eq!(e.code(), Some("FORBIDDEN"), "{scope}: {e}");
+    }
     crate::common::paging::refuses_bad_input(|cursor, limit| {
         let (apps, app) = (p.alice.apps(), source.clone());
         async move {
@@ -950,7 +1050,7 @@ async fn a_public_link_visitor_is_refused_a_listed_method() {
     let made = p
         .alice
         .apps()
-        .public_link_create(&source, Some("Link"), None, None, Some(&mut p.pk))
+        .public_link_create(&source, Some("Link"), None, None, None, Some(&mut p.pk))
         .await
         .map(wire)
         .unwrap();
@@ -1155,7 +1255,7 @@ async fn a_release_that_kept_no_methods_is_judged_by_its_manifest_once_the_featu
         || async {
             let logged = node.sys(|s| s.cluster_version.clone());
             match logged.as_deref() {
-                Some(v) if v >= "1.0.2" => Ok(()),
+                Some(v) if compare_versions(v, "1.0.2").is_ge() => Ok(()),
                 _ => Err(logged),
             }
         },
@@ -1611,6 +1711,8 @@ async fn joined_sync_calls_run_at_once_and_a_rerun_replays_them() {
 /// target twice waits for that target's two calls in turn, each of which runs to its own
 /// deadline: twice the budget. The caller does not wait that out (nor `SYNC_XCALL_WAIT`,
 /// 3 s); it ends `TIMEOUT` at its own deadline, as a run that overruns in its own code does.
+/// The node times the run itself, so a slow commit or answer on a loaded machine is not taken
+/// for it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_run_waiting_in_a_host_call_ends_at_its_own_deadline() {
     const WALL: Duration = Duration::from_millis(600);
@@ -1655,8 +1757,9 @@ async fn a_run_waiting_in_a_host_call_ends_at_its_own_deadline() {
         apps.push(app);
     }
     let (source, target) = (&apps[0], &apps[1]);
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let before = node.call_runs().len();
     // Sent once, raw: `apps().call` sends a call again while the node answers `503`.
-    let started = std::time::Instant::now();
     let answer = alice
         .transport()
         .json(
@@ -1666,10 +1769,13 @@ async fn a_run_waiting_in_a_host_call_ends_at_its_own_deadline() {
             })),
         )
         .await;
-    let took = started.elapsed();
-    eprintln!("a {WALL:?} run waiting on two {WALL:?} calls in turn answered after {took:?}");
+    let runs = node.call_runs().split_off(before);
     let e = answer.unwrap_err();
     assert_eq!(e.code(), Some("TIMEOUT"), "{e}");
+    let [took] = runs[..] else {
+        panic!("the caller ran once, not {runs:?}");
+    };
+    eprintln!("a {WALL:?} run waiting on two {WALL:?} calls in turn ran for {took:?}");
     assert!(
         took < WALL + WALL / 2,
         "the run went on {took:?} on a {WALL:?} budget"
@@ -1842,4 +1948,36 @@ async fn a_call_checks_a_turnstile_token_through_a_captcha_service() {
         strong_view(&alice, &forms, "get", json!({ "key": "k" })).await,
         json!("v")
     );
+
+    // Checks in flight together, one from each of several apps, so the only runs built ahead
+    // of the log are the service's. A request sent twice would find its token spent.
+    let mut callers = vec![forms];
+    for _ in 0..3 {
+        let app = typed(json!({ "name": "forms", "bundle": &kv_bundle }));
+        callers.push(alice.apps().create(app).await.unwrap().app_id);
+    }
+    let cut_ahead = || -> u64 {
+        let nodes = c.nodes.iter().flatten();
+        nodes.map(|n| n.node.attempts()[3]).sum()
+    };
+    let before = cut_ahead();
+    for round in 0..60 {
+        // Else the runs a cut sends straight off double, and few rounds attempt any.
+        for n in c.nodes.iter().flatten() {
+            n.node.forget_cuts();
+        }
+        let checks = callers.iter().enumerate().map(|(i, app)| {
+            let args = human("v", &format!("tok-{round}-{i}"));
+            alice
+                .apps()
+                .call(app, "setHumanTurnstile", Some(args), None, None, None)
+        });
+        for passed in futures_util::future::join_all(checks).await {
+            let _r = passed.unwrap();
+        }
+        if cut_ahead() > before {
+            break;
+        }
+    }
+    assert!(cut_ahead() > before, "no attempt ahead was cut");
 }

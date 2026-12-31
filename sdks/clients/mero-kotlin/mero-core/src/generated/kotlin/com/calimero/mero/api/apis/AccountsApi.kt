@@ -48,6 +48,12 @@ import com.calimero.mero.api.models.ChangeFinishRequest
 import com.calimero.mero.api.models.ChangeStarted
 import com.calimero.mero.api.models.ConfirmOnly
 import com.calimero.mero.api.models.Error
+import com.calimero.mero.api.models.JointAccountMade
+import com.calimero.mero.api.models.JointAccounts
+import com.calimero.mero.api.models.JointApprovals
+import com.calimero.mero.api.models.JointApproveRequest
+import com.calimero.mero.api.models.JointCreateRequest
+import com.calimero.mero.api.models.JointWithdrawRequest
 import com.calimero.mero.api.models.LoginBeginRequest
 import com.calimero.mero.api.models.LoginFinishRequest
 import com.calimero.mero.api.models.PasskeyAddFinishRequest
@@ -938,7 +944,7 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * POST /auth/apikeys
      * Make an API key
-     * Scoped to &#x60;apps&#x60; and &#x60;methods&#x60;, read-only or not, for &#x60;ttlSecs&#x60;; &#x60;upgrades&#x60; makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app&#39;s organization makes one (&#x60;403 FORBIDDEN&#x60;), and its upgrades are judged by that rule again where they apply. &#x60;then&#x60; (at most 4, 64 KiB as JSON; not with &#x60;upgrades&#x60;) names confirm call methods of the key&#39;s own &#x60;apps&#x60; that the same passkey approves, each naming the new key: every string argument exactly &#x60;key:$key&#x60; is written &#x60;key:&lt;keyId&gt;&#x60; (a follow-up without one is &#x60;400 BAD_FOLLOW_UP&#x60;), the consent and the system log state each call&#39;s arguments only by hash (&#x60;argsHash&#x60;: SHA-256 of a 16-byte salt, then the arguments as the &#x60;412&#x60; echoes them, keys sorted by UTF-8 bytes, in compact JSON), the &#x60;412&#x60; details list them so (&#x60;then&#x60;), and the retry runs them in order before making the key; the first that fails answers &#x60;422 FOLLOW_UP_FAILED&#x60; (&#x60;details: { index, app, method, error, applied }&#x60;) and no key is made. A key write that fails after follow-ups ran adds &#x60;applied&#x60; and &#x60;keyWrite&#x60; (&#x60;refused&#x60;, or &#x60;unknown&#x60; when it may still land: list the keys and revoke it if unwanted) to its error&#39;s &#x60;details&#x60;. &#x60;412&#x60; first. The key is shown once.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * Scoped to &#x60;apps&#x60; and &#x60;methods&#x60;, read-only or not, for &#x60;ttlSecs&#x60;. &#x60;package&#x60; makes a package key, scoped to an app rather than to some of its instances: it reaches every instance of that package the account reaches, those made later included, and creates more of them (&#x60;POST /apps&#x60;, unless read-only or scoped to &#x60;methods&#x60;); with &#x60;org&#x60;, only in that organization. &#x60;package&#x60; goes with neither &#x60;apps&#x60; nor &#x60;upgrades&#x60;, and &#x60;org&#x60; only with &#x60;package&#x60; (&#x60;400 BAD_PACKAGE_KEY&#x60;); a package the account cannot use and an organization it is not in are &#x60;404&#x60;; until every node runs a release that keeps the limit it is &#x60;409 FEATURE_NOT_ACTIVE&#x60;. &#x60;upgrades&#x60; makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app&#39;s organization makes one (&#x60;403 FORBIDDEN&#x60;), and its upgrades are judged by that rule again where they apply. &#x60;then&#x60; (at most 4, 64 KiB as JSON; not with &#x60;upgrades&#x60;) names confirm call methods of the key&#39;s own &#x60;apps&#x60; that the same passkey approves, each naming the new key: every string argument exactly &#x60;key:$key&#x60; is written &#x60;key:&lt;keyId&gt;&#x60; (a follow-up without one is &#x60;400 BAD_FOLLOW_UP&#x60;), the consent and the system log state each call&#39;s arguments only by hash (&#x60;argsHash&#x60;: SHA-256 of a 16-byte salt, then the arguments as the &#x60;412&#x60; echoes them, keys sorted by UTF-8 bytes, in compact JSON), the &#x60;412&#x60; details list them so (&#x60;then&#x60;), and the retry runs them in order before making the key; the first that fails answers &#x60;422 FOLLOW_UP_FAILED&#x60; (&#x60;details: { index, app, method, error, applied }&#x60;) and no key is made. A key write that fails after follow-ups ran adds &#x60;applied&#x60; and &#x60;keyWrite&#x60; (&#x60;refused&#x60;, or &#x60;unknown&#x60; when it may still land: list the keys and revoke it if unwanted) to its error&#39;s &#x60;details&#x60;. &#x60;412&#x60; first. The key is shown once.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param apikeyCreateRequest 
      * @return ApiKeyMade
      * @throws IllegalStateException If the request is not correctly configured
@@ -970,7 +976,7 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * POST /auth/apikeys
      * Make an API key
-     * Scoped to &#x60;apps&#x60; and &#x60;methods&#x60;, read-only or not, for &#x60;ttlSecs&#x60;; &#x60;upgrades&#x60; makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app&#39;s organization makes one (&#x60;403 FORBIDDEN&#x60;), and its upgrades are judged by that rule again where they apply. &#x60;then&#x60; (at most 4, 64 KiB as JSON; not with &#x60;upgrades&#x60;) names confirm call methods of the key&#39;s own &#x60;apps&#x60; that the same passkey approves, each naming the new key: every string argument exactly &#x60;key:$key&#x60; is written &#x60;key:&lt;keyId&gt;&#x60; (a follow-up without one is &#x60;400 BAD_FOLLOW_UP&#x60;), the consent and the system log state each call&#39;s arguments only by hash (&#x60;argsHash&#x60;: SHA-256 of a 16-byte salt, then the arguments as the &#x60;412&#x60; echoes them, keys sorted by UTF-8 bytes, in compact JSON), the &#x60;412&#x60; details list them so (&#x60;then&#x60;), and the retry runs them in order before making the key; the first that fails answers &#x60;422 FOLLOW_UP_FAILED&#x60; (&#x60;details: { index, app, method, error, applied }&#x60;) and no key is made. A key write that fails after follow-ups ran adds &#x60;applied&#x60; and &#x60;keyWrite&#x60; (&#x60;refused&#x60;, or &#x60;unknown&#x60; when it may still land: list the keys and revoke it if unwanted) to its error&#39;s &#x60;details&#x60;. &#x60;412&#x60; first. The key is shown once.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * Scoped to &#x60;apps&#x60; and &#x60;methods&#x60;, read-only or not, for &#x60;ttlSecs&#x60;. &#x60;package&#x60; makes a package key, scoped to an app rather than to some of its instances: it reaches every instance of that package the account reaches, those made later included, and creates more of them (&#x60;POST /apps&#x60;, unless read-only or scoped to &#x60;methods&#x60;); with &#x60;org&#x60;, only in that organization. &#x60;package&#x60; goes with neither &#x60;apps&#x60; nor &#x60;upgrades&#x60;, and &#x60;org&#x60; only with &#x60;package&#x60; (&#x60;400 BAD_PACKAGE_KEY&#x60;); a package the account cannot use and an organization it is not in are &#x60;404&#x60;; until every node runs a release that keeps the limit it is &#x60;409 FEATURE_NOT_ACTIVE&#x60;. &#x60;upgrades&#x60; makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app&#39;s organization makes one (&#x60;403 FORBIDDEN&#x60;), and its upgrades are judged by that rule again where they apply. &#x60;then&#x60; (at most 4, 64 KiB as JSON; not with &#x60;upgrades&#x60;) names confirm call methods of the key&#39;s own &#x60;apps&#x60; that the same passkey approves, each naming the new key: every string argument exactly &#x60;key:$key&#x60; is written &#x60;key:&lt;keyId&gt;&#x60; (a follow-up without one is &#x60;400 BAD_FOLLOW_UP&#x60;), the consent and the system log state each call&#39;s arguments only by hash (&#x60;argsHash&#x60;: SHA-256 of a 16-byte salt, then the arguments as the &#x60;412&#x60; echoes them, keys sorted by UTF-8 bytes, in compact JSON), the &#x60;412&#x60; details list them so (&#x60;then&#x60;), and the retry runs them in order before making the key; the first that fails answers &#x60;422 FOLLOW_UP_FAILED&#x60; (&#x60;details: { index, app, method, error, applied }&#x60;) and no key is made. A key write that fails after follow-ups ran adds &#x60;applied&#x60; and &#x60;keyWrite&#x60; (&#x60;refused&#x60;, or &#x60;unknown&#x60; when it may still land: list the keys and revoke it if unwanted) to its error&#39;s &#x60;details&#x60;. &#x60;412&#x60; first. The key is shown once.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param apikeyCreateRequest 
      * @return ApiResponse<ApiKeyMade?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -1319,9 +1325,384 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     }
 
     /**
+     * POST /joint-accounts/{account}/accept
+     * Accept a joint account
+     * As one of its members, with a passkey over its name, members and threshold (&#x60;412&#x60; first).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param account 
+     * @param confirmOnly May be absent. (optional)
+     * @return kotlinx.serialization.json.JsonObject
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun jointAccept(account: kotlin.String, confirmOnly: ConfirmOnly? = null) : kotlinx.serialization.json.JsonObject = withContext(Dispatchers.IO) {
+        val localVarResponse = jointAcceptWithHttpInfo(account = account, confirmOnly = confirmOnly)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as kotlinx.serialization.json.JsonObject
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /joint-accounts/{account}/accept
+     * Accept a joint account
+     * As one of its members, with a passkey over its name, members and threshold (&#x60;412&#x60; first).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param account 
+     * @param confirmOnly May be absent. (optional)
+     * @return ApiResponse<kotlinx.serialization.json.JsonObject?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun jointAcceptWithHttpInfo(account: kotlin.String, confirmOnly: ConfirmOnly?) : ApiResponse<kotlinx.serialization.json.JsonObject?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = jointAcceptRequestConfig(account = account, confirmOnly = confirmOnly)
+
+        return@withContext request<ConfirmOnly, kotlinx.serialization.json.JsonObject>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation jointAccept
+     *
+     * @param account 
+     * @param confirmOnly May be absent. (optional)
+     * @return RequestConfig
+     */
+    fun jointAcceptRequestConfig(account: kotlin.String, confirmOnly: ConfirmOnly?) : RequestConfig<ConfirmOnly> {
+        val localVariableBody = confirmOnly
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/joint-accounts/{account}/accept".replace("{"+"account"+"}", encodeURIComponent(account.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * POST /joint-accounts/{account}/approve
+     * Approve a waiting action
+     * As a member of the joint account, the action &#x60;GET /joint-accounts&#x60; lists with this &#x60;id&#x60;: with your passkey (&#x60;412&#x60; first). It records the approval and carries nothing out: once &#x60;needed&#x60; is 0, the request that proposed the action goes through when a member sends it again. &#x60;404&#x60; when the action was done or expired.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param account 
+     * @param jointApproveRequest 
+     * @return JointApprovals
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun jointApprove(account: kotlin.String, jointApproveRequest: JointApproveRequest) : JointApprovals = withContext(Dispatchers.IO) {
+        val localVarResponse = jointApproveWithHttpInfo(account = account, jointApproveRequest = jointApproveRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as JointApprovals
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /joint-accounts/{account}/approve
+     * Approve a waiting action
+     * As a member of the joint account, the action &#x60;GET /joint-accounts&#x60; lists with this &#x60;id&#x60;: with your passkey (&#x60;412&#x60; first). It records the approval and carries nothing out: once &#x60;needed&#x60; is 0, the request that proposed the action goes through when a member sends it again. &#x60;404&#x60; when the action was done or expired.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param account 
+     * @param jointApproveRequest 
+     * @return ApiResponse<JointApprovals?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun jointApproveWithHttpInfo(account: kotlin.String, jointApproveRequest: JointApproveRequest) : ApiResponse<JointApprovals?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = jointApproveRequestConfig(account = account, jointApproveRequest = jointApproveRequest)
+
+        return@withContext request<JointApproveRequest, JointApprovals>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation jointApprove
+     *
+     * @param account 
+     * @param jointApproveRequest 
+     * @return RequestConfig
+     */
+    fun jointApproveRequestConfig(account: kotlin.String, jointApproveRequest: JointApproveRequest) : RequestConfig<JointApproveRequest> {
+        val localVariableBody = jointApproveRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/joint-accounts/{account}/approve".replace("{"+"account"+"}", encodeURIComponent(account.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * POST /joint-accounts
+     * Make a joint account
+     * An account 2 to 10 accounts hold together (&#x60;members&#x60;, you among them), which acts only when &#x60;threshold&#x60; of them (all when left out, at least 2) approve the same action with their own passkeys. Nobody signs in to it, and its members and threshold never change. It holds and does nothing until every other member accepts it. &#x60;412&#x60; first. &#x60;400 REJECTED&#x60; where the operator upgrades the cluster&#39;s apps; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.3.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param jointCreateRequest 
+     * @return JointAccountMade
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun jointCreate(jointCreateRequest: JointCreateRequest) : JointAccountMade = withContext(Dispatchers.IO) {
+        val localVarResponse = jointCreateWithHttpInfo(jointCreateRequest = jointCreateRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as JointAccountMade
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /joint-accounts
+     * Make a joint account
+     * An account 2 to 10 accounts hold together (&#x60;members&#x60;, you among them), which acts only when &#x60;threshold&#x60; of them (all when left out, at least 2) approve the same action with their own passkeys. Nobody signs in to it, and its members and threshold never change. It holds and does nothing until every other member accepts it. &#x60;412&#x60; first. &#x60;400 REJECTED&#x60; where the operator upgrades the cluster&#39;s apps; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.3.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param jointCreateRequest 
+     * @return ApiResponse<JointAccountMade?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun jointCreateWithHttpInfo(jointCreateRequest: JointCreateRequest) : ApiResponse<JointAccountMade?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = jointCreateRequestConfig(jointCreateRequest = jointCreateRequest)
+
+        return@withContext request<JointCreateRequest, JointAccountMade>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation jointCreate
+     *
+     * @param jointCreateRequest 
+     * @return RequestConfig
+     */
+    fun jointCreateRequestConfig(jointCreateRequest: JointCreateRequest) : RequestConfig<JointCreateRequest> {
+        val localVariableBody = jointCreateRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/joint-accounts",
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * GET /joint-accounts
+     * Your joint accounts
+     * Each joint account you are a member of: its members and whether each accepted, how many must approve (&#x60;threshold&#x60;), and the actions waiting on them, with who approved each. An action done or expired may stay listed until the next approval.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @return JointAccounts
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun jointList() : JointAccounts = withContext(Dispatchers.IO) {
+        val localVarResponse = jointListWithHttpInfo()
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as JointAccounts
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /joint-accounts
+     * Your joint accounts
+     * Each joint account you are a member of: its members and whether each accepted, how many must approve (&#x60;threshold&#x60;), and the actions waiting on them, with who approved each. An action done or expired may stay listed until the next approval.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @return ApiResponse<JointAccounts?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun jointListWithHttpInfo() : ApiResponse<JointAccounts?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = jointListRequestConfig()
+
+        return@withContext request<Unit, JointAccounts>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation jointList
+     *
+     * @return RequestConfig
+     */
+    fun jointListRequestConfig() : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/joint-accounts",
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * POST /joint-accounts/{account}/withdraw
+     * Take back your approval
+     * Of the action &#x60;GET /joint-accounts&#x60; lists with this &#x60;id&#x60;, with your passkey (&#x60;412&#x60; first); an action nobody approves any more disappears. It may not stop one that already has enough approvals. &#x60;404&#x60; when you have no approval of it.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param account 
+     * @param jointWithdrawRequest 
+     * @return kotlinx.serialization.json.JsonObject
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun jointWithdraw(account: kotlin.String, jointWithdrawRequest: JointWithdrawRequest) : kotlinx.serialization.json.JsonObject = withContext(Dispatchers.IO) {
+        val localVarResponse = jointWithdrawWithHttpInfo(account = account, jointWithdrawRequest = jointWithdrawRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as kotlinx.serialization.json.JsonObject
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /joint-accounts/{account}/withdraw
+     * Take back your approval
+     * Of the action &#x60;GET /joint-accounts&#x60; lists with this &#x60;id&#x60;, with your passkey (&#x60;412&#x60; first); an action nobody approves any more disappears. It may not stop one that already has enough approvals. &#x60;404&#x60; when you have no approval of it.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param account 
+     * @param jointWithdrawRequest 
+     * @return ApiResponse<kotlinx.serialization.json.JsonObject?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun jointWithdrawWithHttpInfo(account: kotlin.String, jointWithdrawRequest: JointWithdrawRequest) : ApiResponse<kotlinx.serialization.json.JsonObject?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = jointWithdrawRequestConfig(account = account, jointWithdrawRequest = jointWithdrawRequest)
+
+        return@withContext request<JointWithdrawRequest, kotlinx.serialization.json.JsonObject>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation jointWithdraw
+     *
+     * @param account 
+     * @param jointWithdrawRequest 
+     * @return RequestConfig
+     */
+    fun jointWithdrawRequestConfig(account: kotlin.String, jointWithdrawRequest: JointWithdrawRequest) : RequestConfig<JointWithdrawRequest> {
+        val localVariableBody = jointWithdrawRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/joint-accounts/{account}/withdraw".replace("{"+"account"+"}", encodeURIComponent(account.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
      * POST /auth/passkey/login/begin
      * Start a sign-in
-     * A WebAuthn challenge for any passkey of the cluster. &#x60;origin&#x60; is an app frontend&#39;s registered origin, whose rp-id the ceremony then uses. &#x60;holderKey&#x60; (base64url of an uncompressed P-256 public point, a browser&#39;s non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key&#39;s &#x60;holderProof&#x60; and lives 7 days rather than 30. &#x60;then&#x60; names outbound approvals the same passkey makes with the sign-in (in &#x60;org&#x60;, or in a new organization &#x60;newOrg&#x60; the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. &#x60;options&#x60; are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn&#39;s.  **Who:** anyone.
+     * A WebAuthn challenge for any passkey of the cluster. &#x60;origin&#x60; is an app frontend&#39;s registered origin, whose rp-id the ceremony then uses. &#x60;holderKey&#x60; (base64url of an uncompressed P-256 public point, a browser&#39;s non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key&#39;s &#x60;holderProof&#x60; and lives 7 days rather than 30. &#x60;opens&#x60; (with &#x60;holderKey&#x60; only, at most 32) names the packages that session may open in the same browser without the passkey again (&#x60;POST /account/requests/{request}/open&#x60;): the challenge states them. &#x60;then&#x60; names outbound approvals the same passkey makes with the sign-in (in &#x60;org&#x60;, or in a new organization &#x60;newOrg&#x60; the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. &#x60;options&#x60; are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn&#39;s.  **Who:** anyone.
      * @param loginBeginRequest May be absent. (optional)
      * @return PasskeyChallenge
      * @throws IllegalStateException If the request is not correctly configured
@@ -1353,7 +1734,7 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * POST /auth/passkey/login/begin
      * Start a sign-in
-     * A WebAuthn challenge for any passkey of the cluster. &#x60;origin&#x60; is an app frontend&#39;s registered origin, whose rp-id the ceremony then uses. &#x60;holderKey&#x60; (base64url of an uncompressed P-256 public point, a browser&#39;s non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key&#39;s &#x60;holderProof&#x60; and lives 7 days rather than 30. &#x60;then&#x60; names outbound approvals the same passkey makes with the sign-in (in &#x60;org&#x60;, or in a new organization &#x60;newOrg&#x60; the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. &#x60;options&#x60; are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn&#39;s.  **Who:** anyone.
+     * A WebAuthn challenge for any passkey of the cluster. &#x60;origin&#x60; is an app frontend&#39;s registered origin, whose rp-id the ceremony then uses. &#x60;holderKey&#x60; (base64url of an uncompressed P-256 public point, a browser&#39;s non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key&#39;s &#x60;holderProof&#x60; and lives 7 days rather than 30. &#x60;opens&#x60; (with &#x60;holderKey&#x60; only, at most 32) names the packages that session may open in the same browser without the passkey again (&#x60;POST /account/requests/{request}/open&#x60;): the challenge states them. &#x60;then&#x60; names outbound approvals the same passkey makes with the sign-in (in &#x60;org&#x60;, or in a new organization &#x60;newOrg&#x60; the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. &#x60;options&#x60; are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn&#39;s.  **Who:** anyone.
      * @param loginBeginRequest May be absent. (optional)
      * @return ApiResponse<PasskeyChallenge?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -2125,7 +2506,7 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * POST /auth/refresh
      * Refresh a session
-     * A new session and the refresh token to use next (the same one until it is an hour old). A reused, superseded token ends the sessions it opened. A token bound to a holder key needs &#x60;holderProof&#x60;: &#x60;signature&#x60; (base64url, the 64-byte &#x60;r ‖ s&#x60; of ECDSA P-256 with SHA-256) by that key over &#x60;\&quot;calimero.refresh-holder.v1\\0\&quot; ‖ b64url(SHA-256(refreshToken)) ‖ \&quot;\\0\&quot; ‖ at ‖ \&quot;\\0\&quot;&#x60;, &#x60;at&#x60; being Unix seconds within 120 of the node&#39;s clock; &#x60;401 HOLDER_PROOF_REQUIRED&#x60; without it, &#x60;401 BAD_HOLDER_PROOF&#x60; when it does not verify. Neither spends the token. A superseded token bound to a holder key ends its sessions only with that key&#39;s &#x60;holderProof&#x60; for it, so a copy without one is refused the same way and ends nothing.  **Who:** anyone.
+     * A new session and the refresh token to use next (the same one until it is an hour old). A reused, superseded token ends the sessions it opened. A token bound to a holder key needs &#x60;holderProof&#x60;: &#x60;signature&#x60; (base64url, the 64-byte &#x60;r ‖ s&#x60; of ECDSA P-256 with SHA-256) by that key over &#x60;\&quot;calimero.refresh-holder.v1\\0\&quot; ‖ b64url(SHA-256(refreshToken)) ‖ \&quot;\\0\&quot; ‖ at ‖ \&quot;\\0\&quot;&#x60;, &#x60;at&#x60; being Unix seconds within 120 of the node&#39;s clock; &#x60;401 HOLDER_PROOF_REQUIRED&#x60; without it, &#x60;401 BAD_HOLDER_PROOF&#x60; when it does not verify. Neither spends the token. A superseded token bound to a holder key ends its sessions only with that key&#39;s &#x60;holderProof&#x60; for it, so a copy without one is refused the same way and ends nothing. &#x60;opens&#x60; keeps only the packages it names of those the session may open (&#x60;login/begin { opens }&#x60;), for good; absent, all of them.  **Who:** anyone.
      * @param refreshRequest 
      * @return Session
      * @throws IllegalStateException If the request is not correctly configured
@@ -2157,7 +2538,7 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * POST /auth/refresh
      * Refresh a session
-     * A new session and the refresh token to use next (the same one until it is an hour old). A reused, superseded token ends the sessions it opened. A token bound to a holder key needs &#x60;holderProof&#x60;: &#x60;signature&#x60; (base64url, the 64-byte &#x60;r ‖ s&#x60; of ECDSA P-256 with SHA-256) by that key over &#x60;\&quot;calimero.refresh-holder.v1\\0\&quot; ‖ b64url(SHA-256(refreshToken)) ‖ \&quot;\\0\&quot; ‖ at ‖ \&quot;\\0\&quot;&#x60;, &#x60;at&#x60; being Unix seconds within 120 of the node&#39;s clock; &#x60;401 HOLDER_PROOF_REQUIRED&#x60; without it, &#x60;401 BAD_HOLDER_PROOF&#x60; when it does not verify. Neither spends the token. A superseded token bound to a holder key ends its sessions only with that key&#39;s &#x60;holderProof&#x60; for it, so a copy without one is refused the same way and ends nothing.  **Who:** anyone.
+     * A new session and the refresh token to use next (the same one until it is an hour old). A reused, superseded token ends the sessions it opened. A token bound to a holder key needs &#x60;holderProof&#x60;: &#x60;signature&#x60; (base64url, the 64-byte &#x60;r ‖ s&#x60; of ECDSA P-256 with SHA-256) by that key over &#x60;\&quot;calimero.refresh-holder.v1\\0\&quot; ‖ b64url(SHA-256(refreshToken)) ‖ \&quot;\\0\&quot; ‖ at ‖ \&quot;\\0\&quot;&#x60;, &#x60;at&#x60; being Unix seconds within 120 of the node&#39;s clock; &#x60;401 HOLDER_PROOF_REQUIRED&#x60; without it, &#x60;401 BAD_HOLDER_PROOF&#x60; when it does not verify. Neither spends the token. A superseded token bound to a holder key ends its sessions only with that key&#39;s &#x60;holderProof&#x60; for it, so a copy without one is refused the same way and ends nothing. &#x60;opens&#x60; keeps only the packages it names of those the session may open (&#x60;login/begin { opens }&#x60;), for good; absent, all of them.  **Who:** anyone.
      * @param refreshRequest 
      * @return ApiResponse<Session?>
      * @throws IllegalStateException If the request is not correctly configured

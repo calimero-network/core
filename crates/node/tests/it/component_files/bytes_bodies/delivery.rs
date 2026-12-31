@@ -32,6 +32,19 @@ async fn a_body_sent_to_a_follower_reaches_the_method_and_reads_back_on_another_
     assert_eq!(by, Some(account), "the record names who uploaded the body");
 }
 
+/// The leader stores a body on the replicas once, whichever node the call came to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_body_is_sent_to_each_replica_once() {
+    let f = start().await;
+    let puts = || (0..3).map(|i| f.node(i).blob_puts_seen()).sum::<u64>();
+    for (n, via) in [f.leader(), (f.leader() + 1) % 3].into_iter().enumerate() {
+        let before = puts();
+        let bytes = stream(30_000, 160 + n as u64);
+        let _kept = f.body_call(via, "putBody", None, bytes).await.unwrap();
+        assert_eq!(puts() - before, 2, "through node {via}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_call_without_a_body_sees_none() {
     let f = start().await;

@@ -349,6 +349,20 @@ impl events::Host for StoreData {
         };
         self.host.emit(event).map_err(denied)
     }
+
+    fn emit_to_visitors(
+        &mut self,
+        name: String,
+        data: Vec<u8>,
+        keys: Vec<String>,
+    ) -> Result<std::result::Result<(), String>> {
+        let event = host::Event {
+            name,
+            data,
+            audience: host::Audience::Visitors(keys),
+        };
+        self.host.emit(event).map_err(denied)
+    }
 }
 
 impl bytes::Host for StoreData {
@@ -746,6 +760,13 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
     {
         let mut i = calimero(linker, "events")?;
         charged!(i, "emit", |d, e: types::Event| events::Host::emit(d, e));
+        charged!(
+            i,
+            "emit-to-visitors",
+            |d, name: String, data: Vec<u8>, keys: Vec<String>| {
+                events::Host::emit_to_visitors(d, name, data, keys)
+            }
+        );
     }
     {
         let mut i = calimero(linker, "bytes")?;
@@ -804,6 +825,13 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
             jobs::Host::receipt(d, id, evidence)
         });
         charged!(i, "reason", |d, id: String| jobs::Host::reason(d, id));
+        charged!(
+            i,
+            "resume",
+            |d, id: String, max_usage: Option<jobs::Units>| {
+                jobs::Host::resume(d, id, max_usage)
+            }
+        );
     }
     {
         let mut i = calimero(linker, "xcall")?;
@@ -867,6 +895,9 @@ pub(crate) fn charge_files(linker: &mut Linker<StoreData>) -> Result<()> {
     use crate::fuel::{calimero, charged};
     let mut i = calimero(linker, "files")?;
     charged!(i, "create", |d| files::Host::create(d));
+    charged!(i, "create-typed", |d, content_type: String| {
+        files::Host::create_typed(d, content_type)
+    });
     charged!(i, "open", |d, id: String| files::Host::open(d, id));
     charged!(i, "info", |d, id: String| files::Host::info(d, id));
     charged!(i, "join", |d, parts: Vec<String>| files::Host::join(

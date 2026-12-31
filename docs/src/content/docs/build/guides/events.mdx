@@ -54,18 +54,34 @@ nothing. `env::emit_raw(name, &data, audience)` emits any serde value by name.
 | `Audience` | Receives it |
 | --- | --- |
 | `All` | Everyone subscribed to the app. |
-| `Caller` | The account whose run emitted it. |
+| `Caller` | The account whose run emitted it, or the public link visitor whose run did. |
 | `Accounts(vec![..])` | These accounts (at most 1,000). |
 | `Team(id)` | The members of that team of the app's org. |
 | `Org` | The members, admins and owner of the app's org, not its guests. |
 | `OrgAdmins` | The admins and owner of the app's org. |
+| `Visitors(vec![..])` | These public link visitors, by key (at most 1,000); no member. |
 
 The node resolves the audience when it delivers, against the org at that
 moment: a member removed from a team stops getting that team's events at once.
 A subscriber must still reach the app, and one who is not signed in gets only
 `All` events. On the wire the audiences are `all`, `caller`, `accounts`,
-`team`, `org-members` and `org-admins`
+`team`, `org-members`, `org-admins` and `visitors`
 ([Events](/protocol/reads/#events)).
+
+A public link's visitor hears only `Visitors` events naming its key and the
+`Caller` events of its own calls, on the instance's `/events` stream, where the
+release declares it:
+
+```toml
+[package.metadata.calimero.visitors]
+events = true
+```
+
+Address a visitor by the key `env::caller()` names (`Caller::Visitor { key, .. }`).
+A cluster takes such events once its version brings `visitorEvents`; before,
+`env::emit` answers the `Emit` error
+([Events addressed to visitors](/protocol/reads/#events-addressed-to-visitors)).
+`TestApp::events_for_visitor(key)` lists what a visitor hears.
 
 ## Read them
 
@@ -101,6 +117,14 @@ meroctl instance watch my-kv --from 0      # --limit N to stop after N events
 
 A client that renders state from a view and then follows the stream passes
 `from` = the view's `index + 1`, so it misses nothing and sees nothing twice.
+When a stream ends, open it again from the last entry you saw (the number before `:` in the event's id) and skip the ids you have.
+A node keeps an app's last 10 000 events, or 8 MiB of them if that is less. A
+client that was away longer gets `events-reset` (no id, data `{}`) as its first
+event, and one whose open stream fell further behind gets it at that point: it
+reads the view again, then goes on with the stream ([Events](/protocol/reads/#events)).
+That event has no id, so a client that saves the last id to resume from keeps
+the one it has.
+The Python client's `limit` and `meroctl instance watch --limit` don't count it.
 To keep a view's answer on screen current, [watch the view](/build/guides/live-views/)
 instead of reading it again on each event.
 

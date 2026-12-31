@@ -57,6 +57,7 @@ fn mpk(package: &str, version: &str, wasm: &[u8]) -> Vec<u8> {
         services: None,
         files: None,
         bytes: None,
+        visitors: None,
         recipes: Vec::new(),
         signature: None,
     };
@@ -233,7 +234,7 @@ async fn append(c: &Cluster, cmd: &Value) -> Result<Value, String> {
 /// an `operatorProof` body field signs it (`nonce` of our own).
 fn operator_proof(c: &Cluster, seed: [u8; 32], method: &str, args: &Value) -> Value {
     use ed25519_dalek::Signer;
-    let statement = calimero_node::proof::Statement::new("cluster", method, args);
+    let statement = crate::harness::operator_statement("cluster", method, args);
     let signature = ed25519_dalek::SigningKey::from_bytes(&seed)
         .sign(&statement.operator_message(&c.name))
         .to_bytes();
@@ -243,13 +244,14 @@ fn operator_proof(c: &Cluster, seed: [u8; 32], method: &str, args: &Value) -> Va
 /// The same signature as the log carries it (`proof` of a system command).
 fn logged_proof(c: &Cluster, seed: [u8; 32], method: &str, args: &Value) -> Value {
     use ed25519_dalek::Signer;
-    let statement = calimero_node::proof::Statement::new("cluster", method, args);
+    let statement = crate::harness::operator_statement("cluster", method, args);
     let signature = ed25519_dalek::SigningKey::from_bytes(&seed)
         .sign(&statement.operator_message(&c.name))
         .to_bytes();
     serde_json::to_value(calimero_node::proof::OperatorProof {
         statement,
         signature: hex::encode(signature),
+        at: 0,
     })
     .unwrap()
 }
@@ -1158,4 +1160,30 @@ async fn a_public_release_made_private_later_is_still_fetched_again() {
         [false, true, false, true, false, true],
         "each re-fetch asks anonymously, then with the credential: {asked:?}"
     );
+}
+
+/// A signature good for its statement decides nothing once the statement expired.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_expired_operator_statement_decides_nothing() {
+    use calimero_node::proof::Statement;
+    let c = Cluster::start(1).await;
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let node = Arc::clone(&c.nodes[0].as_ref().unwrap().node);
+    let allowed = || node.sys(|s| s.joint_accounts_allowed());
+    let args = json!({ "allowed": true });
+    let sent = |expires: u64| {
+        let statement = Statement::for_operator("cluster", "__set_joint_accounts", &args, expires);
+        let signature = crate::harness::operator_sign(&statement.operator_message(&c.name));
+        let proof = json!({ "nonce": statement.nonce, "signature": hex::encode(signature) });
+        let body = json!({ "allowed": true, "operatorProof": proof });
+        let request = Request::new(Method::POST, "ops/joint-accounts").json(body);
+        ops.transport().json(request)
+    };
+    let now = calimero_node::types::now_secs();
+    let late = sent(now - 60).await.unwrap_err();
+    assert!(late.to_string().contains("has expired"), "{late}");
+    assert!(!allowed());
+    let _ok = sent(now + 3600).await.unwrap();
+    assert!(allowed());
 }

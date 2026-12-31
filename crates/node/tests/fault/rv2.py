@@ -251,6 +251,8 @@ class Cluster:
         self.log = log
         self.secret = cluster_secret(cluster)
         self.node_env: dict[int, dict] = {}
+        self.node_args: dict[int, list[str]] = {}  # flags of one node alone, from its next start
+        self.jobs: set[int] = set()  # those that are job nodes
         #: The merod each node starts with; `restart(i, binary)` changes one.
         self.binaries: dict[int, str] = {i: binary or MEROD for i in self.ids}
         self.registry = registry
@@ -265,23 +267,31 @@ class Cluster:
     def dir(self, i):
         return self.workdir / f"node{i}"
 
+    def backup_dir(self, i):
+        """Each node's own: in one they shared, a node would judge the backups another writes meanwhile."""
+        return self.workdir / "backups" / f"node{i}"
+
     def args(self, i):
         peers = ",".join(f"{j}={self.url(j)}" for j in self.ids)
         a = [self.binaries[i], "run", "--node-id", str(i), "--listen", f"127.0.0.1:{self.base_port + i}",
              "--public-url", self.url(i), "--data-dir", str(self.dir(i)), "--peers", peers,
              "--cluster", self.cluster, "--dev", "--origins", ORIGIN, "--ops-token", self.ops_token,
-             "--backup-dir", str(self.workdir / "backups")]
+             "--backup-dir", str(self.backup_dir(i))]
         if self.registry is not None:
             a += ["--registry-url", self.registry.url]
         if i == 1:
             a.append("--bootstrap")
-        return a
+        return a + self.node_args.get(i, [])
 
     def start_node(self, i, wait=True):
         assert self.procs.get(i) is None
         self.dir(i).mkdir(parents=True, exist_ok=True)
         out = open(self.workdir / f"node{i}.log", "ab") if self.log else subprocess.DEVNULL
         env = dict(os.environ)
+        # No program copies the backups away until a case writes this file.
+        if i not in self.jobs:  # a job node holds no backups, and refuses to start with these
+            env.update(MEROD_BACKUP_UPLOAD_STATE=str(self.workdir / "uploaded.json"),
+                       MEROD_BACKUP_UPLOAD_URL="https://manager.test")
         env.update(self.node_env.get(i, {}))
         # Its own session: a signal to the runner's process group does not reach the node, and
         # stop_all (atexit, SIGINT, SIGTERM) kills every child the runner started.
@@ -340,7 +350,7 @@ class Cluster:
             self.kill(i)
 
     def running(self):
-        return [i for i, p in self.procs.items() if p is not None and p.poll() is None]
+        return [i for i, p in list(self.procs.items()) if p is not None and p.poll() is None]
 
     def health(self, i):
         try:
@@ -362,6 +372,14 @@ class Cluster:
     def ops_status(self, i, timeout=2, cursor=None):
         query = f"?cursor={cursor}" if cursor else ""
         return http("GET", self.url(i) + "ops/status" + query, headers={"authorization": f"Bearer {self.ops_token}"}, timeout=timeout)
+
+    def metrics(self, i):
+        """Node i's `GET /ops/metrics`: each series, as it is written there, and its value."""
+        req = urllib.request.Request(self.url(i) + "ops/metrics", headers={"authorization": f"Bearer {self.ops_token}"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            lines = r.read().decode().splitlines()
+        return {series: float(value) for series, value in
+                (line.rsplit(" ", 1) for line in lines if line and not line.startswith("#"))}
 
     def app_status(self, i, app):
         cursor = None

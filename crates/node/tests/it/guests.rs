@@ -71,6 +71,7 @@ fn release(package: &str, guests: Option<calimero_bundle::GuestPolicy>) -> Vec<u
         services: None,
         files: None,
         bytes: None,
+        visitors: None,
         recipes: Vec::new(),
         signature: None,
     };
@@ -162,7 +163,7 @@ fn refused(e: &Error, status: &str) {
 async fn guests_switch(c: &Client, pk: &mut SoftAuthenticator, org: &str, allow: bool) {
     let _v = c
         .orgs()
-        .settings(org, Some(allow), None, Some(pk))
+        .settings(org, Some(allow), None, None, Some(pk))
         .await
         .map(wire)
         .unwrap();
@@ -246,7 +247,7 @@ async fn a_guest_reaches_one_instance_only_while_both_switches_allow() {
     );
     let e = carol
         .apps()
-        .transfer(&open, &carol_id, None)
+        .transfer(&open, &carol_id, None, None)
         .await
         .unwrap_err();
     assert!(e.to_string().starts_with("403"), "{e}");

@@ -52,6 +52,13 @@ pub struct Packages {
     /// until then, as dropping it would let a spent statement be signed again.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub retired_handovers: TrackedMap<String, u64>,
+    /// Names the operator gave packages under the apps domain (`SetAppNames`): name ->
+    /// package, whose site `{name}.{apps_domain}` is. Left out when empty, so state from
+    /// before reads and writes as it did.
+    ///
+    /// Spec: [Named hosts](https://calimero-network.github.io/core/protocol/packages/#named-hosts)
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub app_names: TrackedMap<String, String>,
 }
 
 impl Packages {
@@ -63,6 +70,7 @@ impl Packages {
         self.unbound_publishers = TrackedMap::load(store, "unbound_publishers");
         self.package_origins = TrackedMap::load(store, "package_origins");
         self.retired_handovers = TrackedMap::load(store, "retired_handovers");
+        self.app_names = TrackedMap::load(store, "app_names");
     }
 
     /// Hand what changed to `store` ([`SystemState::flush`]).
@@ -73,6 +81,7 @@ impl Packages {
         self.unbound_publishers.flush("unbound_publishers", store);
         self.package_origins.flush("package_origins", store);
         self.retired_handovers.flush("retired_handovers", store);
+        self.app_names.flush("app_names", store);
     }
 
     /// Every row of these fields, into `out` ([`SystemState::to_rows`]).
@@ -83,7 +92,77 @@ impl Packages {
         self.unbound_publishers.write_all("unbound_publishers", out);
         self.package_origins.write_all("package_origins", out);
         self.retired_handovers.write_all("retired_handovers", out);
+        self.app_names.write_all("app_names", out);
     }
+}
+
+/// The most names [`SystemCmd::SetAppNames`] sets.
+pub const MAX_APP_NAMES: usize = 64;
+/// The length of a generated host label (the node's `app_host::label` and its siblings):
+/// no name is as long, so none can stand for another package's or a deployment's host.
+pub const HOST_LABEL_CHARS: usize = 52;
+/// The longest DNS label (RFC 1035).
+const MAX_DNS_LABEL_CHARS: usize = 63;
+
+/// The names the operator gave packages, by name: what `SetAppNames` answers, and
+/// `GET /ops/app-names`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct AppNames {
+    pub names: BTreeMap<String, String>,
+}
+
+/// More names than [`MAX_APP_NAMES`].
+const TOO_MANY_APP_NAMES: Rejection =
+    Rejection::new(RejectionKind::Rejected, "at most 64 app names");
+/// A name that is no plain DNS label, or as long as a generated one.
+const BAD_APP_NAME: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "an app name is lowercase letters, digits and inner hyphens, at most 63 characters and not 52",
+);
+/// A name given to something no package is called.
+const BAD_NAMED_PACKAGE: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "an app name is given to a package, by its name",
+);
+
+/// Whether every one of `names` can be served: each a plain DNS label for a package's name.
+fn check_app_names(names: &BTreeMap<String, String>) -> Result<(), Rejection> {
+    if names.len() > MAX_APP_NAMES {
+        return Err(TOO_MANY_APP_NAMES);
+    }
+    let label = |name: &str| {
+        !name.is_empty()
+            && name.len() <= MAX_DNS_LABEL_CHARS
+            && name.len() != HOST_LABEL_CHARS
+            && !name.starts_with('-')
+            && !name.ends_with('-')
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    if !names.keys().all(|name| label(name)) {
+        return Err(BAD_APP_NAME);
+    }
+    let package = |p: &str| {
+        !p.is_empty()
+            && p.len() <= calimero_bundle::archive::MAX_PACKAGE_NAME_BYTES
+            && !p.contains(char::is_whitespace)
+    };
+    if !names.values().all(|p| package(p)) {
+        return Err(BAD_NAMED_PACKAGE);
+    }
+    Ok(())
+}
+
+/// Replace every app name: a package need not be installed yet (its name answers `404`
+/// until it is), so a cluster's names can be set before its apps.
+fn set_app_names(
+    state: &mut SystemState,
+    names: BTreeMap<String, String>,
+) -> Result<Value, Rejection> {
+    check_app_names(&names)?;
+    let _old = state.packages.app_names.replace(names.clone());
+    Ok(json!(AppNames { names }))
 }
 
 /// What `BindPublisher` answers: the key's binding generation now.
@@ -99,7 +178,7 @@ pub struct Uninstalled {
 }
 
 /// The newest earlier keys a package keeps for its pinned instances to follow.
-const MAX_PREVIOUS_SIGNERS: usize = 16;
+pub(super) const MAX_PREVIOUS_SIGNERS: usize = 16;
 
 // This area's refusals. Each is `400 REJECTED`, the kind the bare message it
 // names was answered with; the message is what a client reads.
@@ -176,7 +255,7 @@ pub(super) const HANDOVER_NOT_ACTIVE: Rejection = Rejection::new(
     "package handovers are not active at this cluster version",
 );
 /// A handover of an organization-governed package carried by someone without `APPROVE_RELEASES` there.
-pub(super) const HANDOVER_NEEDS_APPROVE_RELEASES: Rejection = Rejection::new(
+pub const HANDOVER_NEEDS_APPROVE_RELEASES: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "handing over an organization's package needs APPROVE_RELEASES in the organization",
 );
@@ -256,6 +335,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             origin,
             actor,
             consent,
+            ..
         } => package_consent(
             proofs,
             actor,
@@ -282,11 +362,15 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             origin,
             actor,
             consent,
+            ..
         } => {
             let (statement, used) = proofs.fresh(proofs.consent_of(actor, consent)?)?;
             let args = json!({ "origin": origin });
             proofs.states(&statement, app_id, "__remove_origin", &|a| *a == args)?;
             Ok(Some(used))
+        }
+        SystemCmd::SetAppNames { names, proof } => {
+            proofs.operator_signed(proof, "__app_names", &|a| *a == json!({ "names": names }))
         }
         _ => Ok(None),
     }
@@ -341,14 +425,19 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             registration,
             actor,
             at,
+            standing,
             ..
-        } => state.add_package_origin(package, origin, &rp_id, served, registration, actor, at),
+        } => {
+            let by = (actor, standing.as_deref());
+            state.add_package_origin(package, origin, &rp_id, served, registration, by, at)
+        }
         SystemCmd::RemovePackageOrigin {
             package,
             origin,
             actor,
+            standing,
             ..
-        } => state.remove_package_origin(&package, &origin, &actor),
+        } => state.remove_package_origin(&package, &origin, (&actor, standing.as_deref())),
         SystemCmd::AddAppOrigin {
             app_id,
             origin,
@@ -356,14 +445,20 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             registration,
             actor,
             at,
+            standing,
             ..
-        } => state.add_app_origin(app_id, origin, &rp_id, registration, actor, at),
+        } => {
+            let by = (actor, standing.as_deref());
+            state.add_app_origin(app_id, origin, &rp_id, registration, by, at)
+        }
         SystemCmd::RemoveAppOrigin {
             app_id,
             origin,
             actor,
+            standing,
             ..
-        } => state.remove_app_origin(&app_id, &origin, &actor),
+        } => state.remove_app_origin(&app_id, &origin, (&actor, standing.as_deref())),
+        SystemCmd::SetAppNames { names, .. } => set_app_names(state, names),
         // SAFETY: `SystemCmd::area` sends a command only to the module of
         // its area, and this match has an arm for each command of it.
         _ => unreachable!("a command of another area reached packages::apply"),
@@ -441,7 +536,7 @@ fn install_package(
             return Err(OTHER_PUBLISHER_KEY);
         }
         if record.versions.contains_key(&release.version) {
-            return reinstall(state, package, actor, release);
+            return reinstall(state, package, release);
         }
     }
     if state.ships_in_other_package(&package, &signer_id, &release) {
@@ -488,14 +583,8 @@ fn install_package(
         .records
         .entry(package.clone())
         .or_insert_with(|| PackageRecord {
-            name: package.clone(),
-            signer_id,
-            previous_signers: Vec::new(),
-            governing_org: None,
             handovers: retired.unwrap_or(0),
-            version_signers: BTreeMap::new(),
-            owner: actor,
-            versions: BTreeMap::new(),
+            ..PackageRecord::new(package.clone(), signer_id, actor)
         })
         .versions
         .insert(version.clone(), release);
@@ -522,7 +611,6 @@ fn new_part_bytes(state: &SystemState, package: &str, release: &PackageVersion) 
 fn reinstall(
     state: &mut SystemState,
     package: String,
-    actor: AccountId,
     release: PackageVersion,
 ) -> Result<Value, Rejection> {
     let Some(recorded) = state
@@ -538,28 +626,9 @@ fn reinstall(
     if recorded.mpk != release.mpk {
         return Err(OTHER_CONTENTS);
     }
-    if !recorded.installed_by_any(&actor) {
-        let _new = recorded.installers.insert(actor);
-    }
-    for (name, u) in release.uses {
-        let kept = recorded.uses.entry(name).or_insert_with(|| u.clone());
-        if kept.methods.is_none() {
-            kept.methods = u.methods;
-        }
-    }
-    if recorded.instance_org.is_none() && release.instance_org.is_some() {
-        recorded.instance_org = release.instance_org;
-    }
-    if recorded.guests.is_none() && release.guests.is_some() {
-        recorded.guests = release.guests;
-    }
-    // The registry serving it to anyone makes it public; nothing makes it private again,
-    // and a private install leaves a record from before as it is.
-    if release.visibility == Some(Visibility::Public) {
-        recorded.visibility = release.visibility;
-    }
-    recorded.orgs.extend(release.orgs);
-    Ok(json!({ "package": package, "version": release.version }))
+    let version = release.version.clone();
+    recorded.install_again(release);
+    Ok(json!({ "package": package, "version": version }))
 }
 
 /// Uninstall a package's version, or every version: whoever installed it,
@@ -682,6 +751,7 @@ fn bind_publisher(state: &mut SystemState, here: &str, cmd: SystemCmd) -> Result
         cluster,
         proof,
         actor,
+        standing,
         ..
     } = cmd
     else {
@@ -696,7 +766,11 @@ fn bind_publisher(state: &mut SystemState, here: &str, cmd: SystemCmd) -> Result
     if cluster != here {
         return Err(OTHER_CLUSTER);
     }
-    if !state.holds_approve_releases(&org, &actor) {
+    if state.outlived(&org, standing.as_deref()) {
+        return Err(NO_SUCH_ORG);
+    }
+    let judged = state.org_judged(&org, standing.as_deref());
+    if !state.holds_approve_releases_at(judged, &actor) {
         return Err(NEEDS_APPROVE_RELEASES);
     }
     // The refusals below bind only where handovers are active: older nodes replay the log
@@ -757,6 +831,7 @@ fn hand_over_package(
         proof,
         to_proof,
         actor,
+        standing,
     } = cmd
     else {
         // SAFETY: `apply` sends only a `HandOverPackage` here.
@@ -807,7 +882,8 @@ fn hand_over_package(
     let governing = state.publisher_for_package(&package, &from).cloned();
     if governing
         .as_ref()
-        .is_some_and(|org| !state.holds_approve_releases(org, &actor))
+        .map(|org| state.org_judged(org, standing.as_deref()))
+        .is_some_and(|org| !state.holds_approve_releases_at(org, &actor))
     {
         return Err(HANDOVER_NEEDS_APPROVE_RELEASES);
     }
@@ -824,18 +900,7 @@ fn hand_over_package(
         // SAFETY: the record was read above and nothing removed it.
         unreachable!("a package checked above is still held")
     };
-    for version in record.versions.keys() {
-        let _kept = record
-            .version_signers
-            .entry(version.clone())
-            .or_insert_with(|| from.clone());
-    }
-    record.previous_signers.push(from);
-    if record.previous_signers.len() > MAX_PREVIOUS_SIGNERS {
-        let _oldest = record.previous_signers.remove(0);
-    }
-    record.handovers = generation + 1;
-    record.signer_id = to.clone();
+    record.hand_over(to.clone());
     record.governing_org = governing.filter(|_| taken.is_none());
     Ok(json!({ "package": package, "signer": to, "generation": generation + 1 }))
 }

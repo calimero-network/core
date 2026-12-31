@@ -271,7 +271,9 @@ it (`member_child_teams`).
   or they redeem an invite that names the team; they cannot rejoin by
   themselves.
 - A member may join an open team they already reach as a plain member row, or
-  leave any team themselves.
+  leave any team themselves. A read-only row stays until someone who manages the
+  team changes it, or the person leaves and an invite names the team (from
+  [cluster version](/protocol/upgrades/#the-cluster-version) 1.0.14).
 - One account's rows in several teams of the organization are set in one log
   entry with one passkey approval (`POST /orgs/{org}/members/{account}/teams
   { teams: [{ team, role?, capabilities? }] }`, `SystemCmd::SetTeamMembers`,
@@ -412,7 +414,8 @@ nothing else from the node.
 
 `POST /apps/{app}/move { toOrg, bringMembers? }` (`SystemCmd::MoveApp`, with a
 passkey: `<app> / __move { toOrg, bringMembers }`) moves an app instance to
-another organization in one log entry. Its data stays where it is: the same
+another organization: the target judges the move, the source lets the app go,
+and the app lands in the target. Its data stays where it is: the same
 group, replicas and state. Calimero Home's "Merge organizations" moves every
 app of one organization into another this way.
 
@@ -445,6 +448,10 @@ app of one organization into another this way.
   and only a transfer the owner or an admin consents to changes who that is.
   An owner who reaches the app now gets a row on the target's app team, as an
   owner reaches and manages an app on a team only while in it.
+  While the move is under way the target can still change: an owner it removes
+  meanwhile keeps the name without its powers, as after any removal. If it takes
+  the admin role from whoever moves the app, the app comes without its people,
+  and an owner who is not at least a member there loses it to the target's owner.
 - **`bringMembers`**: every member of the source who reaches the app joins the
   target at their role there, capped at `member` (a guest stays a guest; an
   admin comes in as a member, and the target's admins grant more themselves),
@@ -452,12 +459,21 @@ app of one organization into another this way.
   instance moves to, or, for an instance only named people reach (a DM, a
   private channel), its package's app team there when that team is closed, so they
   keep reaching it (an open one needs no row). Someone already in the target
-  keeps their role. An app team made in the
+  keeps their role. Whoever only reads the app, by a read-only row on its team,
+  gets a read-only row there too. Whoever is in that team already, an open one
+  included, keeps what they may do in it, also for the app that arrives.
+  A target without app teams opens the app to the whole organization: they are
+  not brought there, and one who is a member already writes the app like every
+  other member.
+  A landing takes nobody off another app on its way, also where it makes a
+  closed app team. An app team made in the
   target gives its members who hold [every app added later](#every-app-added-later)
   a row too. A `MoveApp` an earlier release logged (without
   `accounts_in_app_team`) replays giving its named people no such row.
 - **Invites**: the source's invites naming the team the app leaves are revoked
   once no app of the source is on that team.
+- **Changes meanwhile**: if the app or its people in the source change between
+  the target's judgment and the source's, the app stays and the move is refused.
 
 The answer is `{ appId, from, org, grants, created, added, revokedInvites }`.
 A node from before this route answers `404`, which clients take as "not
@@ -644,19 +660,20 @@ A **public link** lets anyone holding its token call one instance's
 `#[app::public]` methods as an anonymous **visitor**, without an account and
 whatever the instance's other grants. It is the third kind of grant beside member and named
 grants: a `link` grant in the instance's list (`Grant::Link`: its key, label,
-expiry, rate, creator), which admits no account, only its visitors. It is made
+expiry, rate, the largest byte body a visitor may send through it, creator), which admits no account, only its visitors. It is made
 and revoked only on its own routes, each with a passkey; `POST
 /apps/{app}/access` keeps an instance's links as they are, and refuses one it does not already hold. `GET /apps/{app}` shows
 link grants only to whoever may change the instance's access. Whoever may change
-the instance's access makes one with a passkey: `POST /apps/{app}/public-links { label?, expiresAt?, ratePerMinute? }`
+the instance's access makes one with a passkey: `POST /apps/{app}/public-links { label?, expiresAt?, ratePerMinute?, maxBodyBytes? }`
 (`412 CONFIRM_REQUIRED` first; the consent is `<app> / __create_public_link /
-{ linkKey, label, expiresAt, ratePerMinute }`) answers `{ link, token }` once;
+{ linkKey, label, expiresAt, ratePerMinute }`, with `maxBodyBytes` when it is above 0) answers `{ link, token }` once;
 only the token's Ed25519 public key (`link`) is logged, so a node that saw the
 log cannot let anyone in. `GET /apps/{app}/public-links` lists them (never a
 token) and `DELETE /apps/{app}/public-links/{link}` revokes one with a passkey.
 An app's frontend, whose session these routes refuse, asks for both on the
 [consent page](/protocol/consent-page/#moderation-and-settings)
-(`createPublicLink`, `revokePublicLink`); the token reaches the app that asked
+(`createPublicLink`, `revokePublicLink`), with the route's terms (`maxBodyBytes`
+included, which the page states before the person approves); the token reaches the app that asked
 through the sealed `/consent/{request}/result`.
 A link lasts until revoked unless it names `expiresAt`; an instance holds at
 most 16 (`MAX_PUBLIC_LINKS_PER_APP`); deleting the instance drops them. The
@@ -673,7 +690,19 @@ client's `use_visitor`, mero-py's `client.use_visitor(link=..., seed=...)`,
 MeroKit's and mero-kotlin's `useVisitor`). Nothing about a visitor is logged. The node admits it
 only to that instance's calls and views of `#[app::public]` methods
 (`403` for any other method, `403 VISITOR_ONLY` on every other route, `404` for
-another app, `401` once the link is revoked, expired or turned off), at most
+another app, `401` once the link is revoked, expired or turned off), and to its
+presence where the instance's release declares `visitors.presence`: the visitor
+publishes an entry members see, and hears the entries a member addresses to it
+([Visitors](/protocol/presence/#visitors)); and to its event stream where the release
+declares `visitors.events`, hearing only the events addressed to its key and its own
+calls' `caller` events ([Events addressed to visitors](/protocol/reads/#events-addressed-to-visitors));
+and it sends a call's byte body to a method that takes visitors' bodies
+(`#[app::accepts_body(visitors, max = ..)]`) where the release declares `visitors.bodies` and the
+link's `maxBodyBytes` (default 0: none; set at creation or later with `POST
+/apps/{app}/public-links/{link} { maxBodyBytes }` and a passkey) admits it, its bodies counted
+against the link, never its key ([Bodies from visitors](/protocol/blobs/#bodies-from-visitors)).
+Each presence request, and each event stream it opens, takes from the
+same allowance as a call. At most
 `ratePerMinute` calls a minute per visitor on each node (`429 TOO_MANY_VISITS`;
 default 60, at most 600), besides a method's own `rate`
 (`#[app::public(rate = "<n>/s|min|h")]`), which holds every caller without an account
@@ -681,6 +710,23 @@ default 60, at most 600), besides a method's own `rate`
 `Caller::Visitor { link, key }` (WIT `context.visitor`, 0.5.6; a component
 built before sees `Caller::Public`), so it can tell visitors apart and count
 one answer per visitor; it has no org role, and the SDK's guards refuse it.
+
+## Embedding
+
+A page of an instance's frontend is framed by another website only when three
+parties agree: the publisher marked it in the signed release
+(`frontend.embed`), the instance's owner or an admin of its organization named
+the website (`PUT /apps/{app}/embed-sites`), and the organization allows
+embedding ([Pages other websites may frame](/build/guides/frontends/#pages-other-websites-may-frame)).
+The organization's owner or an admin turns it off with `POST /orgs/{org}/settings
+{ allowEmbedding: false }`: from the next request every page of its instances
+is served with `frame-ancestors 'self'`, whatever the releases mark and the
+owners named, which stay as they are (`allowEmbedding` in `GET /orgs/{org}`).
+It is on by default, as `allowPublicLinks` is, and an organization made before
+the setting reads as on: nothing is framed until a publisher marks a page and an
+owner names a website, so the switch only takes away what those two gave.
+Setting it needs the cluster version that brings `embedSites`
+(`409 FEATURE_NOT_ACTIVE` below it).
 
 ## Recovery
 
@@ -788,7 +834,10 @@ The answer is `{ holder, key: { publicKey, setAt, setBy } | null, apps }`,
 `SetBackupKey` command, gated by the `backupKeys` feature (1.0.0-rc.20,
 [The cluster version](/protocol/upgrades/#the-cluster-version)); the owner-side
 routes answer `403` where the operator holds app upgrades. Until a key is set,
-nothing is written for that holder's apps.
+nothing is written for that holder's apps. Handing an organization to a
+[joint account](/protocol/identities/#joint-accounts) removes its key.
+Once the cluster version brings `carriedStandings`, an organization's `SetBackupKey` carries the
+setter's role as the organization's own group has it, and is judged on that.
 
 An organization's apps come back on a cluster that does not hold them with
 `POST /recover/holder`: the holder's own device opens the data keys of its
@@ -858,20 +907,21 @@ Code: `SystemState::guest_reaches`, `guests_allowed`, `guest_holder`, `is_guest`
 
 ### Public links and visitors
 
-Code: `api/public_links.rs`, `types::Grant::Link`, `types::LinkGrant`, `SystemState::public_link`, `public_link_admits`, `public_link_count`.
+Code: `api/public_links.rs`, `types::Grant::Link`, `types::LinkGrant`, `SystemState::public_link`, `Access::admitting_link`, `public_link_count`.
 
 - A link is added with `Access::with_link`; `SystemState::public_link` finds it by key, called only for a visitor's request and when making one.
 - `SetAccess` keeps links with `Access::keeping_links`, and `check_grants` refuses a link in a list.
 - `GET /apps/{app}` hides links from others with `Access::without_links`.
 - `CreatePublicLink`'s consent args are `public_link_args`; the log keeps `proof::public_link_key(token)`.
-- Bounds: `MAX_PUBLIC_LINKS_PER_APP`, `MAX_PUBLIC_LINKS`, `MAX_PUBLIC_LINK_LABEL_CHARS`, `MAX_PUBLIC_LINK_RATE`.
+- Bounds: `MAX_PUBLIC_LINKS_PER_APP`, `MAX_PUBLIC_LINKS`, `MAX_PUBLIC_LINK_LABEL_CHARS`, `MAX_PUBLIC_LINK_RATE`, `MAX_PUBLIC_LINK_BODY_BYTES`.
+- `SetPublicLinkBodies` (consent `public_link_bodies_args`) changes a link's `maxBodyBytes` in place (`Access::replacing_link`); it and a `CreatePublicLink` with bodies use `Feature::VisitorBodies`.
 
 #### A visitor's request
 
 1. `proof::verify_visitor` checks the signature over `proof::visitor_message` within `VISITOR_PROOF_WINDOW_SECS`.
 2. `api::credential` makes it `Caller::Visitor { link, key }`; `principal` refuses it everywhere (`403 VISITOR_ONLY`).
-3. Only `gate` admits it, through `public_links::visitor_gate`: a method of the link's instance (never `*` or a reserved one), the link admitted on fresh state, and the cluster version bringing the feature.
-4. `VisitorLimits` is a token bucket per link and visitor key, at the link's `ratePerMinute`, over at most `MAX_TRACKED_VISITORS` (`429 TOO_MANY_VISITS`).
+3. Only `gate` admits it, through `public_links::visitor_gate`: a method of the link's instance (never `*` or a reserved one), the link admitted on fresh state, and the cluster version bringing the feature. The presence routes go through `presence_gate` and `public_links::visitor_presence_gate` instead: the release's `visitors.presence` (`403 VISITOR_ONLY` without it) and `Feature::VisitorPresence` (`409 FEATURE_NOT_ACTIVE`). `GET /apps/{app}/events` is gated as method `api::EVENTS_GATE` (`*events`), which `visitor_gate` hands to `visitor_events_gate`: the release's `visitors.events` and `Feature::VisitorEvents`; the stream judges the link again each batch (`Principal::admitted_on`) and filters with `SystemState::visitor_hears`.
+4. `VisitorLimits` is a token bucket per link and visitor key, at the link's `ratePerMinute`, over at most `MAX_TRACKED_VISITORS` (`429 TOO_MANY_VISITS`); a byte body takes one more token per started MiB (`take_n`, in `public_links::visitor_body_gate`).
 5. `abi_check` refuses a method that is not `public` (`403`); `Node::public_rate` then takes from the method's `PublicRates` bucket when its release declares a `rate` (`429 TOO_MANY_CALLS`).
 6. The app's leader judges the link again before the call (`NOT_REACHED`).
 

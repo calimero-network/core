@@ -12,8 +12,11 @@ use crate::component::budget::Units;
 use crate::event_streams::Full;
 use crate::event_streams::StreamSlot;
 use crate::idempotency::{FOLLOW_UP_KEY_PREFIX, PAGE_KEY_PREFIX};
+use crate::presence::Frame;
 use crate::system::cluster_version::Feature;
+use crate::system::SystemState;
 use axum::extract::FromRequest;
+use serde_json::value::RawValue;
 
 /// A page session's key as the leader keeps it: with the page prefix once the cluster version
 /// brings its retention class, else as before, so an older API node sends the same key.
@@ -25,8 +28,11 @@ fn page_key(node: &Node, key: String) -> String {
     }
 }
 
+const KEEP_ALIVE: &[u8] = b":\n\n"; // what a peer's idle stream writes: it says nothing of the app
+const MAX_RELAYED_BATCH: usize = 32; // chunks of a peer's stream one judgement covers, held in memory meanwhile
 const MAX_STATED_FUEL: u64 = 1_000_000_000_000_000_000; // a call's maxUsage fuel, 20,000 runs at 10^12 and more
 const MAX_STATED_WALL_MS: u64 = 100_000_000_000; // a call's maxUsage wall time, about three years
+const MAX_STATED_BUDGET_BYTES: usize = 1024; // a call's maxUsage as sent: two figures and whitespace
 /// A request's `args` as the bytes the client sent, read without building a JSON tree: a
 /// route parses them only after the caller passed `gate`, and refuses past
 /// [`MAX_RAW_ARGS_BYTES`] without parsing them at all. A tree of small values costs tens of
@@ -34,7 +40,7 @@ const MAX_STATED_WALL_MS: u64 = 100_000_000_000; // a call's maxUsage wall time,
 /// before knowing the caller let anyone with a sealed session run a node out of memory.
 #[derive(Default, Deserialize)]
 #[serde(transparent)]
-pub(super) struct Args(Option<Box<serde_json::value::RawValue>>);
+pub(super) struct Args(Option<Box<RawValue>>);
 
 /// The longest `args` a route reads, as sent: [`crate::node::MAX_ARGS_BYTES`] of compact
 /// JSON, with room for a client's whitespace. The compact form is held to the limit itself
@@ -72,7 +78,7 @@ pub(super) struct IntentBody {
     #[serde(default)]
     confirm: Option<ConfirmBody>,
     #[serde(default)]
-    max_usage: Option<Value>,
+    max_usage: Option<Box<RawValue>>,
     #[serde(skip)]
     body: Option<Body>,
     /// The body's `Content-Type`, when it is one a file may carry.
@@ -138,16 +144,27 @@ pub(super) fn component_answer(
         return e.into_response();
     }
     let account = p.caller.account();
-    let org = node
-        .sys(|s| s.apps.records.get(app_id).map(|a| a.org.clone()))
-        .and_then(|o| node.org_of(&o));
+    let visitor = match &p.caller {
+        Caller::Visitor { key, .. } => Some(key.as_str()),
+        _ => None,
+    };
+    let app = node.authoritative_app(app_id);
+    let org = app.as_ref().and_then(|a| node.org_of(&a.org));
+    let site = p.site();
+    let app = app.filter(|a| admitted_by(node, (a, org.as_ref()), account, site.as_ref()));
     let events: Vec<AppEvent> = node.sys(|s| {
-        let Some(app) = s
-            .apps
-            .records
-            .get(app_id)
-            .filter(|app| p.reaches(s, app, org.as_ref()))
-        else {
+        // A visitor's answer carries what its stream would: the events addressed to it and
+        // its own run's `caller` events.
+        if let Some(key) = visitor {
+            return (a.events.iter())
+                .filter(|e| SystemState::visitor_hears(&e.audience, e.visitor.as_deref(), key))
+                .map(|e| AppEvent {
+                    kind: e.kind.clone(),
+                    data: e.data.clone(),
+                })
+                .collect();
+        }
+        let Some(app) = &app else {
             return Vec::new();
         };
         a.events
@@ -234,7 +251,7 @@ async fn component_intents(
         None
     };
     let unconfirmed = consent_value.is_none();
-    let max_usage = stated_budget(body.max_usage.as_ref())?;
+    let max_usage = stated_budget(body.max_usage.as_deref())?;
     let method_name = body.method.clone();
     let (call_body, _hold) = match body.body.take() {
         Some(bytes) => {
@@ -245,7 +262,8 @@ async fn component_intents(
             {
                 return Ok(done);
             }
-            let (call_body, hold) = store_body(node, app, &p, bytes, body.body_type.take()).await?;
+            let (call_body, hold) =
+                store_body(node, app, &p, method.as_ref(), bytes, body.body_type.take()).await?;
             (Some(call_body), Some(hold))
         }
         None => (None, None),
@@ -255,6 +273,8 @@ async fn component_intents(
             idempotency_key: body.idempotency_key,
             consent: consent_value,
             sys_index: p.sys_index,
+            // Read after `gate` judged the caller, so at or past the copy it was judged on.
+            org_index: node.org_index(&app.org),
             site: p.site(),
             body: call_body,
             max_usage,
@@ -303,6 +323,7 @@ pub(super) async fn call_consented(
             }),
             consent: Some(consent),
             sys_index: p.sys_index,
+            org_index: node.org_index_of_app(&follow_up.app),
             site: p.site(),
             ..CallRequest::new(
                 follow_up.app.clone(),
@@ -423,17 +444,38 @@ pub(super) struct EventsQuery {
 }
 
 /// A slot for one event or presence stream of `p` on `app_id`, released when the stream
-/// drops. A caller without an account counts toward the app's and the node's shares only.
+/// drops. A caller without an account counts toward the app's and the node's shares only; a
+/// visitor also within its own and its link's shares
+/// ([`EventStreams::take_visitor`](crate::event_streams::EventStreams::take_visitor)).
 pub(super) fn stream_slot(
     node: &Node,
     p: &Principal,
     app_id: &str,
 ) -> Result<StreamSlot, ApiError> {
+    if let Caller::Visitor { link, key } = &p.caller {
+        return node
+            .event_streams
+            .take_visitor(link, key, app_id)
+            .map_err(|full| {
+                let why = match full {
+                    Full::Visitor => {
+                        "this visitor, or its link, holds as many streams on this node as it may; close one or try later"
+                    }
+                    Full::App => {
+                        "this app has reached the per-app limit of event streams on this node; try another node or later"
+                    }
+                    Full::Account | Full::Node => {
+                        "this node serves as many streams to callers without an account as it can; try another node or later"
+                    }
+                };
+                ApiError::at_cap("RATE_LIMITED", why)
+            });
+    }
     node.event_streams
         .take(p.caller.account(), app_id)
         .map_err(|full| {
             let why = match full {
-                Full::Account => {
+                Full::Account | Full::Visitor => {
                     "this account has reached the per-account limit of event streams on this node; close one or try another node"
                 }
                 Full::App => {
@@ -455,8 +497,12 @@ async fn events(
 ) -> Result<Response, ApiError> {
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
-    let p = gate(&node, &headers, &app, "*", false).await?;
+    let p = gate(&node, &headers, &app, super::EVENTS_GATE, false).await?;
     let subscriber = p.caller.account().map(str::to_owned);
+    let visitor = match &p.caller {
+        Caller::Visitor { key, .. } => Some(key.clone()),
+        _ => None,
+    };
     let slot = stream_slot(&node, &p, &app_id)?;
     if q.watch {
         let last = q
@@ -470,9 +516,12 @@ async fn events(
         &app_id,
         q.from,
         subscriber.clone(),
+        visitor.clone(),
         Some(p.clone()),
         false,
-    ) {
+    )
+    .await?
+    {
         let stream = stream.map(move |e| {
             let _held = &slot;
             e
@@ -492,23 +541,23 @@ async fn events(
         &node,
         &addr,
         &format!(
-            "internal/events?app={app_id}&from={}&subscriber={}&reached={}",
+            "internal/events?app={app_id}&from={}&subscriber={}&reached={}&visitor={}",
             q.from,
             subscriber.unwrap_or_default(),
-            p.site().is_some()
+            p.site().is_some() || visitor.is_some(),
+            visitor.unwrap_or_default()
         ),
     )
     .await?;
     // The replica judges each event for the subscriber's account; this node judges the
     // credential that opened the stream before passing on what it sends.
-    let judged = resp
-        .bytes_stream()
-        .then(move |b| {
-            let (node, p, app_id) = (Arc::clone(&node), p.clone(), app_id.clone());
-            async move { still_admitted(&node, &p, &app_id).await.then_some(b) }
-        })
-        .take_while(|b| std::future::ready(b.is_some()))
-        .filter_map(std::future::ready);
+    let judged = passed_on(resp.bytes_stream(), move || {
+        let (node, p, app_id) = (Arc::clone(&node), p.clone(), app_id.clone());
+        async move {
+            let reached = fresh_app_for_events(&node, Some(&p), &app_id).await;
+            reached.is_some()
+        }
+    });
     let body = axum::body::Body::from_stream(judged.map(move |b| {
         let _held = &slot;
         b
@@ -543,17 +592,112 @@ pub(super) async fn relayed_events(
     }
 }
 
+/// What a peer's event or action stream sends, each batch of chunks that is here already once
+/// `judge` admits its reader. Keep-alives and errors carry no data and pass unjudged; the stream
+/// ends at the first batch that is refused, passing on only the error in it.
+pub(super) fn passed_on<E, J: std::future::Future<Output = bool>>(
+    chunks: impl Stream<Item = Result<axum::body::Bytes, E>>,
+    judge: impl Fn() -> J,
+) -> impl Stream<Item = Result<axum::body::Bytes, E>> {
+    chunks
+        .ready_chunks(MAX_RELAYED_BATCH)
+        .then(move |batch| {
+            let no_data = |b: &Result<axum::body::Bytes, E>| {
+                b.as_ref().map_or(true, |c| c[..] == *KEEP_ALIVE)
+            };
+            let judged = (!batch.iter().all(no_data)).then(&judge);
+            async move {
+                let admitted = match judged {
+                    Some(judged) => judged.await,
+                    None => true,
+                };
+                let mut sent: Vec<_> = (batch.into_iter())
+                    .filter(|b| admitted || b.is_err())
+                    .map(Some)
+                    .collect();
+                if !admitted {
+                    sent.push(None);
+                }
+                futures_util::stream::iter(sent)
+            }
+        })
+        .flatten()
+        .take_while(|b| std::future::ready(b.is_some()))
+        .filter_map(std::future::ready)
+}
+
 #[derive(Deserialize)]
 pub(super) struct PresenceBody {
     seq: u64,
     /// Hex; `null` retracts.
     #[serde(default)]
     state: Option<String>,
+    /// The visitors (their keys) a member addresses the entry to, at most
+    /// [`crate::presence::MAX_ADDRESSED`].
+    #[serde(default)]
+    to: Vec<String>,
+}
+
+/// The author of a presence update by `p`: its account and device, or a visitor's
+/// `(visitor:<key>, link:<link>)`, and whether it is a visitor.
+fn presence_author(p: &Principal) -> Result<(String, String, bool), ApiError> {
+    if let Caller::Visitor { link, key } = &p.caller {
+        return Ok((format!("visitor:{key}"), format!("link:{link}"), true));
+    }
+    let device = match (&p.session, &p.api_key) {
+        (Some(s), _) => s.passkey.clone().unwrap_or_else(|| s.session.clone()),
+        (None, Some(k)) => format!("key:{}", k.key_id),
+        (None, None) => String::new(),
+    };
+    Ok((p.account()?, device, false))
+}
+
+/// The visitor keys an update from `visitor` (or a member) addresses, checked: none from a
+/// visitor, at most [`crate::presence::MAX_ADDRESSED`] distinct visitor keys, and only once the
+/// logged cluster version brings `visitorPresence`.
+fn addressed(node: &Node, visitor: bool, mut to: Vec<String>) -> Result<Vec<String>, ApiError> {
+    if to.is_empty() {
+        return Ok(to);
+    }
+    if visitor {
+        return Err(ApiError::bad_request(
+            "BAD_REQUEST",
+            "a visitor's presence is addressed to no one: members see it",
+        ));
+    }
+    to.sort_unstable();
+    to.dedup();
+    if to.len() > crate::presence::MAX_ADDRESSED
+        || !to.iter().all(|k| {
+            k.len() == 64
+                && k.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+    {
+        return Err(ApiError::bad_request(
+            "BAD_REQUEST",
+            &format!(
+                "to is at most {} visitor keys, each 64 lowercase hex",
+                crate::presence::MAX_ADDRESSED
+            ),
+        ));
+    }
+    node.require_logged(Feature::VisitorPresence)?;
+    Ok(to)
+}
+
+/// Who `p` reads presence as: a visitor by its key, anyone else as a member.
+fn presence_viewer(p: &Principal) -> crate::presence::Viewer<'_> {
+    match &p.caller {
+        Caller::Visitor { key, .. } => crate::presence::Viewer::Visitor(key),
+        _ => crate::presence::Viewer::Member,
+    }
 }
 
 /// Publish the caller's presence in an app (`presence-intents`): anyone
 /// who reaches the app, one entry per device (the session's passkey, or the
-/// API key). Re-send the same `seq` and state as a heartbeat.
+/// API key), and a visitor of one of its public links where its release allows it. Re-send
+/// the same `seq`, state and `to` as a heartbeat.
 async fn presence_publish(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -562,8 +706,8 @@ async fn presence_publish(
 ) -> ApiResult {
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
-    let p = gate(&node, &headers, &app, "*", false).await?;
-    let account = p.account()?;
+    let p = presence_gate(&node, &headers, &app).await?;
+    let (account, device, visitor) = presence_author(&p)?;
     if let Some(s) = &body.state {
         if hex::decode(s).is_err() || s.len() > 2 * crate::presence::MAX_STATE_BYTES {
             return Err(ApiError::bad_request(
@@ -572,22 +716,21 @@ async fn presence_publish(
             ));
         }
     }
-    let device = match (&p.session, &p.api_key) {
-        (Some(s), _) => s.passkey.clone().unwrap_or_else(|| s.session.clone()),
-        (None, Some(k)) => format!("key:{}", k.key_id),
-        (None, None) => String::new(),
-    };
+    let to = addressed(&node, visitor, body.to)?;
     node.publish_presence(crate::presence::Update {
         app: app_id,
         account,
         device,
         seq: body.seq,
         state: body.state,
+        to,
+        visitor,
     });
     Ok(Json(json!({})))
 }
 
-/// Who is present in an app now.
+/// Who is present in an app now: everyone to a member, to a visitor only the entries addressed
+/// to it.
 async fn presence_get(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -595,16 +738,27 @@ async fn presence_get(
 ) -> ApiResult<Json<PresenceList>> {
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
-    let _p = gate(&node, &headers, &app, "*", false).await?;
+    let p = presence_gate(&node, &headers, &app).await?;
     Ok(Json(PresenceList {
-        present: node.presence.snapshot(&app_id),
+        present: node.presence.snapshot(&app_id, presence_viewer(&p)),
     }))
 }
 
+/// Whether `p` may still read `app_id`'s presence: [`still_admitted`], or for a visitor
+/// [`public_links::visitor_still_present`].
+async fn still_present(node: &Node, p: &Principal, app_id: &str) -> bool {
+    match &p.caller {
+        Caller::Visitor { .. } => public_links::visitor_still_present(node, p, app_id).await,
+        _ => still_admitted(node, p, app_id).await,
+    }
+}
+
 /// Presence as a stream: a `snapshot` event, then a `presence` event per change
-/// (`state: null` when someone left). Each batch of changes that arrived together (at most
-/// [`MAX_EVENT_BATCH`]) is judged again on fresh state ([`still_admitted`]): a member
-/// removed, or a key revoked, since the stream opened ends it.
+/// (`state: null` when someone left), and a `snapshot` again after changes it missed, each as the
+/// caller may see it ([`presence_viewer`]: a visitor sees only what is addressed to it, and an
+/// author leave once it no longer is). Each batch that arrived together (at most
+/// [`MAX_EVENT_BATCH`]) is judged again on fresh state ([`still_present`]): a member removed, a key
+/// revoked, or a visitor's link revoked, since the stream opened ends it.
 async fn presence_stream(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -612,32 +766,36 @@ async fn presence_stream(
 ) -> Result<Response, ApiError> {
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
-    let p = gate(&node, &headers, &app, "*", false).await?;
+    let p = presence_gate(&node, &headers, &app).await?;
     let slot = stream_slot(&node, &p, &app_id)?;
-    let (now, rx) = node.presence.subscribe(&app_id);
-    let first = futures_util::stream::once(async move {
-        Ok::<_, Infallible>(
-            Event::default()
-                .event("snapshot")
-                .data(serde_json::to_string(&now).unwrap_or_default()),
-        )
+    let (now, rx) = node.presence.subscribe(&app_id, presence_viewer(&p));
+    // The snapshot is judged on rounds of its own.
+    if !still_present(&node, &p, &app_id).await {
+        return Err(crate::node::behind());
+    }
+    let first = futures_util::stream::once(std::future::ready(Frame::Snapshot(now)));
+    let source = (Arc::clone(&node), app_id.clone(), p.clone(), rx);
+    let live = futures_util::stream::unfold(source, |(node, app_id, p, mut rx)| async move {
+        let frame = (node.presence.next(&app_id, presence_viewer(&p), &mut rx)).await?;
+        Some((frame, (node, app_id, p, rx)))
     });
-    let live = tokio_stream::wrappers::BroadcastStream::new(rx)
-        .filter_map(|r| async move { r.ok() })
-        .ready_chunks(MAX_EVENT_BATCH)
+    let live = live
+        .ready_chunks(MAX_EVENT_BATCH as usize)
         .then(move |batch| {
             let (node, p, app_id) = (Arc::clone(&node), p.clone(), app_id.clone());
-            async move { still_admitted(&node, &p, &app_id).await.then_some(batch) }
+            async move { still_present(&node, &p, &app_id).await.then_some(batch) }
         })
         .take_while(|batch| std::future::ready(batch.is_some()))
-        .flat_map(|batch| futures_util::stream::iter(batch.unwrap_or_default()))
-        .map(move |d| {
-            let _held = &slot;
-            Ok(Event::default()
-                .event("presence")
-                .data(serde_json::to_string(&d).unwrap_or_default()))
-        });
-    Ok(Sse::new(first.chain(live))
+        .flat_map(|batch| futures_util::stream::iter(batch.unwrap_or_default()));
+    let events = first.chain(live).map(move |frame| {
+        let _held = &slot;
+        let (kind, data) = match &frame {
+            Frame::Snapshot(now) => ("snapshot", serde_json::to_string(now)),
+            Frame::Change(d) => ("presence", serde_json::to_string(d)),
+        };
+        Ok::<_, Infallible>(Event::default().event(kind).data(data.unwrap_or_default()))
+    });
+    Ok(Sse::new(events)
         .keep_alive(KeepAlive::default())
         .into_response())
 }
@@ -650,7 +808,7 @@ pub(super) struct MethodBody {
     #[serde(default)]
     pub(super) args: Args,
     #[serde(default)]
-    pub(super) max_usage: Option<Value>,
+    pub(super) max_usage: Option<Box<RawValue>>,
     #[serde(default)]
     pub(super) idempotency_key: Option<String>,
     #[serde(default)]
@@ -683,7 +841,7 @@ async fn app_method(
         }
     };
     not_reserved(&method)?;
-    let _judged = stated_budget(body.max_usage.as_ref())?;
+    let _judged = stated_budget(body.max_usage.as_deref())?;
     let app = node.app(&node.canonical_app_id(&app_id)).await?;
     let view = bytes.is_none()
         && app.executor == crate::types::Executor::Component
@@ -845,8 +1003,9 @@ pub(super) struct PresenceList {
 
 /// The compute budget a call states, `{ fuel, wallMs }` as decimal strings: each above zero and
 /// within its bound, nothing else in the object.
-fn stated_budget(max_usage: Option<&Value>) -> Result<Option<Units>, ApiError> {
-    let Some(value) = max_usage else {
+/// At most [`MAX_STATED_BUDGET_BYTES`] as sent.
+fn stated_budget(max_usage: Option<&RawValue>) -> Result<Option<Units>, ApiError> {
+    let Some(raw) = max_usage else {
         return Ok(None);
     };
     let bad = || {
@@ -855,6 +1014,10 @@ fn stated_budget(max_usage: Option<&Value>) -> Result<Option<Units>, ApiError> {
             "maxUsage is { fuel, wallMs }, each a decimal string above zero and within its bound",
         )
     };
+    if raw.get().len() > MAX_STATED_BUDGET_BYTES {
+        return Err(bad());
+    }
+    let value: Value = serde_json::from_str(raw.get()).map_err(|_| bad())?;
     let fields = value.as_object().filter(|o| o.len() == 2).ok_or_else(bad)?;
     let figure = |name: &str, max: u64| {
         let text = fields
@@ -885,7 +1048,7 @@ mod tests {
             wall_ms: 2000,
         };
         assert_eq!(
-            stated_budget(body.max_usage.as_ref()).unwrap(),
+            stated_budget(body.max_usage.as_deref()).unwrap(),
             Some(stated)
         );
         let body: IntentBody = serde_json::from_value(
@@ -893,7 +1056,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            stated_budget(body.max_usage.as_ref()).unwrap(),
+            stated_budget(body.max_usage.as_deref()).unwrap(),
             Some(stated)
         );
         assert_eq!(stated_budget(None).unwrap(), None);
@@ -909,13 +1072,67 @@ mod tests {
             json!({ "fuel": over, "wallMs": "1" }),
             json!({ "fuel": "1", "wallMs": (MAX_STATED_WALL_MS + 1).to_string() }),
             json!({ "fuel": "99999999999999999999999", "wallMs": "1" }),
+            json!({ "fuel": format!("{}1", "0".repeat(MAX_STATED_BUDGET_BYTES)), "wallMs": "1" }),
             json!({ "fuel": "1" }),
             json!({ "fuel": "1", "wallMs": "1", "cpu": "1" }),
             json!("1,1"),
             json!(null),
         ] {
-            let e = stated_budget(Some(&bad)).unwrap_err();
+            let raw = serde_json::value::to_raw_value(&bad).unwrap();
+            let e = stated_budget(Some(&raw)).unwrap_err();
             assert_eq!((e.status, e.code.as_str()), (400, "BAD_MAX_USAGE"), "{bad}");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_keep_alive_of_a_peers_event_stream_passes_unjudged() {
+        let late = futures_util::stream::once(async {
+            tokio::time::sleep(Duration::from_secs(20)).await;
+            Ok::<_, Infallible>(Event::default().data("said"))
+        });
+        let peers = Sse::new(late).keep_alive(KeepAlive::default());
+        let chunks = peers.into_response().into_body().into_data_stream();
+        let mut sent = std::pin::pin!(passed_on(chunks, || async { false }));
+        assert_eq!(sent.next().await.unwrap().unwrap().as_ref(), b":\n\n");
+        assert!(sent.next().await.is_none(), "the event is judged");
+    }
+
+    #[tokio::test]
+    async fn chunks_that_are_here_already_are_judged_together() {
+        let judged = std::cell::Cell::new(0);
+        let said = |text: &'static str| Ok::<_, Infallible>(axum::body::Bytes::from(text));
+        let chunks = futures_util::stream::iter(["a", "b", "c"].map(said));
+        let judge = || {
+            judged.set(judged.get() + 1);
+            std::future::ready(true)
+        };
+        let sent: Vec<_> = passed_on(chunks, judge).map(Result::unwrap).collect().await;
+        assert_eq!((sent.concat(), judged.get()), (b"abc".to_vec(), 1));
+    }
+
+    #[tokio::test]
+    async fn a_refused_batch_passes_on_its_error_and_none_of_its_data() {
+        let said = |text: &'static str| Ok(axum::body::Bytes::from(text));
+        let batch = futures_util::stream::iter([said("a"), Err("cut"), said("b")]);
+        let later = futures_util::stream::once(async {
+            tokio::task::yield_now().await;
+            Err("later")
+        });
+        let sent: Vec<_> = passed_on(batch.chain(later), || async { false })
+            .collect()
+            .await;
+        assert_eq!(sent, [Err("cut")]);
+    }
+
+    #[tokio::test]
+    async fn an_error_of_a_peers_event_stream_passes_unjudged() {
+        let judged = std::cell::Cell::new(0);
+        let chunks = futures_util::stream::iter([Err::<axum::body::Bytes, _>("cut")]);
+        let judge = || {
+            judged.set(judged.get() + 1);
+            std::future::ready(false)
+        };
+        let sent: Vec<_> = passed_on(chunks, judge).collect().await;
+        assert_eq!((sent, judged.get()), (vec![Err("cut")], 0));
     }
 }

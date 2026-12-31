@@ -86,7 +86,9 @@ async fn cluster(n: u64) -> Cluster {
         // Off the measured path: a snapshot every few thousand entries.
         snapshot_every: 5_000,
         snapshot_scale_bytes: None,
+        log_budget: Default::default(),
         memory: Default::default(),
+        ordered_tags: &[],
     };
     let net = Arc::new(Net::default());
     let mut dirs = Vec::new();

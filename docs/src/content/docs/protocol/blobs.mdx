@@ -89,7 +89,13 @@ The joined file reads like any other: whole, by byte range across a part boundar
 
 The bytes live on the app's replicas, not on every node.
 Before the leader proposes the entry, the new files are stored on it and pushed to the app's other replicas.
-The call proceeds only once a majority of the app's voters hold every new file; otherwise it fails with a retryable `503`, nothing is logged, and its idempotency key is not spent.
+The call proceeds only once a majority of the app's voters hold every new file, of the old and of the new voters each while a replica move changes them; otherwise it fails with a retryable `503`, nothing is logged, and its idempotency key is not spent.
+The other replicas have about a second more (`LATE_WAIT`), once for the files of a call and once for each segment of a compute output.
+One that takes longer is asked again in that push only when the others give no majority, and fetches what it lacks once it applied the entry.
+For 5 s (`LATE_FOR`) the leader also starts sending it the new files of the app's next calls, but waits for it only when they need it for their majority; the replica fetches what it did not get, and is waited for again as soon as it took one.
+A replica that does not answer and whose release this node has not learnt yet still fails the push: its release is asked for first.
+What is stored before its entry is proposed, a call's body, a compute run's outputs and the files a delivery carries, must be on a majority of the voters the entry will have: the leader sends it again when they changed since, or when another node stored it.
+A delivery names the voters that took its files, so the receiving leader sends them again only when its own differ.
 A node holds at most 256 MiB of new files' bytes across all runs until their entries are proposed; a call that cannot get its share fails with a retryable `503`, is not logged, and does not spend its idempotency key.
 A file is stored as its segments, each under its own hash; a replica that misses a segment fetches it from the other replicas when a run opens the file.
 If no replica can serve it, a call, tick or `init` is aborted with a retryable `503` and not logged, while a view is told the bytes are not available.
@@ -157,7 +163,7 @@ Two things have to hold for a caller outside.
   It also answers `canChange`, true when the caller is the owner or an admin, which `switch` cannot say while it was never set.
   The app's own page (a session bound to the app's package) reads it for its package's instances, and gets `404` for another package's.
   `POST` refuses that session, so the page asks for the change on the [consent page](/protocol/consent-page/#moderation-and-settings) (`setBytesEgress`, `{ app, on }`), where the owner or an admin approves it with a passkey.
-  A switch ends when the app moves to another organization (`POST /apps/{app}/move`), when a release that does not declare egress takes over, and on an undo or an operator restore, which bring back state with an older switch, so each needs a fresh turn-on.
+  A switch ends when the app moves to another organization (`POST /apps/{app}/move`), when it is transferred to a [joint account](/protocol/identities/#joint-accounts) (which cannot turn it on again), when a release that does not declare egress takes over, and on an undo or an operator restore, which bring back state with an older switch, so each needs a fresh turn-on.
 
 With egress off, no file content enters app code outside compute runs.
 `bytes.open` answers the soft error `EGRESS_OFF` in a call, a view and a timer, whoever the caller is, a member or the owner included, because a call could copy what it read into state a later view returns.
@@ -176,9 +182,11 @@ An egress stream, on the app's own page or not, is served only while egress is d
 A stream to a caller inside is never affected by the declaration or the switch, and is not logged or counted against the caller's starts of the minute.
 It is still `404` while egress is closed for an app the bytes were received from ([Bytes in xcalls](/protocol/xcall/#where-received-bytes-may-go)), as an outside caller's is, for a caller who may not handle files (a guest, an `anyone` account, a site session) and for anyone, the owner and members included, on one of the app's own pages; the owner and the members off the pages skip origins.
 The check runs when the stream starts, after the view answered and before any byte is sent.
-A stream to an outside caller asks again every 250 ms, without slowing what it sends, and ends without its trailer once the switch is off.
+A stream to an outside caller asks again every 250 ms, without slowing what it sends to a steady reader, and ends without its trailer once the switch is off.
+After a pause of the access-check lease (`--sys-read-lease-ms`, 50 ms) or longer, such as a wait for a slow reader, it sends nothing more until an ask made after the pause is answered.
 A stream to an inside owner or member off the app's pages is never asked, and one to any other inside caller asks only about the origins of its files, so a guest taken off the list while it runs finishes its stream, as a removed member's does.
-An ask that gets no answer (a leader election, a node behind) is not an off: the stream goes on and ends only if no answer has confirmed the switch for 5 s.
+A visitor's [public link](/protocol/organizations/#public-links) is judged when the stream starts: one that runs goes on to its last byte, unless the switch is turned off, it reaches its time limit or its reader takes nothing for 30 s.
+An ask that gets no answer (a leader election, a node behind) is not an off: the stream goes on and ends only if no answer has confirmed the switch for 5 s, counted from when the last confirmed ask was made; after a pause the new ask gets 5 s of its own.
 The switch is read from the app's leader, so turning it off stops the next egress stream, and the next read of a call or view, on every node.
 A call's reads are decided by its leader, and followers apply what the leader logged, so no node judges a read on its own.
 A view on any node, a stale one included, that sees the switch on confirms it with the app's leader before it may read bytes.
@@ -233,7 +241,7 @@ A call may carry up to 16 MiB of bytes: `POST /apps/{app}/methods/{method}` with
 The args travel in the `X-Calimero-Args` header (base64url JSON, at most 8 KiB, else `400 BAD_ARGS_HEADER`) and the idempotency key in `Idempotency-Key`.
 The body's `Content-Type` is the file's content type (printable ASCII, at most 127 bytes; none for `application/octet-stream` or a value that is not one), carried in the call's entry with the file's mark; a file the app already holds keeps its own.
 Only a method marked `#[app::accepts_body]` (`acceptsBody` in the ABI) takes a body; any other method, a view included, answers `400 NO_BODY_EXPECTED` before any byte is stored, and a method cannot be both `accepts_body` and `confirm`.
-The call's usual gate runs first, so a caller it refuses stores nothing, and only a person or an API key may send a body.
+The call's usual gate runs first, so a caller it refuses stores nothing, and only a person, an API key or a public link's visitor ([Bodies from visitors](#bodies-from-visitors)) may send a body.
 A body over 16 MiB is `413 TOO_LARGE`, refused as the request is read, before the caller is judged.
 The idempotency key is looked up before the body is uploaded: a key already spent answers the first call's answer for the same body, and nothing is stored; another body, or none where the first had one (or the reverse), is `409 KEY_BODY_MISMATCH`.
 The node that got the request sends the body to the app's leader, which seals it as one segment and stores it on a majority of the app's voters.
@@ -250,18 +258,43 @@ Counting the bytes against the organization's `maxFileBytesPerOrg` happens when 
 A call that is refused, whose method fails, that conflicts, or that carries a body the app holds already, charges nothing for the body and logs no file record.
 A file an app sends another app with an xcall reaches the target the same way, as `bytes.received` ([Bytes in xcalls](/protocol/xcall/#bytes-in-xcalls)).
 In the run `bytes.body` (`files::body` in the Rust SDK) answers the file's id, and none in every other run: a view, a timer, an action, an xcall delivery and a call that carried no body.
-The leader judges the body again: a method without `acceptsBody` in the release it runs answers `400 NO_BODY_EXPECTED`, a mark that is not a file's, or whose size, hash or uploader is not the held segment's and the caller's, `400 BAD_BODY`, and a mark whose segment no replica holds `503 BYTES_UNAVAILABLE`.
+The leader judges the body again: a method without `acceptsBody` in the release it runs answers `400 NO_BODY_EXPECTED`, a mark that is not a file's, or whose size, hash or sender (the account, or the visitor's link and key) is not the held segment's and the caller's, `400 BAD_BODY`, and a mark whose segment no replica holds `503 BYTES_UNAVAILABLE`.
 A body no majority took, or that would pass the node's 256 MiB budget for bytes not yet logged, is `503 BYTES_UNAVAILABLE` with `Retry-After`: the call is not run, nothing is logged and its idempotency key is not spent.
 A body past the quota is `429 QUOTA_EXCEEDED`.
 A file is named by its bytes, so a body the app holds already is not stored or charged again.
 The call's caller is who sent the body.
 The body is held like any file: for an hour, and for good only if the method stores the id as a `BlobRef`.
 
+#### Bodies from visitors
+
+A public link's visitor ([Public links](/protocol/organizations/#public-links)) may send a byte body too: a photo for a guest book, a file for an intake form.
+Anonymous bytes cost the organization storage and its replicas disk, so three parties each opt in, and the budgets are the link's, never the visitor's: a visitor mints keys for free.
+
+- **The method** takes visitors' bodies only when it says how large: `#[app::public] #[app::accepts_body(visitors, max = "10MiB")]` writes `"visitorBody": { "maxBytes": "10485760" }` beside `"acceptsBody": true` in the ABI (`max` is `"<n>"`, `"<n>KiB"` or `"<n>MiB"`, 1 byte to 16 MiB; left out, 16 MiB).
+  `acceptsBody` alone keeps meaning accounts' bodies only, and a visitor's body to such a method, or to any other, is `403 FORBIDDEN`.
+  The key is a key of its own, not a new shape of `acceptsBody`, so a node that does not know it reads the method as one that takes accounts' bodies and refuses visitors', as it always did, instead of refusing the whole ABI.
+- **The release** declares `[package.metadata.calimero.visitors] bodies = true` (`visitors.bodies` in its signed manifest), as it declares presence and events; without it a visitor's body is `403 VISITOR_ONLY`.
+- **The link's owner** sets the link's `maxBodyBytes` (0 to 16 MiB), when making it (`POST /apps/{app}/public-links { maxBodyBytes }`, or an app's frontend's `createPublicLink` on the [consent page](/protocol/consent-page/#moderation-and-settings), whose sheet states the limit) or later (`POST /apps/{app}/public-links/{link} { maxBodyBytes }`, whoever may change the instance's access, with a passkey over `<app> / __set_public_link_bodies / { linkKey, maxBodyBytes }`).
+  The default is 0: no bodies through that link (`403 FORBIDDEN`).
+  A link that takes bodies states `maxBodyBytes` in its creation consent too; one that takes none states what links always did.
+
+The node judges a visitor's body after the call's gate admitted the visitor and before any byte is stored, in this order: the method (`403 FORBIDDEN`), the release (`403 VISITOR_ONLY`), the cluster version (`409 FEATURE_NOT_ACTIVE` until it brings `visitorBodies`), the link (`403 FORBIDDEN` while its `maxBodyBytes` is 0), the size against the smaller of the method's and the link's largest (`413 TOO_LARGE`), then the visitor's bucket of the link (per link and visitor key, on each node): one more token per started MiB beside the one the call took, at most what a full bucket holds beside that one, so a body larger than the bucket waits for a full bucket rather than being refused for good (`429 TOO_MANY_VISITS`).
+Then it is a body like any other, with the link in place of the account:
+
+- It is stored, and counted against the bounds above, under the link (`link:<link key>`): two in flight on a leader for all of a link's visitors (`429 TOO_MANY_BODIES`), and 256 MiB of bodies no call kept in the last day per app and link (`MAX_UNUSED_LINK_BODY_BYTES`, `429 TOO_MANY_UNUSED_BODIES`), inside the app's 4 GiB, whatever key each visitor signs with.
+- The call's entry carries the body's mark with the link as its uploader and the visitor's key (`CallBody::visitor`), and the file is recorded as sent by the link; the bytes are charged to the organization's `maxFileBytesPerOrg` as an account's are.
+  The leader judges the visitor again before it runs the method: the cluster version, the method's `visitorBody` in the release it runs and the link on its own state (a link revoked or expired since the body was stored is `401 UNAUTHENTICATED`, as at the gate, and a body over its `maxBodyBytes` `413 TOO_LARGE`), then the sender as for an account (`400 BAD_BODY` unless the body names the call's link and key).
+- In the run `files::body()` answers the file's id as for anyone, and `env::caller()` is `Caller::Visitor { link, key }`.
+
+The entry's visitor field and a link's `maxBodyBytes` are shapes an older node cannot decode, so neither is written before the cluster version brings `visitorBodies` (`409 FEATURE_NOT_ACTIVE` for a link made with bodies, for setting them, and for a visitor's body); an entry logged before carries no visitor and reads as it did.
+In the SDK's harness `TestApp::visitor(link, key).call_with_body(..)` refuses as the node does for the method (`403 FORBIDDEN`, `413 TOO_LARGE`); the release, the link's terms and the budgets are the node's.
+
 ## Exports
 
 The organization's data can always leave with it, whatever the app's code does.
 The app's owner and its organization's members take one file out with `POST /apps/{app}/export/{ref}`; the app's owner or an admin of its organization takes the whole app out with `POST /apps/{app}/export`.
 Neither runs app code, and neither depends on the egress declaration or the switch, because the exporter belongs to the organization.
+Where a [joint account](/protocol/identities/#joint-exports) owns the organization, neither leaves on one person's word: its members approve both, for the one member they name.
 
 - **Who.** One file: the owner and the organization's members, held to the reach rules of the files routes (`POST /apps/{app}/export/{ref}`): an API key scoped to methods without `__blob` is `403`.
   A non-member gets `404` and a caller with no account `401`.
@@ -278,9 +311,10 @@ Neither runs app code, and neither depends on the egress declaration or the swit
   It asks its replicas for every segment it lacks and keeps what it gets, for at most 30 seconds in all, the time one peer request may take.
   A file it cannot complete in that time is left out of `refs` while every other file is exported.
   The client writes `manifest.json` last, into an empty directory only, and `meroctl app export` exits non-zero when `complete` is false unless `--allow-incomplete` is given.
-- **One index.** The state and the list of refs come from one snapshot of the app's group, brought up to what the answering node applied, and the manifest names its log index.
+- **One index.** The state and the list of refs come from one snapshot of the app's group, and the manifest names its log index.
+  It holds every write confirmed before the request: the node asks the group's leader for the newest confirmed entry and waits for it, at most `read_wait` (2 s), before it asks for the passkey and again once it has the approval (`Node::applied_confirmed`).
   A file collected after that index cannot be fetched from any replica, and the stream then ends with an error, so an export never silently omits what its manifest lists.
-  The answering node must host the app, else `503`.
+  A node that does not host the app answers `503`, and one that cannot show in that time that it holds those writes `503 NOT_CAUGHT_UP`; another replica may answer.
 - **What is in it.** Every row of the app's state except its secrets, and every file the app's records list whose bytes may leave.
   A run's log is left out with its record.
   A job's records and its runs, which hold what its runner wrote, are left out too; a job's own files are held, so they never leave.
@@ -289,7 +323,7 @@ Neither runs app code, and neither depends on the egress declaration or the swit
   An export is not held to the node's or the app's share of view streams, so other tenants' slow readers do not keep it waiting; a node streams at most `maxExportStreamsPerNode` exports at once (32), of which at most `maxRefExportStreamsPerNode` (24) are single-file ones so a whole-app export keeps a slot (both cluster quotas, read at each admission), and a further one is `429 RATE_LIMITED` with `Retry-After: 1` before it spends a token.
   A whole-app export of more than 200,000 files, 8 GiB of state or a state that takes over ten minutes to read is refused `413 TOO_LARGE` before any byte or log row.
   One whole-app export of an app runs at a time on a node (`503 BUSY`).
-  The passkey approval is consumed last: a whole-app export refused for the budget or by a node that does not host the app leaves it unused, and an approval that does not verify takes no token.
+  The passkey approval is consumed last: a whole-app export refused for the budget or by a node that does not host the app or is behind leaves it unused, and an approval that does not verify takes no token.
   It streams: the state is cut into segments on disk under the node's data directory while it is read, and nothing is buffered whole.
   Those segments are raw, as the store's own rows are: the data directory is on the disk the TD encrypts, and a node removes whatever a crash left under `exports/` when it starts.
   The stream's deadline is a stream's: 60 seconds plus the size at 64 KiB a second, at most 6 hours.
@@ -308,8 +342,11 @@ The consent page lists a release's public views (`publicViews` on its capability
 - **Egress.** Every public view answer, a value or a stream, is egress: it is served only while the release declares `bytes.egress` and the owner has the switch on, with the same epoch rule as [Bytes egress](#bytes-egress).
   Otherwise the answer is `404`, the same one a method that is not a public view gets, so it never says whether the method exists.
   Anything short of an app that declares `bytes.egress`, a method its release marks and the switch on is that same `404` (same body, same headers), before `args` is read and before a read token is taken.
-  The switch is first read from the node's own copy of the app, so a switch that is off never costs a leader read; a copy that lags the owner's change answers by its own state for a short window.
+  The switch is first read from the node's own copy of the app, so a switch that is off never costs a read from the app's leader; a copy that lags the owner's change of the switch answers by its own state for a short window.
   A node that holds no copy asks a replica instead, at most 6,000 such reads a minute per app, and answers the `404` when it cannot tell, so a switched-on app is `404` there while its replicas are unreachable.
+  The app is judged on its organization's own group, as for any other view: a node confirms that group first, for up to 5 s.
+  One that cannot answers by its own copy, `503` for a view that copy serves and the `404` for anything else.
+  A node that holds no copy of the organization goes by the app's leader, which judges the switch and its epoch on that group.
   A node-reserved name (`__secrets`, `__run`) is never a public view, and a release that declares one is refused at upload.
   When the node's own copy says the switch is on and the app's leader cannot confirm it, the answer is `503`, never a guess.
 - **The caller.** The view runs as the anonymous `public` caller of the WIT, with no account and no sealed channel.
@@ -350,6 +387,8 @@ A file is named by its bytes, so the first record of them keeps its type.
 | New-file bytes all runs of a node hold before their entries | 256 MiB |
 | A call's byte body | 16 MiB (`413 TOO_LARGE`) |
 | The `X-Calimero-Args` header of a call with a body | 8 KiB (`400 BAD_ARGS_HEADER`) |
+| A visitor's byte body | the smaller of the method's `visitorBody.maxBytes` and the link's `maxBodyBytes` (each at most 16 MiB; `413 TOO_LARGE`), one token of the link's rate per started MiB (`429 TOO_MANY_VISITS`) |
+| Bodies no call kept, per app and public link (`MAX_UNUSED_LINK_BODY_BYTES`) | 256 MiB in the last day, whatever the visitor's key (`429 TOO_MANY_UNUSED_BODIES`) |
 
 ## In `calimero-node`
 
@@ -359,7 +398,7 @@ The design and its reasons are above; a module's own detail is in its `//!` doc,
 ### Bundles are blobs, not log entries
 
 `POST /bundles` stores the WASM through `internal/blob` (majority required), and the system log records only `{hash, size}`.
-Log entries are capped at `calimero_log::MAX_ENTRY_BYTES` (1 MiB) because openraft gives each append one heartbeat.
+Log entries are capped at `calimero_log::MAX_ENTRY_BYTES` (1 MiB) because every replica stores and applies each one whole.
 A call whose arguments pass `MAX_ARGS_BYTES` (512 KiB) is refused where it arrives (`413 ARGS_TOO_LARGE`), never proposed.
 
 ### Bytes egress
@@ -442,6 +481,7 @@ Code: `node/component/files.rs`.
 - A file's record is `BlobRecord::file`, a `FileSeal` in `rows::CBLOB`, so snapshots and `restore` carry it.
 - Each segment is stored in the `blobs` column under `seg.<hex hash>`, with an empty index row `seg/<hash>` in `meta` in the same batch (`Engine::put_segment`, `list_segments`); there is no whole-file row.
 - Segments travel raw: `PUT /internal/segment/{hash}` (checked: the body's SHA-256, at most `SEGMENT_BYTES`) and `GET /internal/segment/{hash}`.
+  A replica that installs a snapshot answers a `GET` once its state can be read, or `503` after 20 s (`may_have`).
 - A fetch is served only to a node approved for an app hosted here whose files list the hash (`caller_may_hold`), else `404`.
 - A job transfer still sends the joined segments in one request.
 - `Outcome::files` carries marks only; `apply` records them as unreferenced blobs before the diff, for status `Ok` only.
@@ -450,7 +490,7 @@ Code: `node/component/files.rs`.
 
 No blob path (`collect_blob`, the blob routes) deletes a `seg.` row, and there is no peer delete.
 Collecting a file's id releases its quota only.
-`Node::sweep_segments` (`node/segments.rs`, every `SWEEP_EVERY`, 10 min) deletes a segment no hosted app lists (`BlobTable::holds_segment`) and nothing pins (`Node::pin_segments`), when:
+`Node::sweep_segments` (`node/segments.rs`, every `SWEEP_EVERY`, 10 min) deletes a segment no hosted app lists (`BlobTable::holds_segment`), no restore point or state kept before an undo on this node lists (`Node::held_for_undo`, unless the disk is low), nothing pins (`Node::pin_segments`) and no backup waits to copy (`Node::held_for_backups`, [Backups](/protocol/operator/#backups)), when:
 
 - this node saw it listed at an earlier sweep, so its file was forgotten; or
 - it has been unlisted for `SEGMENT_GRACE` (24 h) since first seen.
@@ -462,7 +502,9 @@ A node that stops hosting an app deleted everywhere drops its segments that are 
 
 #### Who repairs segments
 
-A segment is copied to a majority of an app's replicas when it is written, and again only when a read misses it or the app's replicas move.
+A segment is copied to a majority of an app's replicas when it is written.
+A replica that applies an entry whose files list a segment it lacks fetches it at once (`Node::fetch_listed`), up to 5 times, half a second apart, and gives each replica it asks 5 s; one that takes longer is asked again only at the last try.
+A segment no replica gave it then, or one a snapshot listed, is left to the repair pass, a read that misses it or a replica move.
 `Node::repair_segments` (`node/segments.rs`) runs after each sweep, so every `SWEEP_EVERY` (10 min), and closes the rest of that gap.
 For each app this node hosts a replica of, it compares the segments the app's files list (`BlobTable::listed_segments`) with the segments stored here.
 It fetches up to `REPAIR_PER_PASS` (16) missing ones, one at a time, from the other replicas of that app through `segment_from`, which keeps a segment only if it is the hash asked for.
@@ -534,3 +576,4 @@ Code: `node/component/uploads.rs`.
 - A follower forwards session requests one hop over `internal/upload*`, raw bodies, within `PART_FORWARD_TIMEOUT`.
 - `StorageStats::files` carries each file's id, size and SHA-256, and `internal/storage` sends it to a peer.
 - The uploader comes from the API's `principal` (`Principal::uploader`: the account, or `account#keyId` for an API key); `internal/upload*` refuse anything but printable ASCII of at most 128 bytes.
+- A visitor's body: `api/call_body.rs`'s `store_body` hands it to `public_links::visitor_body_gate` (method, release, `Feature::VisitorBodies`, the link's `maxBodyBytes`, size, `VisitorLimits::take_n`), then stores it under `component::link_uploader(link)`, so the per-uploader caps of `uploads/body.rs` are the link's; `CallBody::visitor` carries the key, and the leader's `visitor_body_refusal` and `hold_body` judge both again.

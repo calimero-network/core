@@ -91,5 +91,6 @@ pub fn audience_of(a: calimero_app_host::Audience) -> Audience {
         H::Team(team) => Audience::Team { team },
         H::OrgMembers(org) => Audience::OrgMembers { org },
         H::OrgAdmins(org) => Audience::OrgAdmins { org },
+        H::Visitors(keys) => Audience::Visitors { keys },
     }
 }

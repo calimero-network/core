@@ -19,16 +19,26 @@
 //! - `GET /app/{app}/{path}` redirects to `/{version}/{path}` of the release
 //!   of this package that instance runs (`AppRecord::release`; for a record
 //!   from before, the newest release shipping its WASM; else 404), so a link
-//!   handed to a customer opens the frontend matching their instance.
+//!   handed to a customer opens the frontend matching their instance. Two
+//!   answers are served at the instance's URL instead: a file the release
+//!   marks for framing (`frontend.embed`) while the instance's owner named
+//!   websites and its organization allows embedding, with those websites in
+//!   its `frame-ancestors` and `Cache-Control: no-cache` (the URL names no
+//!   release); and `/app/{app}/.well-known/calimero.json`, the package's
+//!   well-known file with `app` and, while websites may frame the instance's
+//!   pages, `embedSites`
+//!   ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
 //! - `GET /d/{deployment}/{path}` redirects to
 //!   `/{version}/{path}?deployment={id}`, the release that deployment offers
 //!   for this package (the newest, if it offers several), so the page knows
 //!   which deployment to create instances from.
 //! - `GET /.well-known/calimero.json`: the package, the node's cluster (its
 //!   `--cluster`), its releases, the deployments offering it (`id`, `name`,
-//!   `app`, `version`) and the cluster's API URLs, for the page to connect
-//!   to. Like the page, it is for finding the cluster, never for trust: the
-//!   client attests every node under its own policy.
+//!   `app`, `version`), the cluster's API URLs, for the page to connect
+//!   to, and, by release, the pages its signed manifest marks as ones other
+//!   websites may frame (`embed`, left out when no release marks any). Like
+//!   the page, it is for finding the cluster, never for trust: the client
+//!   attests every node under its own policy.
 //! - Nothing else: only `GET` and `HEAD`, never the node's own routes.
 //!
 //! Every redirect keeps the request's query, after the `deployment` it adds
@@ -57,6 +67,11 @@
 //! opens a session bound to that package, as from the package's host
 //! (`Node::app_origin_package` answers for both).
 //!
+//! A cluster that is one product may give its packages names a person can read,
+//! `chat.{apps_domain}` (`PUT /ops/app-names`): the same site and the same package
+//! origin as `{label}`
+//! ([Named hosts](https://calimero-network.github.io/core/protocol/packages/#named-hosts)).
+//!
 //! A package's manager may also have the cluster serve its frontend on a
 //! domain of their own (a custom domain, `kv.example.com`): an origin they
 //! registered with `served: true` (`crate::origins`). The node serves the
@@ -75,16 +90,22 @@ use axum::extract::{Request, State};
 use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use calimero_bundle::{is_connect_origin, mime_type, FRONTEND_ROOT};
+use calimero_bundle::{embed_matches, is_connect_origin, mime_type, FRONTEND_ROOT};
 use tokio::sync::Semaphore;
 
 pub use calimero_control_plane::origins::{deployment_package, Site};
 
+use crate::error::ApiError;
 use crate::node::Node;
-use crate::system::{compare_versions, SystemState};
+use crate::system::{compare_versions, SystemState, HOST_LABEL_CHARS};
+use crate::types::AppRecord;
 
-/// v1's content security policy; [`page_csp`] completes its `connect-src`.
-const CSP_HEAD: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'; connect-src 'self'";
+/// v1's content security policy up to its `frame-ancestors 'self'`, which
+/// [`page_csp`] completes with the websites that may frame the page.
+const CSP_HEAD: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'";
+/// The policy's last directive, which [`page_csp`] completes with the origins the
+/// page may connect to.
+const CSP_CONNECT: &str = "; connect-src 'self'";
 /// Where a page's client gets what it verifies a node's quote against: the
 /// release's signed measurements (`/api/tee/node-releases/{version}`) and
 /// Intel's collateral (`/api/tee/pcs`), mero-js's `DEFAULT_RELEASE_MIRROR`
@@ -118,18 +139,52 @@ fn attestation_mirror(host: &str) -> &'static str {
 
 /// A served page's content security policy: it talks to its own origin, its
 /// attestation `mirror`, the cluster's nodes (`api_origins`) and the origins its
-/// release recorded from `frontend.connect` (`connect`), and nothing else. A
-/// declared origin is written only if [`is_connect_origin`] still holds, so
-/// nothing but an origin ever reaches the header, whatever a manifest said.
-fn page_csp(mirror: &str, api_origins: &[String], connect: &[String]) -> String {
-    let mut csp = format!("{CSP_HEAD} {mirror} {}", api_origins.join(" "));
+/// release recorded from `frontend.connect` (`connect`), and nothing else; it is
+/// framed by its own origin and the websites in `framers` ([`frame_ancestors`]),
+/// and by nothing else. A declared origin or website is written only if
+/// [`is_connect_origin`] holds, so nothing but an origin ever reaches the
+/// header, whatever a manifest or a setting said. With no `framers` the policy
+/// is v1's, byte for byte.
+fn page_csp(
+    mirror: &str,
+    api_origins: &[String],
+    connect: &[String],
+    framers: &[String],
+) -> String {
+    let mut csp = CSP_HEAD.to_owned();
+    for site in framers.iter().filter(|s| is_connect_origin(s)) {
+        csp.push(' ');
+        csp.push_str(site);
+    }
+    csp.push_str(CSP_CONNECT);
+    csp.push_str(&format!(" {mirror} {}", api_origins.join(" ")));
     for origin in connect.iter().filter(|o| is_connect_origin(o)) {
         csp.push(' ');
         csp.push_str(origin);
     }
     csp
 }
+
+/// The websites besides the page's own origin that may frame the frontend file
+/// `file` (its path relative to the frontend root, as served): on an instance's
+/// route (`instance`, the websites its owner named) when one of the release's
+/// `embed` patterns names the file ([`embed_matches`]); never on the package's
+/// own routes (`None`), whatever the release marks
+/// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
+fn frame_ancestors<'a>(
+    instance: Option<&'a [String]>,
+    embed: &[String],
+    file: &str,
+) -> &'a [String] {
+    match instance {
+        Some(sites) if embed.iter().any(|p| embed_matches(p, file)) => sites,
+        _ => &[],
+    }
+}
+
 const IMMUTABLE: &str = "public, max-age=31536000, immutable"; // a file's URL names its release
+/// The package's well-known file, at the root of its host and of each instance's route.
+const WELL_KNOWN: &str = "/.well-known/calimero.json";
 const BASE32: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
 const MAX_STRIPPED_SEGMENTS: usize = 16;
 /// The longest query a redirect carries on to the release it names.
@@ -374,7 +429,17 @@ impl Node {
         let domain = self.config.apps_domain.as_deref()?;
         let (name, _port) = host_parts(host);
         let label = name.strip_suffix(domain)?.strip_suffix('.')?;
-        if label.len() != 52 || label.contains('.') {
+        if let Some(package) = s.packages.app_names.get(label) {
+            // A node's own address may be under the domain, and stays the node's.
+            if self.is_api_host(&name) {
+                return None;
+            }
+            return s.packages.records.contains_key(package).then(|| Site {
+                package: package.clone(),
+                deployment: None,
+            });
+        }
+        if label.len() != HOST_LABEL_CHARS || label.contains('.') {
             return None;
         }
         {
@@ -613,19 +678,79 @@ pub async fn layer(State(node): State<Arc<Node>>, req: Request, next: Next) -> R
 }
 
 /// A host under the apps domain that is no package's: answered 404 here, so
-/// it never reaches the node's routes either.
+/// it never reaches the node's routes either. A node's own API host may be
+/// under it, and is the node's.
 fn looks_like_app_host(node: &Node, host: &str) -> bool {
     let Some(domain) = node.config.apps_domain.as_deref() else {
         return false;
     };
-    let name = host
-        .rsplit_once(':')
-        .map_or(host, |(h, _)| h)
-        .to_ascii_lowercase();
-    name.strip_suffix('.')
-        .unwrap_or(&name)
-        .strip_suffix(domain)
+    let (name, _port) = host_parts(host);
+    name.strip_suffix(domain)
         .is_some_and(|rest| rest.ends_with('.'))
+        && !node.is_api_host(&name)
+}
+
+/// The package's well-known file ([`WELL_KNOWN`]), as the module's doc lists its fields.
+fn well_known(
+    node: &Node,
+    package: &str,
+    own: Option<&str>,
+    versions: &[String],
+) -> serde_json::Value {
+    let mut deployments: Vec<serde_json::Value> = node.sys(|s| {
+        s.deployments
+            .records
+            .values()
+            .flat_map(|d| {
+                d.apps
+                    .iter()
+                    .filter(|(_, o)| o.package == package)
+                    .map(move |(app, o)| {
+                        serde_json::json!({
+                            "id": d.id, "name": d.name, "app": app, "version": o.version,
+                        })
+                    })
+            })
+            .collect()
+    });
+    // A deployment's host names its own deployment first.
+    deployments.sort_by_key(|d| own.is_none_or(|own| d["id"] != own));
+    let mut body = serde_json::json!({
+        "package": package,
+        "cluster": node.config.cluster,
+        "deployment": own,
+        "versions": versions,
+        "deployments": deployments,
+        "api": node.api_origins(),
+    });
+    // The pages each release marks as ones other websites may frame
+    // (`PackageVersion::frontend_embed`), left out while none marks any.
+    let embed: serde_json::Map<String, serde_json::Value> = node.sys(|s| {
+        s.packages
+            .records
+            .get(package)
+            .into_iter()
+            .flat_map(|p| p.versions.values())
+            .filter(|v| !v.frontend_embed.is_empty())
+            .map(|v| (v.version.clone(), serde_json::json!(v.frontend_embed)))
+            .collect()
+    });
+    if !embed.is_empty() {
+        body["embed"] = serde_json::Value::Object(embed);
+    }
+    body
+}
+
+/// A well-known file's response: never cached, as it changes with the cluster's state.
+fn well_known_response(body: serde_json::Value) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        body.to_string(),
+    )
+        .into_response()
 }
 
 async fn serve(node: &Node, site: &Site, req: Request) -> Response {
@@ -635,6 +760,13 @@ async fn serve(node: &Node, site: &Site, req: Request) -> Response {
         return StatusCode::NOT_FOUND.into_response();
     }
     let path = req.uri().path().to_owned();
+    let head = req.method() == Method::HEAD;
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
     let wants_html = req
         .headers()
         .get(header::ACCEPT)
@@ -650,41 +782,8 @@ async fn serve(node: &Node, site: &Site, req: Request) -> Response {
         v.sort_by(|a, b| compare_versions(a, b));
         v
     });
-    if path == "/.well-known/calimero.json" {
-        let mut deployments: Vec<serde_json::Value> = node.sys(|s| {
-            s.deployments
-                .records
-                .values()
-                .flat_map(|d| {
-                    d.apps
-                        .iter()
-                        .filter(|(_, o)| o.package == package)
-                        .map(move |(app, o)| {
-                            serde_json::json!({
-                                "id": d.id, "name": d.name, "app": app, "version": o.version,
-                            })
-                        })
-                })
-                .collect()
-        });
-        // A deployment's host names its own deployment first.
-        deployments.sort_by_key(|d| own.is_none_or(|own| d["id"] != own));
-        let body = serde_json::json!({
-            "package": package,
-            "cluster": node.config.cluster,
-            "deployment": own,
-            "versions": versions,
-            "deployments": deployments,
-            "api": node.api_origins(),
-        });
-        return (
-            [
-                (header::CONTENT_TYPE, "application/json"),
-                (header::CACHE_CONTROL, "no-cache"),
-            ],
-            body.to_string(),
-        )
-            .into_response();
+    if path == WELL_KNOWN {
+        return well_known_response(well_known(node, package, own, &versions));
     }
     let Some(latest) = versions.last() else {
         return StatusCode::NOT_FOUND.into_response();
@@ -694,8 +793,13 @@ async fn serve(node: &Node, site: &Site, req: Request) -> Response {
         // A deployment's host opens where `/d/{deployment}/` does.
         Some(pinned(node, |s| offered_release(s, package, &format!("{id}/"))).await)
     } else if rest.is_empty() {
-        Some(Some(format!("/{latest}/")))
+        Some(Ok(Some(format!("/{latest}/"))))
     } else if let Some(tail) = rest.strip_prefix("app/") {
+        if let Some(served) =
+            serve_instance(node, site, &versions, (head, &host), tail, wants_html).await
+        {
+            return served;
+        }
         Some(pinned(node, |s| instance_release(s, node, package, tail)).await)
     } else if let Some(tail) = rest.strip_prefix("d/") {
         // A deployment's host knows its own deployment only.
@@ -703,13 +807,13 @@ async fn serve(node: &Node, site: &Site, req: Request) -> Response {
         if mine {
             Some(pinned(node, |s| offered_release(s, package, tail)).await)
         } else {
-            Some(None)
+            Some(Ok(None))
         }
     } else {
         None
     };
     match redirect {
-        Some(Some(location)) => {
+        Some(Ok(Some(location))) => {
             let query = req.uri().query().unwrap_or_default();
             if query.len() > MAX_REDIRECT_QUERY_BYTES {
                 return StatusCode::URI_TOO_LONG.into_response();
@@ -717,25 +821,15 @@ async fn serve(node: &Node, site: &Site, req: Request) -> Response {
             let location = with_query(location, query);
             return (StatusCode::FOUND, [(header::LOCATION, location)]).into_response();
         }
-        Some(None) => return StatusCode::NOT_FOUND.into_response(),
+        Some(Ok(None)) => return StatusCode::NOT_FOUND.into_response(),
+        Some(Err(e)) => return e.into_response(),
         None => {}
     }
     let (version, file) = rest.split_once('/').unwrap_or((rest, ""));
     if !versions.iter().any(|v| v == version) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    // The origins the installed release recorded from its signed manifest
-    // (`PackageVersion::frontend_connect`), the same list every node's update check reads.
-    let connect = node
-        .sys(|s| {
-            s.packages
-                .records
-                .get(package)?
-                .versions
-                .get(version)
-                .map(|v| v.frontend_connect.clone())
-        })
-        .unwrap_or_default();
+    let (connect, embed) = release_lists(node, package, version);
     let frontend = match node.frontend(package, version).await {
         Ok(Some(f)) => f,
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
@@ -744,19 +838,76 @@ async fn serve(node: &Node, site: &Site, req: Request) -> Response {
     let Some((name, entry_served)) = resolve(&frontend, file, wants_html) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let Some(bytes) = frontend.files.get(&name) else {
+    // This is the package's route (`/{version}/{path}`), which no other website frames.
+    let framers = frame_ancestors(None, &embed, &name);
+    let caching = if entry_served {
+        Caching::Entry
+    } else {
+        Caching::Release
+    };
+    file_response(
+        node,
+        (head, &host),
+        &frontend,
+        &name,
+        &connect,
+        framers,
+        caching,
+    )
+}
+
+/// The origins and pages the installed release `version` of `package` recorded from its
+/// signed manifest (`PackageVersion::frontend_connect`, `frontend_embed`), the same lists
+/// every node's update check reads.
+fn release_lists(node: &Node, package: &str, version: &str) -> (Vec<String>, Vec<String>) {
+    node.sys(|s| {
+        s.packages
+            .records
+            .get(package)?
+            .versions
+            .get(version)
+            .map(|v| (v.frontend_connect.clone(), v.frontend_embed.clone()))
+    })
+    .unwrap_or_default()
+}
+
+/// How a served file may be cached.
+#[derive(Clone, Copy)]
+enum Caching {
+    /// A release's own file on the package's route, whose URL names its release: for a year.
+    Release,
+    /// The entry standing in for a client route: revalidated, and varying with `Accept`.
+    Entry,
+    /// A file on an instance's route, whose URL names no release and whose framing its
+    /// owner may change: revalidated (and varying with `Accept` for the entry).
+    Instance { entry_served: bool },
+}
+
+/// The frontend file `name` of `frontend` for a request (`head`: no body) to `Host` `host`,
+/// under the page's policy ([`page_csp`]) with `connect` and the websites that may frame it
+/// (`framers`).
+fn file_response(
+    node: &Node,
+    (head, host): (bool, &str),
+    frontend: &Frontend,
+    name: &str,
+    connect: &[String],
+    framers: &[String],
+    caching: Caching,
+) -> Response {
+    let Some(bytes) = frontend.files.get(name) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let Some(mime) = mime_type(&name) else {
+    let Some(mime) = mime_type(name) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let host = req
-        .headers()
-        .get(header::HOST)
-        .and_then(|h| h.to_str().ok())
-        .unwrap_or_default();
-    let csp = page_csp(attestation_mirror(host), &node.api_origins(), &connect);
-    let mut resp = if req.method() == Method::HEAD {
+    let csp = page_csp(
+        attestation_mirror(host),
+        &node.api_origins(),
+        connect,
+        framers,
+    );
+    let mut resp = if head {
         Response::new(Body::empty())
     } else {
         Response::new(Body::from(bytes.to_vec()))
@@ -771,23 +922,121 @@ async fn serve(node: &Node, site: &Site, req: Request) -> Response {
     set(h, header::CONTENT_SECURITY_POLICY, &csp);
     set(h, header::X_CONTENT_TYPE_OPTIONS, "nosniff");
     set(h, header::REFERRER_POLICY, "no-referrer");
-    if entry_served {
-        set(h, header::CACHE_CONTROL, "no-cache");
-        set(h, header::VARY, "Accept");
-    } else {
-        set(h, header::CACHE_CONTROL, IMMUTABLE);
+    match caching {
+        Caching::Release => set(h, header::CACHE_CONTROL, IMMUTABLE),
+        Caching::Entry | Caching::Instance { entry_served: true } => {
+            set(h, header::CACHE_CONTROL, "no-cache");
+            set(h, header::VARY, "Accept");
+        }
+        Caching::Instance {
+            entry_served: false,
+        } => set(h, header::CACHE_CONTROL, "no-cache"),
     }
     resp
 }
 
+/// Where an instance's pages may be framed: the release it runs (`version`), the pages that
+/// release marks (`embed`) and the origins it connects to (`connect`), and the websites its
+/// owner named (`sites`), never empty.
+struct InstanceFraming {
+    version: String,
+    connect: Vec<String>,
+    embed: Vec<String>,
+    sites: Vec<String>,
+}
+
+/// Instance `app` of `package`'s framing ([`InstanceFraming`]): `None` unless all three
+/// parties agree that some page of it may be framed: the release it runs marks pages
+/// (`frontend.embed`), its owner named websites (`AppRecord::embed_sites`) and its
+/// organization allows embedding (`Org::allow_embedding`, read from the organization's own
+/// shard)
+/// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
+fn instance_framing(node: &Node, package: &str, app: &str) -> Option<InstanceFraming> {
+    let (version, sites, org) = node.sys(|s| {
+        let a = s.apps.records.get(&node.canonical_app_id(app))?;
+        if a.embed_sites.is_empty() {
+            return None;
+        }
+        let version = instance_version(s, a, package)?;
+        Some((version, a.embed_sites.clone(), a.org.clone()))
+    })?;
+    let (connect, embed) = release_lists(node, package, &version);
+    let allowed = node.sys_org(&org, |s| {
+        s.orgs.records.get(&org).is_some_and(|o| o.allow_embedding)
+    });
+    (allowed && !embed.is_empty()).then_some(InstanceFraming {
+        version,
+        connect,
+        embed,
+        sites,
+    })
+}
+
+/// What an instance's route (`/app/{app}/{file}`, `tail` being `{app}/{file}`) answers itself
+/// rather than redirecting to the release it runs: its well-known file (the package's, with
+/// `app` and the websites that may frame its pages, `embedSites`, left out while none may),
+/// and a file its release marks for framing while websites may frame it, served at this URL
+/// with `frame-ancestors 'self' <the owner's websites>`: the browser checks the policy of the
+/// response it frames, which a redirect would leave on the package's route. `None` for
+/// everything else, which redirects as it always did: an unmarked file a framed page loads
+/// (`assets/app.js`) reaches its release that way, as a redirect of a subresource is
+/// followed, while an unmarked page navigated to inside the frame lands on the package's
+/// route and is refused there.
+async fn serve_instance(
+    node: &Node,
+    site: &Site,
+    versions: &[String],
+    request: (bool, &str),
+    tail: &str,
+    wants_html: bool,
+) -> Option<Response> {
+    let package = site.package.as_str();
+    let (app, file) = tail.split_once('/').unwrap_or((tail, ""));
+    if file == WELL_KNOWN.trim_start_matches('/') {
+        let id = node.canonical_app_id(app);
+        let runs = node.sys(|s| {
+            s.apps
+                .records
+                .get(&id)
+                .and_then(|a| instance_version(s, a, package))
+        });
+        runs?;
+        let mut body = well_known(node, package, site.deployment.as_deref(), versions);
+        body["app"] = serde_json::json!(id);
+        if let Some(framing) = instance_framing(node, package, app) {
+            body["embedSites"] = serde_json::json!(framing.sites);
+        }
+        return Some(well_known_response(body));
+    }
+    let framing = instance_framing(node, package, app)?;
+    let frontend = node.frontend(package, &framing.version).await.ok()??;
+    let (name, entry_served) = resolve(&frontend, file, wants_html)?;
+    let framers = frame_ancestors(Some(&framing.sites), &framing.embed, &name);
+    if framers.is_empty() {
+        return None;
+    }
+    Some(file_response(
+        node,
+        request,
+        &frontend,
+        &name,
+        &framing.connect,
+        framers,
+        Caching::Instance { entry_served },
+    ))
+}
+
 /// Where a pinned path (`/app/...`, `/d/...`) redirects, from this node's
 /// state, or, when that names nothing, from state caught up with the log.
-async fn pinned(node: &Node, find: impl Fn(&SystemState) -> Option<String>) -> Option<String> {
+async fn pinned(
+    node: &Node,
+    find: impl Fn(&SystemState) -> Option<String>,
+) -> Result<Option<String>, ApiError> {
     if let Some(found) = node.sys(&find) {
-        return Some(found);
+        return Ok(Some(found));
     }
-    let _caught_up = node.sys_fresh().await;
-    node.sys(&find)
+    crate::node::require_caught_up(node.sys_fresh().await)?;
+    Ok(node.sys(&find))
 }
 
 /// `location` with the request's `query` appended (after a query of its
@@ -808,24 +1057,28 @@ fn with_query(location: String, query: &str) -> String {
 fn instance_release(s: &SystemState, node: &Node, package: &str, rest: &str) -> Option<String> {
     let (app, tail) = rest.split_once('/').unwrap_or((rest, ""));
     let a = s.apps.records.get(&node.canonical_app_id(app))?;
+    let version = instance_version(s, a, package)?;
+    Some(format!("/{version}/{tail}"))
+}
+
+/// The installed release of `package` instance `a` runs, as [`instance_release`] finds it.
+fn instance_version(s: &SystemState, a: &AppRecord, package: &str) -> Option<String> {
     if let Some(r) = &a.release {
         let installed = s
             .packages
             .records
             .get(package)
             .is_some_and(|p| p.versions.contains_key(&r.version));
-        return (r.package == package && installed).then(|| format!("/{}/{tail}", r.version));
+        return (r.package == package && installed).then(|| r.version.clone());
     }
-    let version = s
-        .packages
+    s.packages
         .records
         .get(package)?
         .versions
         .values()
         .filter(|v| v.app_parts().values().any(|h| *h == a.bundle))
-        .map(|v| v.version.as_str())
-        .max_by(|a, b| compare_versions(a, b))?;
-    Some(format!("/{version}/{tail}"))
+        .map(|v| v.version.clone())
+        .max_by(|a, b| compare_versions(a, b))
 }
 
 /// `{deployment}/{tail}`: `/{version}/{tail}?deployment={id}`, the installed
@@ -942,7 +1195,7 @@ mod tests {
             "https://n1.example.com".to_owned(),
             "https://n2.example.com".to_owned(),
         ];
-        let csp = page_csp(ATTESTATION_MIRROR, &origins, &[]);
+        let csp = page_csp(ATTESTATION_MIRROR, &origins, &[], &[]);
         let connect = csp
             .split(';')
             .map(str::trim)
@@ -968,7 +1221,7 @@ mod tests {
     /// the browser falls back to `default-src 'self'` and refuses both.
     #[test]
     fn a_served_page_may_play_media_it_holds() {
-        let csp = page_csp(ATTESTATION_MIRROR, &[], &[]);
+        let csp = page_csp(ATTESTATION_MIRROR, &[], &[], &[]);
         let media = csp
             .split(';')
             .map(str::trim)
@@ -992,6 +1245,7 @@ mod tests {
             ATTESTATION_MIRROR,
             &["https://n1.example.com".to_owned()],
             &declared,
+            &[],
         );
         let connect = csp
             .split(';')
@@ -1012,10 +1266,54 @@ mod tests {
         assert!(!csp.contains("evil"), "{csp}");
         assert_eq!(csp.matches("script-src").count(), 1, "{csp}");
         // A release that declares nothing is served exactly as before.
+        assert_eq!(page_csp(ATTESTATION_MIRROR, &[], &[], &[]), V1_CSP);
+    }
+
+    /// v1's policy as served with no cluster origins, byte for byte.
+    const V1_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'; connect-src 'self' https://cloud.calimero.network ";
+
+    /// A page the release marks for framing is framed, on an instance's route, by the
+    /// websites its owner named, and only well-formed ones; any other page, the package's
+    /// own route and an instance whose owner named none keep v1's `frame-ancestors 'self'`.
+    #[test]
+    fn only_a_marked_page_on_an_instance_route_is_framed_by_its_owners_sites() {
+        let embed = ["widget/*".to_owned(), "book.html".to_owned()];
+        let sites = [
+            "https://shop.example.com".to_owned(),
+            "https://evil.example; script-src *".to_owned(),
+        ];
+        let framed = |instance: Option<&[String]>, file: &str| {
+            page_csp(
+                ATTESTATION_MIRROR,
+                &[],
+                &[],
+                frame_ancestors(instance, &embed, file),
+            )
+        };
+        let csp = framed(Some(&sites), "widget/index.html");
+        let ancestors = csp
+            .split(';')
+            .map(str::trim)
+            .find(|d| d.starts_with("frame-ancestors "))
+            .expect("a frame-ancestors directive");
         assert_eq!(
-            page_csp(ATTESTATION_MIRROR, &[], &[]),
-            format!("{CSP_HEAD} {ATTESTATION_MIRROR} ")
+            ancestors, "frame-ancestors 'self' https://shop.example.com",
+            "{csp}"
         );
+        assert!(!csp.contains("evil"), "{csp}");
+        assert_eq!(
+            csp,
+            V1_CSP.replace(
+                "frame-ancestors 'self';",
+                "frame-ancestors 'self' https://shop.example.com;"
+            )
+        );
+        assert_eq!(framed(Some(&sites), "book.html"), csp);
+        // Not marked, the package's route, or no websites named: v1's policy.
+        assert_eq!(framed(Some(&sites), "index.html"), V1_CSP);
+        assert_eq!(framed(Some(&sites), "widgets/index.html"), V1_CSP);
+        assert_eq!(framed(None, "widget/index.html"), V1_CSP);
+        assert_eq!(framed(Some(&[]), "widget/index.html"), V1_CSP);
     }
 
     /// mero-js on a page under staging's apps domain fetches staging's mirror

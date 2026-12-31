@@ -81,6 +81,9 @@ pub enum ContextCmd {
         /// Move a pinned instance to a release of another package (`--package`).
         #[arg(long, requires = "package")]
         move_lineage: bool,
+        /// Go on where no restore point can be taken: the upgrade cannot be undone then.
+        #[arg(long)]
+        without_restore_point: bool,
         #[arg(long)]
         dev_passkey: Option<PathBuf>,
     },
@@ -109,12 +112,21 @@ pub enum ContextCmd {
     /// organization, with a passkey): back to the release it ran and to the state of its
     /// restore point, taken just before the upgrade; whatever it wrote since is lost.
     /// Without `--yes`, shows what would be undone and lost.
+    /// A secret changed while it runs may be lost too, and one answered `503` may still
+    /// apply later: check the instance's secrets afterwards.
     Undo {
         #[arg(value_name = "INSTANCE")]
         context: String,
         /// Undo it; without it, only show the plan.
         #[arg(long)]
         yes: bool,
+        /// Go on where the newest state cannot be kept first: it is lost for good then.
+        #[arg(long, requires = "yes")]
+        without_kept_state: bool,
+        /// Undo with the restore point's secret values: without it the instance keeps its
+        /// present ones, and is not undone where they cannot be read.
+        #[arg(long, requires = "yes")]
+        use_backup_secrets: bool,
         #[arg(long)]
         dev_passkey: Option<PathBuf>,
     },
@@ -206,6 +218,23 @@ pub enum ContextCmd {
     /// public links.
     #[command(subcommand)]
     PublicLink(PublicLinkCmd),
+    /// The websites that may frame the pages the instance's release marks
+    /// (`frontend.embed`), and whether its organization allows embedding; with `--site` or
+    /// `--none`, replace them (its owner or an admin of its organization, with a passkey:
+    /// `--dev-passkey` on a development cluster).
+    EmbedSites {
+        #[arg(value_name = "INSTANCE")]
+        context: String,
+        /// A website that may frame them: `https://` and a DNS name, its leftmost label
+        /// optionally `*`; repeat for each (at most 16). Replaces the list.
+        #[arg(long = "site", value_name = "ORIGIN", conflicts_with = "none")]
+        sites: Vec<String>,
+        /// Empty the list: no website frames the instance's pages.
+        #[arg(long)]
+        none: bool,
+        #[arg(long)]
+        dev_passkey: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -224,6 +253,23 @@ pub enum PublicLinkCmd {
         /// Calls a visitor may make a minute; default the node's.
         #[arg(long)]
         rate_per_minute: Option<u64>,
+        /// The largest byte body a visitor's call may send through it (at most 16 MiB);
+        /// default 0, none.
+        #[arg(long)]
+        max_body_bytes: Option<u64>,
+        #[arg(long)]
+        dev_passkey: Option<PathBuf>,
+    },
+    /// Set the largest byte body a visitor's call may send through a link (0: none), to a
+    /// method that takes visitors' bodies. Approved as `create`.
+    Bodies {
+        #[arg(value_name = "INSTANCE")]
+        context: String,
+        /// The link's id, as `create` and `list` show it.
+        link: String,
+        /// At most 16777216 (16 MiB).
+        #[arg(long)]
+        max_body_bytes: u64,
         #[arg(long)]
         dev_passkey: Option<PathBuf>,
     },
@@ -422,6 +468,7 @@ pub async fn run(cmd: ContextCmd, env: &Env) -> eyre::Result<Value> {
             bundle,
             migrate,
             move_lineage,
+            without_restore_point,
             dev_passkey,
         } => {
             let app = env.app(&context).await?;
@@ -432,6 +479,8 @@ pub async fn run(cmd: ContextCmd, env: &Env) -> eyre::Result<Value> {
                 service,
                 migrate,
                 move_lineage: move_lineage.then_some(true),
+                joint_account: None,
+                without_restore_point: without_restore_point.then_some(true),
             };
             let mut pk = DevPasskey::load(dev_passkey.as_deref())?;
             let out = apps.upgrade(&app, body, pk.get()).await;
@@ -468,12 +517,16 @@ pub async fn run(cmd: ContextCmd, env: &Env) -> eyre::Result<Value> {
         ContextCmd::Undo {
             context,
             yes,
+            without_kept_state,
+            use_backup_secrets,
             dev_passkey,
         } => {
             let app = env.app(&context).await?;
             if yes {
                 let mut pk = DevPasskey::load(dev_passkey.as_deref())?;
-                let out = apps.undo(&app, pk.get()).await;
+                let without_kept = without_kept_state.then_some(true);
+                let backups = use_backup_secrets.then_some(true);
+                let out = apps.undo(&app, without_kept, backups, pk.get()).await;
                 pk.save()?;
                 to_json(&out?)?
             } else {
@@ -487,7 +540,7 @@ pub async fn run(cmd: ContextCmd, env: &Env) -> eyre::Result<Value> {
         } => {
             let app = env.app(&context).await?;
             let mut pk = DevPasskey::load(dev_passkey.as_deref())?;
-            let out = apps.transfer(&app, &to, pk.get()).await;
+            let out = apps.transfer(&app, &to, None, pk.get()).await;
             pk.save()?;
             to_json(&out?)?
         }
@@ -511,7 +564,8 @@ pub async fn run(cmd: ContextCmd, env: &Env) -> eyre::Result<Value> {
             limit,
         } => {
             let stream = client.events(&env.app(&context).await?, from).await?;
-            let mut stream = Box::pin(stream.take(limit.unwrap_or(usize::MAX)));
+            let limit = limit.unwrap_or(usize::MAX);
+            let mut stream = Box::pin(calimero_client::take_events(stream, limit));
             while let Some((id, kind, data)) = stream.next().await {
                 println!("{}", json!({ "id": id, "kind": kind, "data": data }));
             }
@@ -604,6 +658,7 @@ pub async fn run(cmd: ContextCmd, env: &Env) -> eyre::Result<Value> {
             label,
             expires_at,
             rate_per_minute,
+            max_body_bytes,
             dev_passkey,
         }) => {
             let app = env.app(&context).await?;
@@ -614,6 +669,7 @@ pub async fn run(cmd: ContextCmd, env: &Env) -> eyre::Result<Value> {
                     label.as_deref(),
                     expires_at,
                     rate_per_minute,
+                    max_body_bytes,
                     pk.get(),
                 )
                 .await;
@@ -639,6 +695,20 @@ pub async fn run(cmd: ContextCmd, env: &Env) -> eyre::Result<Value> {
                 .await?
             })
         }
+        ContextCmd::PublicLink(PublicLinkCmd::Bodies {
+            context,
+            link,
+            max_body_bytes,
+            dev_passkey,
+        }) => {
+            let app = env.app(&context).await?;
+            let mut pk = DevPasskey::load(dev_passkey.as_deref())?;
+            let out = apps
+                .public_link_bodies(&app, &link, max_body_bytes, pk.get())
+                .await;
+            pk.save()?;
+            to_json(&out?)?
+        }
         ContextCmd::PublicLink(PublicLinkCmd::Revoke {
             context,
             link,
@@ -649,6 +719,22 @@ pub async fn run(cmd: ContextCmd, env: &Env) -> eyre::Result<Value> {
             let out = apps.public_link_revoke(&app, &link, pk.get()).await;
             pk.save()?;
             to_json(&out?)?
+        }
+        ContextCmd::EmbedSites {
+            context,
+            sites,
+            none,
+            dev_passkey,
+        } => {
+            let app = env.app(&context).await?;
+            if sites.is_empty() && !none {
+                to_json(&apps.embed_sites_get(&app).await?)?
+            } else {
+                let mut pk = DevPasskey::load(dev_passkey.as_deref())?;
+                let out = apps.embed_sites_set(&app, sites, pk.get()).await;
+                pk.save()?;
+                to_json(&out?)?
+            }
         }
         ContextCmd::Presence(PresenceCmd::List { context }) => {
             to_json(&apps.presence_get(&env.app(&context).await?).await?)?
@@ -662,7 +748,7 @@ pub async fn run(cmd: ContextCmd, env: &Env) -> eyre::Result<Value> {
             let state = state.map(|s| hex::decode(s).map(hex::encode)).transpose()?;
             to_json(
                 &apps
-                    .presence_publish(&env.app(&context).await?, seq, Some(state.as_deref()))
+                    .presence_publish(&env.app(&context).await?, seq, Some(state.as_deref()), None)
                     .await?,
             )?
         }

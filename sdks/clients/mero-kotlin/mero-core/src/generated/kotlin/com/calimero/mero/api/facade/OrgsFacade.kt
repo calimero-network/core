@@ -310,7 +310,7 @@ class OrgsFacade internal constructor(
     /**
      * Turn the organization's egress off or on
      *
-     * `egress: false` turns egress off for every app of the organization: from each app's next outbound request on, nothing leaves the cluster for it, whatever its release declares and whatever an approval (the organization's or the operator's) says, and the organization approves no new outbound host (`409 EGRESS_OFF`). `egress: true` turns it back on, a red change made only on the consent page (`kind: setEgress`); from any other client `403 CONSENT_PAGE_REQUIRED`. The owner or an admin, with a passkey (`412` first); `403` to a member below admin, `404` to anyone outside it.
+     * `egress: false` turns egress off for every app of the organization: once the node that runs an app has the change, no outbound request leaves the cluster for it, a running action's neither, whatever its release declares and whatever an approval (the organization's or the operator's) says, and the organization approves no new outbound host (`409 EGRESS_OFF`). `egress: true` turns it back on, a red change made only on the consent page (`kind: setEgress`); from any other client `403 CONSENT_PAGE_REQUIRED`. The owner or an admin, with a passkey (`412` first); `403` to a member below admin, `404` to anyone outside it.
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -566,7 +566,7 @@ class OrgsFacade internal constructor(
     /**
      * Change the organization's settings
      *
-     * `allowGuests` (default on): whether its instances take guests, accounts named on one instance (an `account` grant) that are not members, where the instance's release allows them too (`guests: allowed` in its signed manifest); off, every guest stops reaching its instances at their next request. `allowPublicLinks` (default on): whether its instances' public links admit visitors; off, creating one is refused and existing ones admit nobody at the visitor's next call. A setting left out is kept; none is `400`. The owner or an admin; `412` first.
+     * `allowGuests` (default on): whether its instances take guests, accounts named on one instance (an `account` grant) that are not members, where the instance's release allows them too (`guests: allowed` in its signed manifest); off, every guest stops reaching its instances at their next request. `allowPublicLinks` (default on): whether its instances' public links admit visitors; off, creating one is refused and existing ones admit nobody at the visitor's next call. `allowEmbedding` (default on): whether other websites may frame its instances' pages, where the instance's release marks them and its owner named the websites (`PUT /apps/{app}/embed-sites`); off, every page is served with `frame-ancestors 'self'` from the next request; it needs a cluster version that brings `embedSites` (`409 FEATURE_NOT_ACTIVE`, before the step-up). A setting left out is kept; none is `400`. The owner or an admin; `412` first.
      *
      * **Who:** a passkey session (an API key is refused). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -580,9 +580,10 @@ class OrgsFacade internal constructor(
         org: kotlin.String,
         allowGuests: kotlin.Boolean? = null,
         allowPublicLinks: kotlin.Boolean? = null,
+        allowEmbedding: kotlin.Boolean? = null,
         passkey: PasskeyProvider? = null,
     ): OrgSettingsSet =
-        api(passkey, null, emptySet()).organizations.orgSettings(org = org, orgSettingsBody = OrgSettingsBody(allowGuests = allowGuests, allowPublicLinks = allowPublicLinks))
+        api(passkey, null, emptySet()).organizations.orgSettings(org = org, orgSettingsBody = OrgSettingsBody(allowGuests = allowGuests, allowPublicLinks = allowPublicLinks, allowEmbedding = allowEmbedding))
 
     /**
      * Updates waiting across an organization's apps
@@ -622,9 +623,10 @@ class OrgsFacade internal constructor(
         team: kotlin.String? = null,
         cascade: kotlin.Boolean? = null,
         migrate: kotlin.String? = null,
+        withoutRestorePoint: kotlin.Boolean? = null,
         passkey: PasskeyProvider? = null,
     ): UpgradeRunPage =
-        api(passkey, null, emptySet()).organizations.orgUpgrade(org = org, orgUpgradeBody = OrgUpgradeBody(`package` = `package`, version = version, team = team, cascade = cascade, migrate = migrate))
+        api(passkey, null, emptySet()).organizations.orgUpgrade(org = org, orgUpgradeBody = OrgUpgradeBody(`package` = `package`, version = version, team = team, cascade = cascade, migrate = migrate, withoutRestorePoint = withoutRestorePoint))
 
     /**
      * Retry an upgrade run's failed apps
@@ -702,9 +704,10 @@ class OrgsFacade internal constructor(
         `package`: kotlin.String,
         version: kotlin.String,
         migrate: kotlin.String? = null,
+        withoutRestorePoint: kotlin.Boolean? = null,
         passkey: PasskeyProvider? = null,
     ): UpgradeRunPage =
-        api(passkey, null, emptySet()).organizations.publisherUpgrade(org = org, `package` = `package`, publisherUpgradeBody = PublisherUpgradeBody(version = version, migrate = migrate))
+        api(passkey, null, emptySet()).organizations.publisherUpgrade(org = org, `package` = `package`, publisherUpgradeBody = PublisherUpgradeBody(version = version, migrate = migrate, withoutRestorePoint = withoutRestorePoint))
 
     /**
      * Cancel an organization recovery

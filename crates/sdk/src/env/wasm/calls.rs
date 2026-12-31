@@ -85,6 +85,10 @@ pub fn unique_id() -> String {
 
 pub fn emit(name: &str, data: Vec<u8>, audience: Audience) -> Result<()> {
     let audience = match audience {
+        Audience::Visitors(keys) => {
+            return events::emit_to_visitors(name, &data, &keys)
+                .map_err(|message| AppError::host_soft("Emit", message));
+        }
         Audience::All => types::Audience::All,
         Audience::Caller => types::Audience::Caller,
         Audience::Accounts(a) => types::Audience::Accounts(a),

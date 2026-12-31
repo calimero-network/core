@@ -30,6 +30,11 @@ from .openapi.api.accounts import apikey_list as _apikey_list
 from .openapi.api.accounts import apikey_revoke as _apikey_revoke
 from .openapi.api.accounts import change_cancel as _change_cancel
 from .openapi.api.accounts import change_finish as _change_finish
+from .openapi.api.accounts import joint_accept as _joint_accept
+from .openapi.api.accounts import joint_approve as _joint_approve
+from .openapi.api.accounts import joint_create as _joint_create
+from .openapi.api.accounts import joint_list as _joint_list
+from .openapi.api.accounts import joint_withdraw as _joint_withdraw
 from .openapi.api.accounts import login_begin as _login_begin
 from .openapi.api.accounts import login_finish as _login_finish
 from .openapi.api.accounts import logout as _logout
@@ -93,6 +98,8 @@ from .openapi.api.apps import app_xcalls as _app_xcalls
 from .openapi.api.apps import bytes_egress_log as _bytes_egress_log
 from .openapi.api.apps import bytes_egress_read as _bytes_egress_read
 from .openapi.api.apps import bytes_egress_set as _bytes_egress_set
+from .openapi.api.apps import embed_sites_get as _embed_sites_get
+from .openapi.api.apps import embed_sites_set as _embed_sites_set
 from .openapi.api.apps import export_app as _export_app
 from .openapi.api.apps import export_log as _export_log
 from .openapi.api.apps import export_ref as _export_ref
@@ -101,6 +108,7 @@ from .openapi.api.apps import job_receipt_receipt as _job_receipt_receipt
 from .openapi.api.apps import jobs_cancel as _jobs_cancel
 from .openapi.api.apps import presence_get as _presence_get
 from .openapi.api.apps import presence_publish as _presence_publish
+from .openapi.api.apps import public_link_bodies as _public_link_bodies
 from .openapi.api.apps import public_link_create as _public_link_create
 from .openapi.api.apps import public_link_list as _public_link_list
 from .openapi.api.apps import public_link_revoke as _public_link_revoke
@@ -110,9 +118,13 @@ from .openapi.api.apps import watch_add as _watch_add
 from .openapi.api.apps import watch_remove as _watch_remove
 from .openapi.api.consent import consent_page_create as _consent_page_create
 from .openapi.api.consent import consent_page_result as _consent_page_result
+from .openapi.api.ops import ops_app_names_get as _ops_app_names_get
+from .openapi.api.ops import ops_app_names_set as _ops_app_names_set
 from .openapi.api.ops import ops_apps as _ops_apps
 from .openapi.api.ops import ops_backup as _ops_backup
 from .openapi.api.ops import ops_backup_key as _ops_backup_key
+from .openapi.api.ops import ops_build as _ops_build
+from .openapi.api.ops import ops_build_status as _ops_build_status
 from .openapi.api.ops import ops_cluster as _ops_cluster
 from .openapi.api.ops import ops_cluster_owner as _ops_cluster_owner
 from .openapi.api.ops import ops_deployer_grant as _ops_deployer_grant
@@ -120,10 +132,15 @@ from .openapi.api.ops import ops_deployer_revoke_delete as _ops_deployer_revoke_
 from .openapi.api.ops import ops_deployer_revoke_post as _ops_deployer_revoke_post
 from .openapi.api.ops import ops_deployment as _ops_deployment
 from .openapi.api.ops import ops_deployments_granted as _ops_deployments_granted
+from .openapi.api.ops import ops_differences as _ops_differences
+from .openapi.api.ops import ops_digest_difference as _ops_digest_difference
+from .openapi.api.ops import ops_drain_node as _ops_drain_node
 from .openapi.api.ops import ops_groups as _ops_groups
 from .openapi.api.ops import ops_instance_cap_get as _ops_instance_cap_get
 from .openapi.api.ops import ops_instance_cap_set as _ops_instance_cap_set
 from .openapi.api.ops import ops_job_node_attestation as _ops_job_node_attestation
+from .openapi.api.ops import ops_joint_accounts_get as _ops_joint_accounts_get
+from .openapi.api.ops import ops_joint_accounts_set as _ops_joint_accounts_set
 from .openapi.api.ops import ops_managed_package_set as _ops_managed_package_set
 from .openapi.api.ops import ops_managed_packages as _ops_managed_packages
 from .openapi.api.ops import ops_metrics as _ops_metrics
@@ -247,6 +264,9 @@ from .openapi.api.public import restore_recover_holder as _restore_recover_holde
 from .openapi.api.sign_up_and_deployments import (
     account_page_create as _account_page_create,
 )
+from .openapi.api.sign_up_and_deployments import (
+    account_page_open_app as _account_page_open_app,
+)
 from .openapi.api.sign_up_and_deployments import deployer_grant as _deployer_grant
 from .openapi.api.sign_up_and_deployments import deployer_list as _deployer_list
 from .openapi.api.sign_up_and_deployments import deployer_revoke as _deployer_revoke
@@ -295,6 +315,7 @@ from .openapi.api.sign_up_and_deployments import (
 from .openapi.api.sign_up_and_deployments import sign_up_public as _sign_up_public
 from .openapi.api.sign_up_and_deployments import sign_up_set as _sign_up_set
 from .openapi.models import AccountPageCreateBody
+from .openapi.models import AccountPageOpenAppBody
 from .openapi.models import AccountProofProveBody
 from .openapi.models import AccountRecoveryBeginBody
 from .openapi.models import AccountRecoveryFinishBody
@@ -306,6 +327,7 @@ from .openapi.models import AppAccessBody
 from .openapi.models import AppApproveUpgradeBody
 from .openapi.models import AppCreateBody
 from .openapi.models import AppDelegateBody
+from .openapi.models import AppExport
 from .openapi.models import AppInviteCreateBody
 from .openapi.models import AppLinkBody
 from .openapi.models import AppMethodJsonBody
@@ -345,6 +367,7 @@ from .openapi.models import ConsentPageCreateBodyType21
 from .openapi.models import ConsentPageCreateBodyType22
 from .openapi.models import ConsentPageCreateBodyType23
 from .openapi.models import ConsentPageCreateBodyType24
+from .openapi.models import ConsentPageCreateBodyType25
 from .openapi.models import ConsentPageCreateBodyType3
 from .openapi.models import ConsentPageCreateBodyType4
 from .openapi.models import ConsentPageCreateBodyType5
@@ -359,18 +382,25 @@ from .openapi.models import DeploymentSecretBody
 from .openapi.models import DeploymentSignUpBody
 from .openapi.models import DeploymentTransferAcceptBody
 from .openapi.models import DeploymentTransferOfferBody
-from .openapi.models import ExportAppBody
+from .openapi.models import EmbedSitesSetBody
 from .openapi.models import HandoverBody
 from .openapi.models import IntentsBody
 from .openapi.models import InviteBody
+from .openapi.models import JointApproveBody
+from .openapi.models import JointCreateBody
+from .openapi.models import JointWithdrawBody
 from .openapi.models import LoginBeginBody
 from .openapi.models import LoginFinishBody
 from .openapi.models import MemberBody
 from .openapi.models import MetadataBody
 from .openapi.models import OfferBody
 from .openapi.models import OperatorSecretChange
+from .openapi.models import OpsAppNamesSetBody
+from .openapi.models import OpsBuildBody
 from .openapi.models import OpsClusterOwnerBody
+from .openapi.models import OpsDigestDifferenceBody
 from .openapi.models import OpsInstanceCapSetBody
+from .openapi.models import OpsJointAccountsSetBody
 from .openapi.models import OpsManagedPackageSetBody
 from .openapi.models import OpsOutboundBody
 from .openapi.models import OpsPackageInstallBody
@@ -402,6 +432,7 @@ from .openapi.models import PasskeyAddFinishBody
 from .openapi.models import PasskeyLabelBody
 from .openapi.models import PresencePublishBody
 from .openapi.models import ProofOnly
+from .openapi.models import PublicLinkBodiesBody
 from .openapi.models import PublicLinkCreateBody
 from .openapi.models import PublisherBody
 from .openapi.models import PublisherUpgradeBody
@@ -506,8 +537,21 @@ _APP_EGRESS = Operation(
     body="none",
     answer="json",
 )
+_EMBED_SITES_GET = Operation(
+    _embed_sites_get,
+    "embed_sites_get",
+    body="none",
+    answer="json",
+)
+_EMBED_SITES_SET = Operation(
+    _embed_sites_set,
+    "embed_sites_set",
+    body=EmbedSitesSetBody,
+    answer="json",
+    confirm=True,
+)
 _EXPORT_APP = Operation(
-    _export_app, "export_app", body=ExportAppBody, answer="bytes", confirm=True
+    _export_app, "export_app", body=AppExport, answer="bytes", confirm=True
 )
 _EXPORT_LOG = Operation(
     _export_log,
@@ -516,10 +560,7 @@ _EXPORT_LOG = Operation(
     answer="json",
 )
 _EXPORT_REF = Operation(
-    _export_ref,
-    "export_ref",
-    body="none",
-    answer="bytes",
+    _export_ref, "export_ref", body=AppExport, answer="bytes", confirm=True
 )
 _APP_GET = Operation(
     _app_get,
@@ -647,6 +688,13 @@ _PRESENCE_PUBLISH = Operation(
     "presence_publish",
     body=PresencePublishBody,
     answer="json",
+)
+_PUBLIC_LINK_BODIES = Operation(
+    _public_link_bodies,
+    "public_link_bodies",
+    body=PublicLinkBodiesBody,
+    answer="json",
+    confirm=True,
 )
 _PUBLIC_LINK_CREATE = Operation(
     _public_link_create,
@@ -1063,25 +1111,65 @@ class Apps(Group):
         """
         return self._run(_APP_EGRESS, (app,), {}, None)
 
-    def export_app(self, *, app, confirm=None):
-        """Export the whole app (`POST /apps/{app}/export`, `export_app`).
+    def embed_sites_get(self, *, app):
+        """The websites that may frame an instance's pages (`GET /apps/{app}/embed-sites`, `embed_sites_get`).
 
-        The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the files a run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.
+        For whoever manages the instance (its owner or an admin of its organization): the websites they named (`sites`, in the order given) and whether its organization allows embedding (`allowEmbedding`). A page is framed by one of them only where the release the instance runs marks it (`frontend.embed`) and only on the instance's route, `/app/{app}/{path}` of the package's frontend host.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend).
+
+        Args:
+            app: path
+
+        Returns: EmbedSites
+        """
+        return self._run(_EMBED_SITES_GET, (app,), {}, None)
+
+    def embed_sites_set(self, *, app, sites, confirm=None):
+        """Name the websites that may frame an instance's pages (`PUT /apps/{app}/embed-sites`, `embed_sites_set`).
+
+        The whole list, replacing the one before; empty: no website frames the instance. Each is an origin as `frontend.connect` writes one: `https://` and a lowercase DNS name of two labels or more, its leftmost label optionally `*` (every subdomain), with no port or path; at most 16 (a wildcard counts as one), none twice (`400 BAD_EMBED_SITE`, `400 TOO_MANY_EMBED_SITES`, before the step-up). The pages the instance's release marks (`frontend.embed`) are then served on its route, `/app/{app}/{path}` of the package's frontend host, with `frame-ancestors 'self'` and these websites, while its organization allows embedding (`allowEmbedding`). Whoever manages the instance (its owner or an admin of its organization); needs a cluster version that brings `embedSites`. `412` first.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
         Args:
             app: path
+            sites: body `sites`
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: EmbedSites
+        """
+        return self._run(
+            _EMBED_SITES_SET, (app,), {}, {"sites": sites}, confirm=confirm
+        )
+
+    def export_app(self, *, app, joint_account=UNSET, to=UNSET, confirm=None):
+        """Export the whole app (`POST /apps/{app}/export`, `export_app`).
+
+        The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app or whose copy is behind) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the files a run holds. A node that does not host the app answers `503`; one that cannot show within 2 s that it holds every write confirmed before the request answers `503 NOT_CAUGHT_UP`, and another replica may answer; `503` too from one that cannot show the caller still manages the app, and a stream already going stops when they no longer do. With `jointAccount`, a member exports for that joint account: the approval states who receives it (`to`, a member; the caller when left out), each member sends the same request naming the same `to` (`409 JOINT_APPROVALS_NEEDED` until enough did, and `needed: 0` for a member it is not for), and it streams once, to `to` alone: a stream cut short needs new approvals.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            app: path
+            joint_account: body `jointAccount`
+            to: body `to`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: File
         """
-        return self._run(_EXPORT_APP, (app,), {}, {}, confirm=confirm)
+        return self._run(
+            _EXPORT_APP,
+            (app,),
+            {},
+            {"jointAccount": joint_account, "to": to},
+            confirm=confirm,
+        )
 
     def export_log(self, *, app, cursor=UNSET, limit=UNSET):
         """An app's export log (`GET /apps/{app}/export/log`, `export_log`).
 
-        Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization.
+        Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization, and every member of a joint account that is either.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -1094,16 +1182,21 @@ class Apps(Group):
         """
         return self._run(_EXPORT_LOG, (app,), {"cursor": cursor, "limit": limit}, None)
 
-    def export_ref(self, *, app, reference):
+    def export_ref(
+        self, *, app, reference, joint_account=UNSET, to=UNSET, confirm=None
+    ):
         """Export one file of the app (`POST /apps/{app}/export/{reference}`, `export_ref`).
 
-        The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`).
+        The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). Where a joint account owns the organization, a member alone is `403`: its members export the file with `jointAccount`, as the whole app (`412`, then `409 JOINT_APPROVALS_NEEDED` until enough approved), to `to` alone, once.
 
-        **Who:** signed in (a session or an API key).
+        **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
         Args:
             app: path
             reference: path
+            joint_account: body `jointAccount`
+            to: body `to`
+            confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: File
         """
@@ -1114,7 +1207,8 @@ class Apps(Group):
                 reference,
             ),
             {},
-            None,
+            {"jointAccount": joint_account, "to": to},
+            confirm=confirm,
         )
 
     def get(self, *, app):
@@ -1520,7 +1614,7 @@ class Apps(Group):
     def presence_get(self, *, app):
         """Who is present (`GET /apps/{app}/presence`, `presence_get`).
 
-        One entry per present device (a session's passkey, or an API key): its account, device and state (hex).
+        One entry per present device (a session's passkey, or an API key): its account, device and state (hex). A visitor through one of the instance's public links, where its release declares `visitors.presence`, sees only the members' entries addressed to it (`403 VISITOR_ONLY` where the release does not, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings `visitorPresence`); each request takes one of the link's `ratePerMinute` (`429 TOO_MANY_VISITS`).
 
         **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -1531,10 +1625,10 @@ class Apps(Group):
         """
         return self._run(_PRESENCE_GET, (app,), {}, None)
 
-    def presence_publish(self, *, app, seq, state=UNSET):
+    def presence_publish(self, *, app, seq, state=UNSET, to=UNSET):
         """Publish presence (`POST /apps/{app}/presence`, `presence_publish`).
 
-        The caller's presence state (hex), in sequence; not logged. A `null` (or absent) `state` retracts it.
+        The caller's presence state (hex), in sequence; not logged. A `null` (or absent) `state` retracts it. A member's `to` (at most 16 visitor keys, 64 lowercase hex) addresses the entry to those visitors too, once the cluster version brings `visitorPresence` (`409 FEATURE_NOT_ACTIVE` before). A visitor through one of the instance's public links publishes as `(visitor:<key>, link:<link>)`, where the release declares `visitors.presence`: members see it, no visitor does, and it addresses no one (`400 BAD_REQUEST` with `to`).
 
         **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -1542,17 +1636,53 @@ class Apps(Group):
             app: path
             seq: body `seq`
             state: body `state`
+            to: body `to`
 
         Returns: PresencePublishResponse200
         """
-        return self._run(_PRESENCE_PUBLISH, (app,), {}, {"seq": seq, "state": state})
+        return self._run(
+            _PRESENCE_PUBLISH, (app,), {}, {"seq": seq, "state": state, "to": to}
+        )
+
+    def public_link_bodies(self, *, app, link, max_body_bytes, confirm=None):
+        """Set the bodies a public link takes (`POST /apps/{app}/public-links/{link}`, `public_link_bodies`).
+
+        `maxBodyBytes` (0 to 16 MiB; 0: none) is the largest byte body one visitor's call may send through the link, to a method that takes visitors' bodies in a release that declares `visitors.bodies`. Whoever may change the instance's access; needs a cluster version that brings `visitorBodies`. The link keeps its other terms. `412` first.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            app: path
+            link: path
+            max_body_bytes: body `maxBodyBytes`
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: PublicLinkBodiesResponse200
+        """
+        return self._run(
+            _PUBLIC_LINK_BODIES,
+            (
+                app,
+                link,
+            ),
+            {},
+            {"maxBodyBytes": max_body_bytes},
+            confirm=confirm,
+        )
 
     def public_link_create(
-        self, *, app, label=UNSET, expires_at=UNSET, rate_per_minute=UNSET, confirm=None
+        self,
+        *,
+        app,
+        label=UNSET,
+        expires_at=UNSET,
+        rate_per_minute=UNSET,
+        max_body_bytes=UNSET,
+        confirm=None,
     ):
         """Make a public link of an instance (`POST /apps/{app}/public-links`, `public_link_create`).
 
-        A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor (`Caller::Visitor { link, key }`), whatever its access: send `Authorization: Bearer vis1.<token>.<visitor key>.<at>.<signature>`, the visitor's own Ed25519 key (64 hex) signing `"calimero.visitor.v1\\0" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's clock. Whoever may change the instance's access, while its organization allows public links (`409 PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node; `expiresAt` (Unix seconds) is optional. The token is answered once; the log keeps only its public key (`link`). At most 16 per instance. `412` first;
+        A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor (`Caller::Visitor { link, key }`), whatever its access: send `Authorization: Bearer vis1.<token>.<visitor key>.<at>.<signature>`, the visitor's own Ed25519 key (64 hex) signing `"calimero.visitor.v1\\0" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's clock. Whoever may change the instance's access, while its organization allows public links (`409 PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node; `expiresAt` (Unix seconds) is optional. `maxBodyBytes` (default 0, at most 16 MiB) is the largest byte body one visitor's call may send through it, to a method that takes visitors' bodies in a release that declares `visitors.bodies`; more than 0 needs a cluster version that brings `visitorBodies` (`409 FEATURE_NOT_ACTIVE`). The token is answered once; the log keeps only its public key (`link`). At most 16 per instance. `412` first;
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -1561,6 +1691,7 @@ class Apps(Group):
             label: body `label`
             expires_at: body `expiresAt`
             rate_per_minute: body `ratePerMinute`
+            max_body_bytes: body `maxBodyBytes`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: PublicLinkMade
@@ -1569,7 +1700,12 @@ class Apps(Group):
             _PUBLIC_LINK_CREATE,
             (app,),
             {},
-            {"label": label, "expiresAt": expires_at, "ratePerMinute": rate_per_minute},
+            {
+                "label": label,
+                "expiresAt": expires_at,
+                "ratePerMinute": rate_per_minute,
+                "maxBodyBytes": max_body_bytes,
+            },
             confirm=confirm,
         )
 
@@ -1777,21 +1913,28 @@ class Apps(Group):
         """
         return self._run(_APP_STORAGE, (app,), {}, None)
 
-    def transfer(self, *, app, to, confirm=None):
+    def transfer(self, *, app, to, joint_account=UNSET, confirm=None):
         """Hand an app to another account (`POST /apps/{app}/transfer`, `app_transfer`).
 
-        The owner (for an organization's app, while a member and in the app's team), or an organization admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for). Answers `null`.
+        The owner (for an organization's app, while a member and in the app's team), or an organization admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for). With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then). A joint account takes an app only in an organization it owns. Answers `null`.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
         Args:
             app: path
             to: body `to`
+            joint_account: body `jointAccount`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: None
         """
-        return self._run(_APP_TRANSFER, (app,), {}, {"to": to}, confirm=confirm)
+        return self._run(
+            _APP_TRANSFER,
+            (app,),
+            {},
+            {"to": to, "jointAccount": joint_account},
+            confirm=confirm,
+        )
 
     def undelegate(self, *, app, target):
         """Take back what an app may do on another as you (`DELETE /apps/{app}/delegations/{target}`, `app_undelegate`).
@@ -1816,25 +1959,38 @@ class Apps(Group):
             None,
         )
 
-    def undo(self, *, app, confirm=None):
+    def undo(
+        self, *, app, without_kept_state=UNSET, use_backup_secrets=UNSET, confirm=None
+    ):
         """Undo an app's last upgrade (`POST /apps/{app}/undo`, `app_undo`).
 
-        An owner or admin of the app's organization, within a week of the upgrade (judged on the logged times), with a step-up over `<app> / __undo_upgrade / { apps: { <app>: { to, bundle, from, restorePoint } } }`. The app, and the members its unit's upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point's state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost (`apps[].lostWrites`, as `GET` showed it). Answers once each group takes calls again, or after a minute with `restored: false` (calls answer `409 APP_RESTORING` meanwhile; sending the undo again seeds it again). `409 NO_RESTORE_POINT`, `UNDO_WINDOW_PASSED`, `UNDO_STALE` (the app moved on), `UNDO_RELEASE_GONE` (the release it would return to is no longer installed), `UNDO_NOT_AS_NAMED` (a member its unit's run moved: undo its instance), `RESTORE_POINT_UNAVAILABLE` (its node does not answer), each before the step-up. A pinned instance (its record's `lineage`) goes back only to a release of its own package and publisher, an older one included: `409 OUTSIDE_LINEAGE`, before the step-up.
+        An owner or admin of the app's organization, within a week of the upgrade (judged on the logged times), with a step-up over `<app> / __undo_upgrade / { apps: { <app>: { to, bundle, from, restorePoint } } }`. The app, and the members its unit's upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point's state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost to them (`apps[].lostWrites`, as `GET` showed it); their newest state is kept first (`kept`), and where it cannot be, `409 NEWEST_STATE_NOT_KEPT` and nothing is undone, unless `withoutKeptState` gives it up. Each app keeps the secret values it had when the undo started; where its group does not confirm them, `409 PRESENT_SECRETS_UNREACHABLE` and nothing is undone, unless `useBackupSecrets` (in the step-up's arguments too, as `useBackupSecrets: true`, only then) takes the restore point's (only from the cluster version of `presentSecrets` on: `409 FEATURE_NOT_ACTIVE` below it). Answers once each group takes calls again, or after a minute with `restored: false` (calls answer `409 APP_RESTORING` meanwhile; sending the undo again seeds it again), or at once with `overtaken: true` when a later undo or restore gave an app another group. `409 NO_RESTORE_POINT`, `UNDO_WINDOW_PASSED`, `UNDO_STALE` (the app moved on), `UNDO_RELEASE_GONE` (the release it would return to is no longer installed), `UNDO_NOT_AS_NAMED` (a member its unit's run moved: undo its instance), `RESTORE_POINT_UNAVAILABLE` (its node does not answer, is still reading the files after 20 s (it goes on: try again), or found one missing, or the upgrade changed the compute component and kept no file: upgrade the app to another release), each before the step-up. A pinned instance (its record's `lineage`) goes back only to a release of its own package and publisher, an older one included: `409 OUTSIDE_LINEAGE`, before the step-up.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
         Args:
             app: path
+            without_kept_state: body `withoutKeptState`
+            use_backup_secrets: body `useBackupSecrets`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: UndoDone
         """
-        return self._run(_APP_UNDO, (app,), {}, {}, confirm=confirm)
+        return self._run(
+            _APP_UNDO,
+            (app,),
+            {},
+            {
+                "withoutKeptState": without_kept_state,
+                "useBackupSecrets": use_backup_secrets,
+            },
+            confirm=confirm,
+        )
 
     def undo_view(self, *, app):
         """The upgrade an app may undo (`GET /apps/{app}/undo`, `app_undo_view`).
 
-        `apps` is the app and at most `MAX_USES` (16) members, so not paged. For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
+        `apps` is the app and at most `MAX_USES` (16) members, so not paged. For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering, and no check having found a file of it missing); else `reason` says why. It reads no file: each app's `files` says how far the check is that an undo starts, and only `checked` that all are there. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo may lose: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
 
         **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -1894,11 +2050,13 @@ class Apps(Group):
         service=UNSET,
         migrate=UNSET,
         move_lineage=UNSET,
+        without_restore_point=UNSET,
+        joint_account=UNSET,
         confirm=None,
     ):
         """Upgrade an app instance (`POST /apps/{app}/upgrade`, `app_upgrade`).
 
-        To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
+        To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`). A restore point is taken first, the week's way back (`POST /apps/{app}/undo`); where none can be, `503 RESTORE_POINT_NOT_TAKEN` and nothing ran, unless `withoutRestorePoint` says to go on without one. With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then).
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -1910,6 +2068,8 @@ class Apps(Group):
             service: body `service`
             migrate: body `migrate`
             move_lineage: body `moveLineage`
+            without_restore_point: body `withoutRestorePoint`
+            joint_account: body `jointAccount`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: UpgradeApplied
@@ -1925,11 +2085,13 @@ class Apps(Group):
                 "service": service,
                 "migrate": migrate,
                 "moveLineage": move_lineage,
+                "withoutRestorePoint": without_restore_point,
+                "jointAccount": joint_account,
             },
             confirm=confirm,
         )
 
-    def upgrade_unit(self, *, app, version, confirm=None):
+    def upgrade_unit(self, *, app, version, without_restore_point=UNSET, confirm=None):
         """Upgrade an app and the apps it created, in one consent (`POST /apps/{app}/upgrade-unit`, `app_upgrade_unit`).
 
         An instance with apps of its own (`links`), or whose target release creates some: it moves to `version` of its package, and each member the target release's `uses` gives a release other than the one it runs moves to that release (its lock's, else the newest installed one inside the range), all under one step-up over `{ app, package, version, targets, adds }`. Each member the target release creates that the instance lacks (`adds`) is created and linked first, with organization access only, after every one of them and what each creates in turn was judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; placement, `409 RELEASE_DEADLINE`, `409 RUNTIME_TOO_OLD`). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the instance stays on its release, and a retry creates only those still missing (`409 FEATURE_NOT_ACTIVE` before every node supports it). Answers the run (`GET /orgs/{org}/upgrades/{run}` follows it); each app is upgraded on its own as an organization's run does. `400 NOT_A_UNIT` for an app with no members whose target release creates none. A version the caller may not use answers as one that is not installed, as `POST /apps` installs one (`404 NOT_FOUND`, `400 NO_REGISTRY`), and for an instance from a deployment anything but its offer that still serves `409 OUTSIDE_DEPLOYMENT`, before anything of it is read.
@@ -1939,12 +2101,17 @@ class Apps(Group):
         Args:
             app: path
             version: body `version`
+            without_restore_point: body `withoutRestorePoint`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: UpgradeRunPage
         """
         return self._run(
-            _APP_UPGRADE_UNIT, (app,), {}, {"version": version}, confirm=confirm
+            _APP_UPGRADE_UNIT,
+            (app,),
+            {},
+            {"version": version, "withoutRestorePoint": without_restore_point},
+            confirm=confirm,
         )
 
     def usage(self, *, app):
@@ -2144,6 +2311,28 @@ _CHANGE_FINISH = Operation(
     "change_finish",
     body=ChangeFinishBody,
     answer="json",
+)
+_JOINT_ACCEPT = Operation(
+    _joint_accept, "joint_accept", body=ConfirmOnly, answer="json", confirm=True
+)
+_JOINT_APPROVE = Operation(
+    _joint_approve, "joint_approve", body=JointApproveBody, answer="json", confirm=True
+)
+_JOINT_CREATE = Operation(
+    _joint_create, "joint_create", body=JointCreateBody, answer="json", confirm=True
+)
+_JOINT_LIST = Operation(
+    _joint_list,
+    "joint_list",
+    body="none",
+    answer="json",
+)
+_JOINT_WITHDRAW = Operation(
+    _joint_withdraw,
+    "joint_withdraw",
+    body=JointWithdrawBody,
+    answer="json",
+    confirm=True,
 )
 _LOGIN_BEGIN = Operation(
     _login_begin, "login_begin", body=LoginBeginBody, answer="json", once=True
@@ -2411,6 +2600,8 @@ class Auth(Group):
         *,
         label=UNSET,
         apps=UNSET,
+        package=UNSET,
+        org=UNSET,
         methods=UNSET,
         read_only=UNSET,
         allow_confirm=UNSET,
@@ -2421,13 +2612,15 @@ class Auth(Group):
     ):
         """Make an API key (`POST /auth/apikeys`, `apikey_create`).
 
-        Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`; `upgrades` makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with `upgrades`) names confirm call methods of the key's own `apps` that the same passkey approves, each naming the new key: every string argument exactly `key:$key` is written `key:<keyId>` (a follow-up without one is `400 BAD_FOLLOW_UP`), the consent and the system log state each call's arguments only by hash (`argsHash`: SHA-256 of a 16-byte salt, then the arguments as the `412` echoes them, keys sorted by UTF-8 bytes, in compact JSON), the `412` details list them so (`then`), and the retry runs them in order before making the key; the first that fails answers `422 FOLLOW_UP_FAILED` (`details: { index, app, method, error, applied }`) and no key is made. A key write that fails after follow-ups ran adds `applied` and `keyWrite` (`refused`, or `unknown` when it may still land: list the keys and revoke it if unwanted) to its error's `details`. `412` first. The key is shown once.
+        Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`. `package` makes a package key, scoped to an app rather than to some of its instances: it reaches every instance of that package the account reaches, those made later included, and creates more of them (`POST /apps`, unless read-only or scoped to `methods`); with `org`, only in that organization. `package` goes with neither `apps` nor `upgrades`, and `org` only with `package` (`400 BAD_PACKAGE_KEY`); a package the account cannot use and an organization it is not in are `404`; until every node runs a release that keeps the limit it is `409 FEATURE_NOT_ACTIVE`. `upgrades` makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with `upgrades`) names confirm call methods of the key's own `apps` that the same passkey approves, each naming the new key: every string argument exactly `key:$key` is written `key:<keyId>` (a follow-up without one is `400 BAD_FOLLOW_UP`), the consent and the system log state each call's arguments only by hash (`argsHash`: SHA-256 of a 16-byte salt, then the arguments as the `412` echoes them, keys sorted by UTF-8 bytes, in compact JSON), the `412` details list them so (`then`), and the retry runs them in order before making the key; the first that fails answers `422 FOLLOW_UP_FAILED` (`details: { index, app, method, error, applied }`) and no key is made. A key write that fails after follow-ups ran adds `applied` and `keyWrite` (`refused`, or `unknown` when it may still land: list the keys and revoke it if unwanted) to its error's `details`. `412` first. The key is shown once.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
         Args:
             label: body `label`
             apps: body `apps`
+            package: body `package`
+            org: body `org`
             methods: body `methods`
             read_only: body `readOnly`
             allow_confirm: body `allowConfirm`
@@ -2445,6 +2638,8 @@ class Auth(Group):
             {
                 "label": label,
                 "apps": apps,
+                "package": package,
+                "org": org,
                 "methods": methods,
                 "readOnly": read_only,
                 "allowConfirm": allow_confirm,
@@ -2510,16 +2705,102 @@ class Auth(Group):
         """
         return self._run(_CHANGE_FINISH, (), {}, {"change": change})
 
-    def login_begin(self, *, origin=UNSET, holder_key=UNSET, then=UNSET):
+    def joint_accept(self, *, account, confirm=None):
+        """Accept a joint account (`POST /joint-accounts/{account}/accept`, `joint_accept`).
+
+        As one of its members, with a passkey over its name, members and threshold (`412` first).
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            account: path
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: JointAcceptResponse200
+        """
+        return self._run(_JOINT_ACCEPT, (account,), {}, {}, confirm=confirm)
+
+    def joint_approve(self, *, account, action, confirm=None):
+        """Approve a waiting action (`POST /joint-accounts/{account}/approve`, `joint_approve`).
+
+        As a member of the joint account, the action `GET /joint-accounts` lists with this `id`: with your passkey (`412` first). It records the approval and carries nothing out: once `needed` is 0, the request that proposed the action goes through when a member sends it again. `404` when the action was done or expired.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            account: path
+            action: body `action`
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: JointApprovals
+        """
+        return self._run(
+            _JOINT_APPROVE, (account,), {}, {"action": action}, confirm=confirm
+        )
+
+    def joint_create(self, *, name, members, threshold=UNSET, confirm=None):
+        """Make a joint account (`POST /joint-accounts`, `joint_create`).
+
+        An account 2 to 10 accounts hold together (`members`, you among them), which acts only when `threshold` of them (all when left out, at least 2) approve the same action with their own passkeys. Nobody signs in to it, and its members and threshold never change. It holds and does nothing until every other member accepts it. `412` first. `400 REJECTED` where the operator upgrades the cluster's apps; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            name: body `name`
+            members: body `members`
+            threshold: body `threshold`
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: JointAccountMade
+        """
+        return self._run(
+            _JOINT_CREATE,
+            (),
+            {},
+            {"name": name, "members": members, "threshold": threshold},
+            confirm=confirm,
+        )
+
+    def joint_list(self):
+        """Your joint accounts (`GET /joint-accounts`, `joint_list`).
+
+        Each joint account you are a member of: its members and whether each accepted, how many must approve (`threshold`), and the actions waiting on them, with who approved each. An action done or expired may stay listed until the next approval.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend).
+
+        Returns: JointAccounts
+        """
+        return self._run(_JOINT_LIST, (), {}, None)
+
+    def joint_withdraw(self, *, account, action, confirm=None):
+        """Take back your approval (`POST /joint-accounts/{account}/withdraw`, `joint_withdraw`).
+
+        Of the action `GET /joint-accounts` lists with this `id`, with your passkey (`412` first); an action nobody approves any more disappears. It may not stop one that already has enough approvals. `404` when you have no approval of it.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            account: path
+            action: body `action`
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: JointWithdrawResponse200
+        """
+        return self._run(
+            _JOINT_WITHDRAW, (account,), {}, {"action": action}, confirm=confirm
+        )
+
+    def login_begin(self, *, origin=UNSET, holder_key=UNSET, opens=UNSET, then=UNSET):
         """Start a sign-in (`POST /auth/passkey/login/begin`, `login_begin`).
 
-        A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+        A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `opens` (with `holderKey` only, at most 32) names the packages that session may open in the same browser without the passkey again (`POST /account/requests/{request}/open`): the challenge states them. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
 
         **Who:** anyone.
 
         Args:
             origin: body `origin`
             holder_key: body `holderKey`
+            opens: body `opens`
             then: body `then`
 
         Returns: PasskeyChallenge
@@ -2528,7 +2809,7 @@ class Auth(Group):
             _LOGIN_BEGIN,
             (),
             {},
-            {"origin": origin, "holderKey": holder_key, "then": then},
+            {"origin": origin, "holderKey": holder_key, "opens": opens, "then": then},
         )
 
     def login_finish(self, *, challenge_id, assertion):
@@ -2666,16 +2947,17 @@ class Auth(Group):
         """
         return self._run(_RECOVERY_REMOVE, (), {}, {}, confirm=confirm)
 
-    def refresh(self, *, refresh_token, holder_proof=UNSET):
+    def refresh(self, *, refresh_token, holder_proof=UNSET, opens=UNSET):
         """Refresh a session (`POST /auth/refresh`, `refresh`).
 
-        A new session and the refresh token to use next (the same one until it is an hour old). A reused, superseded token ends the sessions it opened. A token bound to a holder key needs `holderProof`: `signature` (base64url, the 64-byte `r ‖ s` of ECDSA P-256 with SHA-256) by that key over `"calimero.refresh-holder.v1\\0" ‖ b64url(SHA-256(refreshToken)) ‖ "\\0" ‖ at ‖ "\\0"`, `at` being Unix seconds within 120 of the node's clock; `401 HOLDER_PROOF_REQUIRED` without it, `401 BAD_HOLDER_PROOF` when it does not verify. Neither spends the token. A superseded token bound to a holder key ends its sessions only with that key's `holderProof` for it, so a copy without one is refused the same way and ends nothing.
+        A new session and the refresh token to use next (the same one until it is an hour old). A reused, superseded token ends the sessions it opened. A token bound to a holder key needs `holderProof`: `signature` (base64url, the 64-byte `r ‖ s` of ECDSA P-256 with SHA-256) by that key over `"calimero.refresh-holder.v1\\0" ‖ b64url(SHA-256(refreshToken)) ‖ "\\0" ‖ at ‖ "\\0"`, `at` being Unix seconds within 120 of the node's clock; `401 HOLDER_PROOF_REQUIRED` without it, `401 BAD_HOLDER_PROOF` when it does not verify. Neither spends the token. A superseded token bound to a holder key ends its sessions only with that key's `holderProof` for it, so a copy without one is refused the same way and ends nothing. `opens` keeps only the packages it names of those the session may open (`login/begin { opens }`), for good; absent, all of them.
 
         **Who:** anyone.
 
         Args:
             refresh_token: body `refreshToken`
             holder_proof: body `holderProof`
+            opens: body `opens`
 
         Returns: Session
         """
@@ -2683,7 +2965,11 @@ class Auth(Group):
             _REFRESH,
             (),
             {},
-            {"refreshToken": refresh_token, "holderProof": holder_proof},
+            {
+                "refreshToken": refresh_token,
+                "holderProof": holder_proof,
+                "opens": opens,
+            },
         )
 
     def register_begin(
@@ -2818,6 +3104,7 @@ _CONSENT_PAGE_CREATE = Operation(
         ConsentPageCreateBodyType22,
         ConsentPageCreateBodyType23,
         ConsentPageCreateBodyType24,
+        ConsentPageCreateBodyType25,
         ConsentPageCreateBodyType3,
         ConsentPageCreateBodyType4,
         ConsentPageCreateBodyType5,
@@ -2842,12 +3129,12 @@ class Consent(Group):
     def page_create(self, *, body):
         """Ask the account's owner to approve (`POST /consent/requests`, `consent_page_create`).
 
-        From an app's frontend: an instance of a release or a deployment's offer (`install`: the install sheet, what gets created, where data can go and that updates wait for an approval; `outcome` names the `appId` and its `links`), an update policy (`updatePolicy`, an owner or admin of the organization), the node's updates page (`updates`, at `/updates/{request}`: the person unlocks it with their passkey, then it lists the updates waiting across the apps they approve and their organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new organization, a new invite or joining with one, leaving an organization, a member's removal, role, teams or capabilities, an invite's revocation, an organization's name, its deletion, defaults or all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates page reads root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
+        From an app's frontend: an instance of a release or a deployment's offer (`install`: the install sheet, what gets created, where data can go and that updates wait for an approval; `outcome` names the `appId` and its `links`), an update policy (`updatePolicy`, an owner or admin of the organization), the node's updates page (`updates`, at `/updates/{request}`: the person unlocks it with their passkey, then it lists the updates waiting across the apps they approve and their organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new organization, a new invite or joining with one, leaving an organization, a member's removal, role, teams or capabilities, an invite's revocation, an organization's name, its deletion, apps added to it (`addApps`, an admin's, of any packages the person may use, for an organization that has app teams: one approval gives each package its app team), defaults or all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates page reads root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
 
         **Who:** a passkey session (an API key is refused).
 
         Args:
-            body: the body, one of ConsentPageCreateBodyType0, ConsentPageCreateBodyType1, ConsentPageCreateBodyType10, ConsentPageCreateBodyType11, ConsentPageCreateBodyType12, ConsentPageCreateBodyType13, ConsentPageCreateBodyType14, ConsentPageCreateBodyType15, ConsentPageCreateBodyType16, ConsentPageCreateBodyType17, ConsentPageCreateBodyType18, ConsentPageCreateBodyType19, ConsentPageCreateBodyType2, ConsentPageCreateBodyType20, ConsentPageCreateBodyType21, ConsentPageCreateBodyType22, ConsentPageCreateBodyType23, ConsentPageCreateBodyType24, ConsentPageCreateBodyType3, ConsentPageCreateBodyType4, ConsentPageCreateBodyType5, ConsentPageCreateBodyType6, ConsentPageCreateBodyType7, ConsentPageCreateBodyType8, ConsentPageCreateBodyType9
+            body: the body, one of ConsentPageCreateBodyType0, ConsentPageCreateBodyType1, ConsentPageCreateBodyType10, ConsentPageCreateBodyType11, ConsentPageCreateBodyType12, ConsentPageCreateBodyType13, ConsentPageCreateBodyType14, ConsentPageCreateBodyType15, ConsentPageCreateBodyType16, ConsentPageCreateBodyType17, ConsentPageCreateBodyType18, ConsentPageCreateBodyType19, ConsentPageCreateBodyType2, ConsentPageCreateBodyType20, ConsentPageCreateBodyType21, ConsentPageCreateBodyType22, ConsentPageCreateBodyType23, ConsentPageCreateBodyType24, ConsentPageCreateBodyType25, ConsentPageCreateBodyType3, ConsentPageCreateBodyType4, ConsentPageCreateBodyType5, ConsentPageCreateBodyType6, ConsentPageCreateBodyType7, ConsentPageCreateBodyType8, ConsentPageCreateBodyType9
 
         Returns: ConsentRequestMade
         """
@@ -2856,7 +3143,7 @@ class Consent(Group):
     def page_result(self, *, request):
         """What became of a consent request (`GET /consent/{request}/result`, `consent_page_result`).
 
-        `decidedAt` (Unix seconds) is `null` while it is pending. `outcome`, once approved, is what the approval made: `{ orgId }` for `createOrg` (with `teamId`, the asking app's own team the organization starts with, when an app's frontend asked on a cluster that makes it), `{ token }` for `createInvite`, `{ org }` for `acceptInvite`, `{ orgId, name }` for `renameOrg`, `{ apps }` (the apps deleted) for `deleteOrg`; absent for the other kinds.
+        `decidedAt` (Unix seconds) is `null` while it is pending. `outcome`, once approved, is what the approval made: `{ orgId }` for `createOrg` (with `teamId`, the asking app's own team the organization starts with, when an app's frontend asked on a cluster that makes it), `{ token }` for `createInvite`, `{ org }` for `acceptInvite`, `{ orgId, name }` for `renameOrg`, `{ apps }` (the apps deleted) for `deleteOrg`, `{ mode, teams }` (what `POST /orgs/{org}/app-teams` answers) for `addApps`; absent for the other kinds.
 
         **Who:** a passkey session (an API key is refused).
 
@@ -2872,6 +3159,12 @@ _ACCOUNT_PAGE_CREATE = Operation(
     _account_page_create,
     "account_page_create",
     body=AccountPageCreateBody,
+    answer="json",
+)
+_ACCOUNT_PAGE_OPEN_APP = Operation(
+    _account_page_open_app,
+    "account_page_open_app",
+    body=AccountPageOpenAppBody,
     answer="json",
 )
 _DEPLOYMENT_CREATE = Operation(
@@ -3028,10 +3321,11 @@ class Deployments(Group):
         invite=UNSET,
         name=UNSET,
         deployment=UNSET,
+        opens=UNSET,
     ):
         """Send a person to the account page (`POST /account/requests`, `account_page_create`).
 
-        An app's page, with no session, asks the node to sign its user up (`signUp`) or in (`signIn`) on the node's own account page (`url`, at `/account/{request}`), where the passkey is made or used under the cluster's rp-id and held to no site, so it also approves on the consent page. `returnTo` must be an origin the cluster serves `package` on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (`400 RETURN_TO_NOT_ALLOWED`). `holderKey` (base64url of an uncompressed P-256 point, the app's non-extractable key) binds the session the page opens, which is bound to `package` (and to `returnTo`'s origin when it is a registered one), as a sign-in on the app's own page is. `sealKey` (the same shape, a one-time key) is what the page seals the answer to: it sends the person to `returnTo#state={requestId}&box={sealed}`, where `sealed` is `base64url(epk ‖ iv ‖ ciphertext)` of `{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }`, ECDH P-256, HKDF-SHA256 (empty salt, info `calimero.account-page.v1`), AES-256-GCM with the request id as additional data; a cancel sends `returnTo#state={requestId}&cancelled=1`. A sign-up is judged by the cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403 SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with. `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). The request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
+        An app's page, with no session, asks the node to sign its user up (`signUp`) or in (`signIn`) on the node's own account page (`url`, at `/account/{request}`), where the passkey is made or used under the cluster's rp-id and held to no site, so it also approves on the consent page. `returnTo` must be an origin the cluster serves `package` on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (`400 RETURN_TO_NOT_ALLOWED`). `holderKey` (base64url of an uncompressed P-256 point, the app's non-extractable key) binds the session the page opens, which is bound to `package` (and to `returnTo`'s origin when it is a registered one), as a sign-in on the app's own page is. `sealKey` (the same shape, a one-time key) is what the page seals the answer to: it sends the person to `returnTo#state={requestId}&box={sealed}`, where `sealed` is `base64url(epk ‖ iv ‖ ciphertext)` of `{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }`, ECDH P-256, HKDF-SHA256 (empty salt, info `calimero.account-page.v1`), AES-256-GCM with the request id as additional data; a cancel sends `returnTo#state={requestId}&cancelled=1`. A sign-up is judged by the cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403 SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with. `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). `opens` names the packages the session may open, as on `login/begin`. The request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
 
         **Who:** anyone.
 
@@ -3044,6 +3338,7 @@ class Deployments(Group):
             invite: body `invite`
             name: body `name`
             deployment: body `deployment`
+            opens: body `opens`
 
         Returns: AccountRequestMade
         """
@@ -3060,7 +3355,29 @@ class Deployments(Group):
                 "invite": invite,
                 "name": name,
                 "deployment": deployment,
+                "opens": opens,
             },
+        )
+
+    def account_page_open_app(self, *, request, refresh_token, holder_proof=UNSET):
+        """Open an app from a session that may (`POST /account/requests/{request}/open`, `account_page_open_app`).
+
+        Signs the person in to the app of a `signIn` account request with no page and no passkey, for a session whose passkey approved it (`login/begin { opens }`): `refreshToken` is that session's, with its `holderProof` as on `/auth/refresh`, and it is not spent (a superseded one is `401`: refresh first). Answers `redirect`, the request's `returnTo` with the app's session sealed to the app's `sealKey` in its fragment, as the account page answers, so whoever made the request reads that. The app's session is bound to its package and its own holder key and belongs to the same browser session: signing out, or removing the passkey, ends both. `403 APP_NOT_APPROVED`: the passkey did not approve the package, another publisher signs it, or the passkey was made for another site; the app then signs in itself. Any node takes it. The request is used up unless this refuses the session first, or it names no sign-in request.
+
+        **Who:** anyone.
+
+        Args:
+            request: path
+            refresh_token: body `refreshToken`
+            holder_proof: body `holderProof`
+
+        Returns: AccountRequestOpened
+        """
+        return self._run(
+            _ACCOUNT_PAGE_OPEN_APP,
+            (request,),
+            {},
+            {"refreshToken": refresh_token, "holderProof": holder_proof},
         )
 
     def create(self, *, name, owner, confirm=None):
@@ -3471,6 +3788,19 @@ class Deployments(Group):
         )
 
 
+_OPS_APP_NAMES_GET = Operation(
+    _ops_app_names_get,
+    "ops_app_names_get",
+    body="none",
+    answer="json",
+)
+_OPS_APP_NAMES_SET = Operation(
+    _ops_app_names_set,
+    "ops_app_names_set",
+    body=OpsAppNamesSetBody,
+    answer="json",
+    operator=True,
+)
 _OPS_APPS = Operation(
     _ops_apps,
     "ops_apps",
@@ -3486,6 +3816,18 @@ _OPS_BACKUP = Operation(
 _OPS_BACKUP_KEY = Operation(
     _ops_backup_key,
     "ops_backup_key",
+    body="none",
+    answer="json",
+)
+_OPS_BUILD = Operation(
+    _ops_build,
+    "ops_build",
+    body=OpsBuildBody,
+    answer="json",
+)
+_OPS_BUILD_STATUS = Operation(
+    _ops_build_status,
+    "ops_build_status",
     body="none",
     answer="json",
 )
@@ -3536,6 +3878,22 @@ _OPS_DEPLOYMENTS_GRANTED = Operation(
     answer="json",
     operator=True,
 )
+_OPS_DIFFERENCES = Operation(
+    _ops_differences,
+    "ops_differences",
+    body="none",
+    answer="json",
+)
+_OPS_DIGEST_DIFFERENCE = Operation(
+    _ops_digest_difference,
+    "ops_digest_difference",
+    body=OpsDigestDifferenceBody,
+    answer="json",
+    operator=True,
+)
+_OPS_DRAIN_NODE = Operation(
+    _ops_drain_node, "ops_drain_node", body=ProofOnly, answer="json", operator=True
+)
 _OPS_GROUPS = Operation(
     _ops_groups,
     "ops_groups",
@@ -3560,6 +3918,19 @@ _OPS_JOB_NODE_ATTESTATION = Operation(
     "ops_job_node_attestation",
     body="none",
     answer="json",
+)
+_OPS_JOINT_ACCOUNTS_GET = Operation(
+    _ops_joint_accounts_get,
+    "ops_joint_accounts_get",
+    body="none",
+    answer="json",
+)
+_OPS_JOINT_ACCOUNTS_SET = Operation(
+    _ops_joint_accounts_set,
+    "ops_joint_accounts_set",
+    body=OpsJointAccountsSetBody,
+    answer="json",
+    operator=True,
 )
 _OPS_MANAGED_PACKAGE_SET = Operation(
     _ops_managed_package_set,
@@ -3849,6 +4220,34 @@ _OPS_UPGRADE = Operation(
 class Ops(Group):
     """`client.ops`: the operations core's document groups as `ops`."""
 
+    def app_names_get(self):
+        """The names packages are served at (`GET /ops/app-names`, `ops_app_names_get`).
+
+        On fresh state. At most 64, so not paged.
+
+        **Who:** the ops token.
+
+        Returns: AppNames
+        """
+        return self._run(_OPS_APP_NAMES_GET, (), {}, None)
+
+    def app_names_set(self, *, names, operator_proof=None):
+        """Set the names packages are served at (`PUT /ops/app-names`, `ops_app_names_set`).
+
+        Every name at once: `{name}.{apps domain}` serves its package's frontend, and a name left out is gone. A name is lowercase letters, digits and inner hyphens, at most 63 characters and not 52; the package need not be installed yet (its name answers `404` until it is). Signed over `cluster / __app_names / { names }`; `400 REJECTED` for a name that is none of these or past 64 names; `400 NOT_SERVING` on a cluster that serves no frontends; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.
+
+        **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+
+        Args:
+            names: body `names`
+            operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
+
+        Returns: AppNames
+        """
+        return self._run(
+            _OPS_APP_NAMES_SET, (), {}, {"names": names}, operator_proof=operator_proof
+        )
+
     def apps(self, *, cursor=UNSET, limit=UNSET):
         """What each app runs (`GET /ops/apps`, `ops_apps`).
 
@@ -3867,7 +4266,7 @@ class Ops(Group):
     def backup(self, *, all_=UNSET):
         """Snapshot the apps this node leads (`POST /ops/backup`, `ops_backup`).
 
-        Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name the groups it backed up, the ones the node stopped holding while it ran (skipped, not an error) and the ones backed up from a snapshot behind what the node applied. Any other group's failure fails the backup.
+        Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name the groups it backed up, the ones the node stopped holding or leading while it ran, holds nothing of yet, or left to their leader, which answered while this node's copy was behind (skipped, not an error), and the ones backed up from a snapshot behind what the node applied. It answers once the states are written: `filesWaiting` counts the pieces of files the node's next passes have yet to copy. Any other group's failure fails the backup. One asked for while an earlier one asked for still runs is refused.
 
         **Who:** the ops token.
 
@@ -3888,6 +4287,48 @@ class Ops(Group):
         Returns: BackupKeyAnswer
         """
         return self._run(_OPS_BACKUP_KEY, (), {}, None)
+
+    def build(self, *, app, minute, founding=UNSET, unproven=UNSET, brought_back=UNSET):
+        """Build the state an app had at a minute (`POST /ops/apps/{app}/build`, `ops_build`).
+
+        From the full copies and packs in the receiving node's `--backup-dir`, never relayed to another; `409 NO_BACKUP_DIR` without one, `404 BACKUP_NOT_FOUND` where no such file of the app is there. `minute` is a Unix minute (seconds since the epoch, divided by 60): the state is the one after the last entry of that minute. `founding` names the founding of the cluster it is of, needed where files of more than one are at hand (`409 FOUNDING_NOT_CLEAR`, whose `details` name them). A state the replicas are not known to have agreed on is refused `409 NOT_PROVEN` unless `unproven` is sent. `broughtBack` names a request whose uploaded backups were brought back into `{backup-dir}/.brought-back/{id}/`: the state is built from those alone, once they are all there for this app and minute, else `409 NOT_BROUGHT_BACK`. The app runs on meanwhile. Answers once the state is built, and goes on when the caller goes away (`GET` then says how it went); one is built at a time on a node, another is refused `409 BUILD_IN_PROGRESS`. The state is kept on that node for `restoreFilesKeptHours` (`GET /ops/quotas`; a day by default), for `POST /ops/apps/{app}/restore { built }`.
+
+        **Who:** the ops token.
+
+        Args:
+            app: path
+            minute: body `minute`
+            founding: body `founding`
+            unproven: body `unproven`
+            brought_back: body `broughtBack`
+
+        Returns: StateBuilt
+        """
+        return self._run(
+            _OPS_BUILD,
+            (app,),
+            {},
+            {
+                "minute": minute,
+                "founding": founding,
+                "unproven": unproven,
+                "broughtBack": brought_back,
+            },
+        )
+
+    def build_status(self, *, app):
+        """How the last build of an app's state went (`GET /ops/apps/{app}/build`, `ops_build_status`).
+
+        On the receiving node, never relayed to another: whether it runs, what it built, or the error it ended with. `404 NOT_FOUND` where none was asked for lately (`restoreFilesKeptHours`).
+
+        **Who:** the ops token.
+
+        Args:
+            app: path
+
+        Returns: BuildStatus
+        """
+        return self._run(_OPS_BUILD_STATUS, (app,), {}, None)
 
     def cluster(self):
         """The cluster's identity (`GET /ops/cluster`, `ops_cluster`).
@@ -4001,10 +4442,63 @@ class Ops(Group):
             _OPS_DEPLOYMENTS_GRANTED, (), {}, {}, operator_proof=operator_proof
         )
 
+    def differences(self):
+        """The differences between apps' replicas (`GET /ops/differences`, `ops_differences`).
+
+        What waits for the operator's decision, though the replicas agree again and also for a group the app left. Every node shows what root's log has; what only the node that found it has yet (`logged: false`) and `notCompared` are the answering node's own.
+
+        **Who:** the ops token.
+
+        Returns: OpsDifferences
+        """
+        return self._run(_OPS_DIFFERENCES, (), {}, None)
+
+    def digest_difference(
+        self, *, app, group, index=UNSET, seen, right=UNSET, operator_proof=None
+    ):
+        """Decide which state was right where an app's replicas differed (`POST /ops/apps/{app}/digest-difference`, `ops_digest_difference`).
+
+        Signed over `<app> / __digest_difference / { group, index, seen, right }`: a sighting of `GET /ops/differences` (its `index` and `seen`) and the `digest` of its side that was right, or the item's own `seen` with `index` and `right` left out (signed as `null`) where no replica was right. Any node takes it. It proves no state and changes no replica: replace the nodes in `replace` with `POST /ops/apps/{app}/replicas`. `409 DIFFERENCE_CHANGED`: it is not as it was signed for any more, so look again. `409 STILL_IN_GROUP`: that none was right is taken only once the app left the group, so restore it from a backup first. `409 RIGHT_SIDE_LEFT`: the app runs on the group and none of its voters had that state. `503` while nobody can say who votes.
+
+        **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+
+        Args:
+            app: path
+            group: body `group`
+            index: body `index`
+            seen: body `seen`
+            right: body `right`
+            operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
+
+        Returns: DifferenceDecided
+        """
+        return self._run(
+            _OPS_DIGEST_DIFFERENCE,
+            (app,),
+            {},
+            {"group": group, "index": index, "seen": seen, "right": right},
+            operator_proof=operator_proof,
+        )
+
+    def drain_node(self, *, id, operator_proof=None):
+        """Drain a node before its apps move (`POST /ops/nodes/{id}/drain`, `ops_drain_node`).
+
+        Marks a node that apps still keep replicas on as on its way out, to leave the cluster fewer than 3 replica nodes: nothing new is placed on it, tenant and session groups move their votes off it, and an app may be moved onto the nodes that stay, however few. Nothing is removed: move the apps, then `DELETE /ops/nodes/{id}`, which refuses as ever while an app is on the node. Signed as the removal is, over `cluster / __remove_node / { id }`, without spending it. Refused `400` where no other replica node stays, `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.21. Again: changes nothing. Registering the node again ends the drain.
+
+        **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+
+        Args:
+            id: path
+            operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
+
+        Returns: OpsDrainNodeResponse200
+        """
+        return self._run(_OPS_DRAIN_NODE, (id,), {}, {}, operator_proof=operator_proof)
+
     def groups(self, *, cursor=UNSET, limit=UNSET):
         """The control-plane groups on this node (`GET /ops/groups`, `ops_groups`).
 
-        Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (as last checkpointed here). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.
+        Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (what its state's rows take here) and `backup` (its newest backup, while this node backs it up; a session group has none). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.
 
         **Who:** the ops token.
 
@@ -4069,6 +4563,38 @@ class Ops(Group):
         """
         return self._run(_OPS_JOB_NODE_ATTESTATION, (id,), {}, None)
 
+    def joint_accounts_get(self):
+        """Whether joint accounts are on (`GET /ops/joint-accounts`, `ops_joint_accounts_get`).
+
+        `{ allowed: false }` until the operator turns them on.
+
+        **Who:** the ops token.
+
+        Returns: JointSetting
+        """
+        return self._run(_OPS_JOINT_ACCOUNTS_GET, (), {}, None)
+
+    def joint_accounts_set(self, *, allowed, operator_proof=None):
+        """Turn joint accounts on or off (`POST /ops/joint-accounts`, `ops_joint_accounts_set`).
+
+        Whether new joint accounts may be made; those already made are unaffected. Signed over `cluster / __set_joint_accounts / { allowed }`; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.
+
+        **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+
+        Args:
+            allowed: body `allowed`
+            operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
+
+        Returns: OpsJointAccountsSetResponse200
+        """
+        return self._run(
+            _OPS_JOINT_ACCOUNTS_SET,
+            (),
+            {},
+            {"allowed": allowed},
+            operator_proof=operator_proof,
+        )
+
     def managed_package_set(
         self, *, package, signer, managed=UNSET, operator_proof=None
     ):
@@ -4131,6 +4657,7 @@ class Ops(Group):
         team=UNSET,
         cascade=UNSET,
         migrate=UNSET,
+        without_restore_point=UNSET,
         operator_proof=None,
     ):
         """An operator's upgrade run (`POST /ops/orgs/{org}/upgrade`, `ops_org_upgrade`).
@@ -4146,6 +4673,7 @@ class Ops(Group):
             team: body `team`
             cascade: body `cascade`
             migrate: body `migrate`
+            without_restore_point: body `withoutRestorePoint`
             operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
 
         Returns: UpgradeRunPage
@@ -4160,6 +4688,7 @@ class Ops(Group):
                 "team": team,
                 "cascade": cascade,
                 "migrate": migrate,
+                "withoutRestorePoint": without_restore_point,
             },
             operator_proof=operator_proof,
         )
@@ -4424,10 +4953,17 @@ class Ops(Group):
         max_ref_export_streams_per_node=UNSET,
         max_client_connections_per_node=UNSET,
         max_reserved_connections_per_node=UNSET,
+        backup_kept_days=UNSET,
+        deleted_app_backup_kept_days=UNSET,
+        restore_files_kept_hours=UNSET,
+        max_restore_build_hours=UNSET,
+        backup_log_bytes_per_app=UNSET,
+        backup_log_bytes_per_node=UNSET,
         max_concurrent_runs=UNSET,
         compute_fuel=UNSET,
         max_file_bytes=UNSET,
         max_orgs=UNSET,
+        uncompressed_backups=UNSET,
         operator_proof=None,
     ):
         """Change quotas (`POST /ops/quotas`, `ops_quotas_set`).
@@ -4462,10 +4998,17 @@ class Ops(Group):
             max_ref_export_streams_per_node: body `maxRefExportStreamsPerNode`
             max_client_connections_per_node: body `maxClientConnectionsPerNode`
             max_reserved_connections_per_node: body `maxReservedConnectionsPerNode`
+            backup_kept_days: body `backupKeptDays`
+            deleted_app_backup_kept_days: body `deletedAppBackupKeptDays`
+            restore_files_kept_hours: body `restoreFilesKeptHours`
+            max_restore_build_hours: body `maxRestoreBuildHours`
+            backup_log_bytes_per_app: body `backupLogBytesPerApp`
+            backup_log_bytes_per_node: body `backupLogBytesPerNode`
             max_concurrent_runs: body `maxConcurrentRuns`
             compute_fuel: body `computeFuel`
             max_file_bytes: body `maxFileBytes`
             max_orgs: body `maxOrgs`
+            uncompressed_backups: body `uncompressedBackups`
             operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
 
         Returns: OpsQuotasSetResponse200
@@ -4500,10 +5043,17 @@ class Ops(Group):
                 "maxRefExportStreamsPerNode": max_ref_export_streams_per_node,
                 "maxClientConnectionsPerNode": max_client_connections_per_node,
                 "maxReservedConnectionsPerNode": max_reserved_connections_per_node,
+                "backupKeptDays": backup_kept_days,
+                "deletedAppBackupKeptDays": deleted_app_backup_kept_days,
+                "restoreFilesKeptHours": restore_files_kept_hours,
+                "maxRestoreBuildHours": max_restore_build_hours,
+                "backupLogBytesPerApp": backup_log_bytes_per_app,
+                "backupLogBytesPerNode": backup_log_bytes_per_node,
                 "maxConcurrentRuns": max_concurrent_runs,
                 "computeFuel": compute_fuel,
                 "maxFileBytes": max_file_bytes,
                 "maxOrgs": max_orgs,
+                "uncompressedBackups": uncompressed_backups,
             },
             operator_proof=operator_proof,
         )
@@ -4654,10 +5204,21 @@ class Ops(Group):
         """
         return self._run(_OPS_REMOVE_NODE, (id,), {}, {}, operator_proof=operator_proof)
 
-    def restore(self, *, app, backup=UNSET, recovery=UNSET, operator_proof=None):
+    def restore(
+        self,
+        *,
+        app,
+        backup=UNSET,
+        recovery=UNSET,
+        use_backup_secrets=UNSET,
+        built=UNSET,
+        unproven=UNSET,
+        group=UNSET,
+        operator_proof=None,
+    ):
         """Restore an app from its sealed backup (`POST /ops/apps/{app}/restore`, `ops_restore`).
 
-        Signed over `<app> / __restore_app / { backup, sha256 }`, and for a pinned instance (its record's `lineage`) `bundle` and `computeBundle` too, what the restore runs. The receiving node holds the backup (`backup`, else the newest, in `{backup-dir}/{app}/`) and seeds the restore; answers once every replica holds the restored state: the rows restored, the backup (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app group's Raft status. `recovery` restores from a recovery-disk file instead (in the app's holder's directory under `--recover-from`, else `--recovery-dir`), opened with the data key its holder opened from it (hex); `backup` is then the file's name and `sha256` its body's. A pinned instance (its record's `lineage`) is restored only from a backup whose bundle a release of its own package and publisher ships (`409 OUTSIDE_LINEAGE`), never one older than its `floor` (`409 LINEAGE_OLDER_RELEASE`), whoever signs it, each before the signature is asked for.
+        Signed over `<app> / __restore_app / { org, backup, sha256, index, unproven, group, replicas, bundle, computeBundle, useBackupSecrets }`: the organization the app is in, the backup, the group the app leaves, the nodes and the code it runs on after. Below the cluster version of `operatorStatements`, over `{ backup, sha256 }`, for a pinned instance (its record's `lineage`) `bundle` and `computeBundle` too, and with `useBackupSecrets` also `useBackupSecrets: true`. The app keeps the secret values it had when the restore started; where its group does not confirm them, `409 PRESENT_SECRETS_UNREACHABLE` and nothing is restored, unless `useBackupSecrets` takes the backup's (only from the cluster version of `presentSecrets` on: `409 FEATURE_NOT_ACTIVE` below it). An app that waits for its backup in a cluster founded again gets the backup's without it. `built` names a state built on the receiving node (`POST /ops/apps/{app}/build`) instead of a backup, which is kept for `restoreFilesKeptHours`; one that nothing proves (`-unproven` in its name, and so in what is signed) is refused `409 NOT_PROVEN` unless `unproven` is sent. `group` names the app group the caller expects to replace: `409 APP_GROUP_CHANGED`, and nothing is changed, where the app is in another one by then. An app of an organization a joint account owns is restored only while it waits for its backup in a cluster founded again, until that restore is done (from the cluster version of `jointRestores` on: `409 FEATURE_NOT_ACTIVE` below it), and never from a state that nothing proves; any other is refused `400 REJECTED` before the signature is asked for. The bytes of the app's files come from beside the backup, `{app}/segments` of `--backup-dir` or a node that serves them; `409 RECOVERY_SEGMENTS_MISSING` names what is nowhere. The receiving node holds the backup (`backup`, in `{app}/` of its `--backup-dir` or, on the founder of a cluster founded again, of `--restore-from`, first there for an app that waits for its backup; when left out, the one an earlier restore that is not done took, else the newest of the app's present group, or after a founding of the group backed up last) and seeds the restore; answers once every replica holds the restored state: the rows restored, the backup (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app group's Raft status. `recovery` restores from a recovery-disk file instead (in the app's holder's directory under `--recover-from`, else `--recovery-dir`), opened with the data key its holder opened from it (hex); `backup` is then the file's name and `sha256` its body's. A pinned instance (its record's `lineage`) is restored only from a backup whose bundle a release of its own package and publisher ships (`409 OUTSIDE_LINEAGE`), never one older than its `floor` (`409 LINEAGE_OLDER_RELEASE`), whoever signs it, each before the signature is asked for.
 
         **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
 
@@ -4665,6 +5226,10 @@ class Ops(Group):
             app: path
             backup: body `backup`
             recovery: body `recovery`
+            use_backup_secrets: body `useBackupSecrets`
+            built: body `built`
+            unproven: body `unproven`
+            group: body `group`
             operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
 
         Returns: AppRestored
@@ -4673,7 +5238,14 @@ class Ops(Group):
             _OPS_RESTORE,
             (app,),
             {},
-            {"backup": backup, "recovery": recovery},
+            {
+                "backup": backup,
+                "recovery": recovery,
+                "useBackupSecrets": use_backup_secrets,
+                "built": built,
+                "unproven": unproven,
+                "group": group,
+            },
             operator_proof=operator_proof,
         )
 
@@ -4900,7 +5472,7 @@ class Ops(Group):
     def set_replicas(self, *, app, replicas, operator_proof=None):
         """Move an app's replicas (`POST /ops/apps/{app}/replicas`, `ops_set_replicas`).
 
-        Signed over `<app> / __set_replicas / { replicas }` (sorted); at least `min(3, nodes)` registered nodes, each on a release the app's owner approved. The set it already has answers `unchanged: true`. `status` is the app group's Raft status when the move finished (as the leader saw it).
+        Signed over `<app> / __set_replicas / { replicas, org }` (`org`: the organization the app is in, named from the cluster version of `operatorStatements` on; `replicas` sorted); at least `min(3, nodes)` registered nodes, a node being drained not counted (fewer only where a majority of the app's group confirms that exactly those vote in it now, and not during a restore), each on a release the app's owner approved. The set it already has answers `unchanged: true`. `status` is the app group's Raft status when the move finished (as the leader saw it).
 
         **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
 
@@ -5038,11 +5610,12 @@ class Ops(Group):
         version=UNSET,
         service=UNSET,
         migrate=UNSET,
+        without_restore_point=UNSET,
         operator_proof=None,
     ):
         """Upgrade an app as the operator (`POST /ops/apps/{app}/upgrade`, `ops_upgrade`).
 
-        To a release the operator installed, where the operator holds app upgrades. A pinned instance (its record's `lineage`) is held to its package, publisher and forward order as for anyone (`409 OUTSIDE_LINEAGE`, `409 LINEAGE_OLDER_RELEASE`). `error` is the app log's error value (`null` when it ran), free-form: the app's own.
+        Signed over `<app> / __upgrade / { bundle, migrate, org }` (`org`: the organization the app is in, named from the cluster version of `operatorStatements` on). To a release the operator installed, where the operator holds app upgrades. A pinned instance (its record's `lineage`) is held to its package, publisher and forward order as for anyone (`409 OUTSIDE_LINEAGE`, `409 LINEAGE_OLDER_RELEASE`). `error` is the app log's error value (`null` when it ran), free-form: the app's own. A restore point is taken first, the week's way back (`POST /apps/{app}/undo`); where none can be, `503 RESTORE_POINT_NOT_TAKEN` and nothing ran, unless `withoutRestorePoint` says to go on without one.
 
         **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
 
@@ -5053,6 +5626,7 @@ class Ops(Group):
             version: body `version`
             service: body `service`
             migrate: body `migrate`
+            without_restore_point: body `withoutRestorePoint`
             operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
 
         Returns: UpgradeApplied
@@ -5067,6 +5641,7 @@ class Ops(Group):
                 "version": version,
                 "service": service,
                 "migrate": migrate,
+                "withoutRestorePoint": without_restore_point,
             },
             operator_proof=operator_proof,
         )
@@ -5474,7 +6049,7 @@ class Orgs(Group):
     def egress(self, *, org, egress, confirm=None):
         """Turn the organization's egress off or on (`POST /orgs/{org}/egress`, `org_egress`).
 
-        `egress: false` turns egress off for every app of the organization: from each app's next outbound request on, nothing leaves the cluster for it, whatever its release declares and whatever an approval (the organization's or the operator's) says, and the organization approves no new outbound host (`409 EGRESS_OFF`). `egress: true` turns it back on, a red change made only on the consent page (`kind: setEgress`); from any other client `403 CONSENT_PAGE_REQUIRED`. The owner or an admin, with a passkey (`412` first); `403` to a member below admin, `404` to anyone outside it.
+        `egress: false` turns egress off for every app of the organization: once the node that runs an app has the change, no outbound request leaves the cluster for it, a running action's neither, whatever its release declares and whatever an approval (the organization's or the operator's) says, and the organization approves no new outbound host (`409 EGRESS_OFF`). `egress: true` turns it back on, a red change made only on the consent page (`kind: setEgress`); from any other client `403 CONSENT_PAGE_REQUIRED`. The owner or an admin, with a passkey (`412` first); `403` to a member below admin, `404` to anyone outside it.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -5800,7 +6375,16 @@ class Orgs(Group):
             confirm=confirm,
         )
 
-    def publisher_upgrade(self, *, org, package, version, migrate=UNSET, confirm=None):
+    def publisher_upgrade(
+        self,
+        *,
+        org,
+        package,
+        version,
+        migrate=UNSET,
+        without_restore_point=UNSET,
+        confirm=None,
+    ):
         """Upgrade every instance of a publisher's package (`POST /orgs/{org}/packages/{package}/upgrade`, `publisher_upgrade`).
 
         An upgrade run, by an owner or admin of the publisher organization, over the apps that run the package in the organizations they are an owner or admin of (the publisher's own included), never another organization's: those are upgraded by their own owner and admins.
@@ -5812,6 +6396,7 @@ class Orgs(Group):
             package: path
             version: body `version`
             migrate: body `migrate`
+            without_restore_point: body `withoutRestorePoint`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: UpgradeRunPage
@@ -5823,7 +6408,11 @@ class Orgs(Group):
                 package,
             ),
             {},
-            {"version": version, "migrate": migrate},
+            {
+                "version": version,
+                "migrate": migrate,
+                "withoutRestorePoint": without_restore_point,
+            },
             confirm=confirm,
         )
 
@@ -5999,11 +6588,17 @@ class Orgs(Group):
         )
 
     def settings(
-        self, *, org, allow_guests=UNSET, allow_public_links=UNSET, confirm=None
+        self,
+        *,
+        org,
+        allow_guests=UNSET,
+        allow_public_links=UNSET,
+        allow_embedding=UNSET,
+        confirm=None,
     ):
         """Change the organization's settings (`POST /orgs/{org}/settings`, `org_settings`).
 
-        `allowGuests` (default on): whether its instances take guests, accounts named on one instance (an `account` grant) that are not members, where the instance's release allows them too (`guests: allowed` in its signed manifest); off, every guest stops reaching its instances at their next request. `allowPublicLinks` (default on): whether its instances' public links admit visitors; off, creating one is refused and existing ones admit nobody at the visitor's next call. A setting left out is kept; none is `400`. The owner or an admin; `412` first.
+        `allowGuests` (default on): whether its instances take guests, accounts named on one instance (an `account` grant) that are not members, where the instance's release allows them too (`guests: allowed` in its signed manifest); off, every guest stops reaching its instances at their next request. `allowPublicLinks` (default on): whether its instances' public links admit visitors; off, creating one is refused and existing ones admit nobody at the visitor's next call. `allowEmbedding` (default on): whether other websites may frame its instances' pages, where the instance's release marks them and its owner named the websites (`PUT /apps/{app}/embed-sites`); off, every page is served with `frame-ancestors 'self'` from the next request; it needs a cluster version that brings `embedSites` (`409 FEATURE_NOT_ACTIVE`, before the step-up). A setting left out is kept; none is `400`. The owner or an admin; `412` first.
 
         **Who:** a passkey session (an API key is refused). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -6011,6 +6606,7 @@ class Orgs(Group):
             org: path
             allow_guests: body `allowGuests`
             allow_public_links: body `allowPublicLinks`
+            allow_embedding: body `allowEmbedding`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: OrgSettingsSet
@@ -6019,7 +6615,11 @@ class Orgs(Group):
             _ORG_SETTINGS,
             (org,),
             {},
-            {"allowGuests": allow_guests, "allowPublicLinks": allow_public_links},
+            {
+                "allowGuests": allow_guests,
+                "allowPublicLinks": allow_public_links,
+                "allowEmbedding": allow_embedding,
+            },
             confirm=confirm,
         )
 
@@ -6214,6 +6814,7 @@ class Orgs(Group):
         team=UNSET,
         cascade=UNSET,
         migrate=UNSET,
+        without_restore_point=UNSET,
         confirm=None,
     ):
         """Start an upgrade run (`POST /orgs/{org}/upgrade`, `org_upgrade`).
@@ -6229,6 +6830,7 @@ class Orgs(Group):
             team: body `team`
             cascade: body `cascade`
             migrate: body `migrate`
+            without_restore_point: body `withoutRestorePoint`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: UpgradeRunPage
@@ -6243,6 +6845,7 @@ class Orgs(Group):
                 "team": team,
                 "cascade": cascade,
                 "migrate": migrate,
+                "withoutRestorePoint": without_restore_point,
             },
             confirm=confirm,
         )

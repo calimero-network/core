@@ -95,9 +95,10 @@ async fn only_a_peer_or_the_operator_keeps_a_reserved_connection() {
         ("authorization: Bearer ops-secret".to_owned(), true),
         ("authorization: Bearer another".to_owned(), false),
     ] {
-        // Its body never ends, so the request holds the connection.
+        // Its body never ends, so the request holds the connection: on a cluster route that a
+        // joining node asks too, so each of these callers reaches it.
         let request = format!(
-            "POST /internal/raft HTTP/1.1\r\nhost: n\r\ncontent-type: application/json\r\n\
+            "POST /internal/cluster-key HTTP/1.1\r\nhost: n\r\ncontent-type: application/json\r\n\
              {header}\r\ncontent-length: 99\r\n\r\npart"
         );
         let mut held = sent(&at, &request).await;
@@ -209,23 +210,20 @@ async fn a_node_serving_all_the_requests_it_takes_says_when_to_ask_again() {
     })
     .await;
     let at = address(&c, 0);
-    // Its body never ends, so it is being served from its head on.
-    let _served = sent(
+    // The node asks for the body once the request holds its place, and the body never ends.
+    let mut served = sent(
         &at,
         "POST /auth/passkey/register/begin HTTP/1.1\r\nhost: n\r\ncontent-type: application/json\r\n\
-         content-length: 99\r\n\r\npart",
+         content-length: 99\r\nexpect: 100-continue\r\n\r\n",
     )
     .await;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let ask = "GET /auth/me HTTP/1.1\r\nhost: n\r\n\r\n";
-        let refused = answered(&mut sent(&at, ask).await).await;
-        if refused.starts_with("HTTP/1.1 503") {
-            assert!(refused.contains("retry-after: 1\r\n"), "{refused}");
-            break;
-        }
-        assert!(Instant::now() < deadline, "{refused}");
-    }
+    let asked = answered(&mut served).await;
+    assert!(asked.starts_with("HTTP/1.1 100 Continue"), "{asked}");
+    served.write_all(b"part").await.unwrap();
+    let ask = "GET /auth/me HTTP/1.1\r\nhost: n\r\n\r\n";
+    let refused = answered(&mut sent(&at, ask).await).await;
+    assert!(refused.starts_with("HTTP/1.1 503"), "{refused}");
+    assert!(refused.contains("retry-after: 1\r\n"), "{refused}");
 }
 
 /// A stream a node relays for its client takes no place of the replicas' reserve, and the client

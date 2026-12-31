@@ -76,12 +76,20 @@ pub struct Meter {
     pub readings: Vec<Reading>,
 }
 
+/// A `checksum` run's arguments.
+#[derive(serde::Serialize)]
+struct Rounds {
+    rounds: u32,
+}
+
 #[app::state(version = 3)]
 pub struct Rooms {
     bookings: Table<Booking>,
     blobs: Table<Blob>,
     titles: UnorderedMap<String, String>,
     next_id: Counter,
+    /// Each ended compute run's outcome, as `on_checksum` was told it.
+    outcomes: UnorderedMap<String, String>,
 }
 
 #[app::error]
@@ -436,10 +444,38 @@ impl Rooms {
         Ok(env::app_id())
     }
 
-    /// Receives the outcome of `checksum`.
+    /// Starts a `checksum` run over files of the app and answers its id.
+    pub fn start_checksum(&mut self, rounds: u32, inputs: Vec<String>) -> app::Result<String> {
+        let inputs = inputs
+            .iter()
+            .map(|id| BlobRef::parse(id).ok_or(Error::NotFound))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(compute::start("checksum", &Rounds { rounds }, &inputs)?.to_string())
+    }
+
+    /// Asks run `run` to stop.
+    pub fn cancel_checksum(&mut self, run: String) -> app::Result<()> {
+        Ok(compute::cancel(&compute::RunId::from(run))?)
+    }
+
+    /// Receives the outcome of `checksum`: keeps its status, result and first output.
     #[app::compute_result]
-    pub fn on_checksum(&mut self) -> app::Result<()> {
+    pub fn on_checksum(&mut self, outcome: compute::ComputeOutcome) -> app::Result<()> {
+        let status = format!("{:?}", outcome.status).to_lowercase();
+        let first = outcome.outputs.first().map(|o| o.id.id()).unwrap_or_default();
+        let summary = format!(
+            "{status}|{}|{}|{first}",
+            outcome.reason.unwrap_or_default(),
+            outcome.result.unwrap_or_default(),
+        );
+        self.outcomes.insert(&outcome.run.to_string(), &summary)?;
         Ok(())
+    }
+
+    /// The outcome `on_checksum` kept for run `run`.
+    #[app::view]
+    pub fn outcome(&self, run: String) -> app::Result<Option<String>> {
+        Ok(self.outcomes.get(&run)?)
     }
 
     /// Receives a job's delivered file: answers how many files came with the delivery.

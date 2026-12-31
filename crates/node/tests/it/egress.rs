@@ -13,6 +13,7 @@ use calimero_identity::testing::SoftAuthenticator;
 use reqwest::Method;
 use serde_json::{json, Value};
 
+use crate::common::egress::{moves, Lag};
 use crate::component_cluster::{eventually, mpk_bound, mpk_declaring};
 use crate::consent_page::{origin, Page};
 use crate::harness::{home_org, kv_wasm, signed_up, typed, wire, Cluster, ORIGIN};
@@ -82,6 +83,13 @@ async fn outbound_cluster_binding(
     (c, alice, pk)
 }
 
+/// Alice's instance of [`PACKAGE`] in `org`.
+async fn instance_in(alice: &Client, org: &str) -> String {
+    let body = json!({ "name": "kv", "package": PACKAGE, "org": org });
+    let made = alice.apps().create(typed(body)).await.map(wire).unwrap();
+    made["appId"].as_str().unwrap().to_owned()
+}
+
 /// [`outbound_cluster`] with Alice's instance of the release, its key set, with the prefix
 /// approved by her organization.
 pub(crate) async fn approved_app() -> (Cluster, Client, SoftAuthenticator, String, String) {
@@ -94,17 +102,7 @@ pub(crate) async fn approved_app_binding(
 ) -> (Cluster, Client, SoftAuthenticator, String, String) {
     let (c, alice, mut pk) = outbound_cluster_binding(secrets).await;
     let org = home_org(&alice).await;
-    let app = alice
-        .apps()
-        .create(typed(
-            json!({ "name": "kv", "package": PACKAGE, "org": org }),
-        ))
-        .await
-        .map(wire)
-        .unwrap()["appId"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let app = instance_in(&alice, &org).await;
     let _ = alice
         .orgs()
         .outbound_approval(
@@ -205,31 +203,33 @@ async fn enrich(cl: &Client, app: &str, key: &str) -> Result<String, String> {
         )
         .await
         .unwrap();
-    let id = cl
-        .apps()
-        .call(
-            app,
-            "startEnrich",
-            Some(json!({ "key": key })),
-            None,
-            None,
-            None,
-        )
-        .await
-        .unwrap()
-        .result
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let id = start(cl, app, "startEnrich", key).await;
+    ended(cl, app, key, &id).await
+}
+
+/// Starts the action `method` starts for `key`; its id.
+async fn start(cl: &Client, app: &str, method: &str, key: &str) -> String {
+    let args = json!({ "key": key });
+    let call = cl.apps().call(app, method, Some(args), None, None, None);
+    let id = call.await.unwrap().result;
+    id.as_str().unwrap().to_owned()
+}
+
+/// What action `id` wrote for `key`, or why it failed.
+async fn ended(cl: &Client, app: &str, key: &str, id: &str) -> Result<String, String> {
     // Done once the enrichment is written, or once this action's failure is.
-    let mine = |f: &Value| f["enrich"].as_str().is_some_and(|f| f.starts_with(&id));
+    let failure = |f: &Value| {
+        let mut failures = f.as_object().into_iter().flat_map(|f| f.values());
+        let mine = failures.find_map(|f| f.as_str().filter(|f| f.starts_with(id)));
+        mine.map(ToOwned::to_owned)
+    };
     let state = crate::harness::poll::eventually(
         crate::harness::poll::EVENTUALLY,
         "the action ends",
         || async {
             let got = eventually(cl, app, "enrichment", json!({ "key": key }), |_| true).await;
             let failed = eventually(cl, app, "actionFailures", json!({}), |_| true).await;
-            if got.is_string() || mine(&failed) {
+            if got.is_string() || failure(&failed).is_some() {
                 Ok((got, failed))
             } else {
                 Err((got, failed))
@@ -239,7 +239,7 @@ async fn enrich(cl: &Client, app: &str, key: &str) -> Result<String, String> {
     .await;
     match state {
         (Value::String(got), _) => Ok(got),
-        (_, failed) => Err(failed["enrich"].as_str().unwrap().to_owned()),
+        (_, failed) => Err(failure(&failed).unwrap()),
     }
 }
 
@@ -367,6 +367,31 @@ async fn a_sign_in_judges_its_package_only_once_signed_in() {
     );
 }
 
+/// On a node behind the system log the follow-up is answered `503`, not that there is no such package.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_sign_in_on_a_node_behind_calls_no_package_unknown() {
+    let c = Cluster::start(3).await;
+    let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
+    let behind = (1..3)
+        .find(|i| !node(*i).system.status().is_leader)
+        .unwrap();
+    let (alice, mut pk) = signed_up(&c, behind, "alice").await;
+    let org = home_org(&alice).await;
+    // Its sign-in writes no counter, which would wait for the held log.
+    pk.stop_counting();
+    let then = json!([{ "approveOutbound": {
+        "org": org, "package": "com.calimero.not-installed", "prefixes": [PREFIX],
+    } }]);
+    let dir = &node(behind).config.data_dir;
+    let root = calimero_node::node::SYSTEM_GROUP;
+    calimero_log::testing::hold_apply(dir, root);
+    let _bob = signed_up(&c, 0, "bob").await;
+    let s = sign_in_approving(&c, behind, &mut pk, then).await;
+    calimero_log::testing::release_apply(dir, root);
+    assert!(s["sessionToken"].is_string(), "{s}");
+    assert_eq!(s["then"][0]["error"]["status"], 503, "{s}");
+}
+
 async fn get(cl: &Client, path: &str) -> Value {
     cl.transport()
         .json(Request::new(Method::GET, path))
@@ -464,6 +489,192 @@ async fn egress_off_refuses_an_approved_host_whatever_the_approval() {
     .await
     .unwrap_err();
     assert_eq!(e.code(), Some("CONSENT_PAGE_REQUIRED"), "{e}");
+}
+
+/// Keeps every node from mirroring an organization to root, or lets them again.
+fn hold_mirrors(c: &Cluster, hold: bool) {
+    for url in &c.urls {
+        calimero_node::testing::hold_mirror(url, hold);
+    }
+}
+
+/// An action that is sending on the approved host, with root's mirror of the organization held
+/// back on every node.
+async fn sending(c: &Cluster, alice: &Client, app: &str) -> String {
+    hold_mirrors(c, true);
+    let sent = enrich(alice, app, "on").await;
+    assert!(sent.is_ok(), "egress is on: {sent:?}");
+    let before = requests(alice, app).await;
+    let id = start(alice, app, "startEnrichSlowly", "slow").await;
+    sent_since(alice, app, before).await;
+    id
+}
+
+/// How many requests of `app` are in its log.
+async fn requests(alice: &Client, app: &str) -> usize {
+    let log = get(alice, &format!("apps/{app}/outbound-log")).await;
+    log["items"].as_array().unwrap().len()
+}
+
+/// Waits until `app` has more than `before` requests in its log.
+async fn sent_since(alice: &Client, app: &str, before: usize) {
+    crate::harness::poll::eventually(
+        2 * crate::harness::poll::EVENTUALLY,
+        "the action's next request",
+        || async {
+            let now = requests(alice, app).await;
+            (now > before).then_some(()).ok_or(now)
+        },
+    )
+    .await;
+}
+
+/// Every node's own copy of `org` shows the change, and root's mirror does not.
+async fn changed_in_its_group(
+    c: &Cluster,
+    org: &str,
+    changed: impl Fn(&calimero_node::types::Org) -> bool,
+) {
+    crate::harness::poll::until(
+        crate::harness::poll::EVENTUALLY,
+        "every node applied the change",
+        || (c.nodes.iter().flatten()).all(|n| n.node.org_of(org).is_some_and(|o| changed(&o))),
+    )
+    .await;
+    for n in c.nodes.iter().flatten() {
+        assert!(!n.node.sys(|s| changed(&s.orgs.records[org])));
+    }
+}
+
+/// The switch holds where the organization's own group has it: for the next request of an action
+/// that is running, and for the next action.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn egress_off_holds_before_roots_mirror_has_it() {
+    let (c, alice, mut pk, org, app) = approved_app().await;
+    let id = sending(&c, &alice, &app).await;
+    let off = json!({ "egress": false });
+    let off = post(&alice, &format!("orgs/{org}/egress"), off, Some(&mut pk)).await;
+    assert_eq!(off.unwrap()["orgEgressOff"], true);
+    changed_in_its_group(&c, &org, |o| o.egress_off).await;
+
+    let why = "EgressOff: its organization turned egress off";
+    let running = ended(&alice, &app, "slow", &id).await.unwrap_err();
+    assert_plain_reason(&running, why);
+    let next = enrich(&alice, &app, "next").await.unwrap_err();
+    assert_plain_reason(&next, why);
+    hold_mirrors(&c, false);
+}
+
+/// A host whose approval was taken back is refused likewise.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_revoked_approval_holds_before_roots_mirror_has_it() {
+    let (c, alice, mut pk, org, app) = approved_app().await;
+    let id = sending(&c, &alice, &app).await;
+    let none = Some(typed(json!([])));
+    let revoked = alice
+        .orgs()
+        .outbound_approval(&org, PACKAGE, none, Some(true), Some(&mut pk));
+    let _ = revoked.await.unwrap();
+    let revoked = |o: &calimero_node::types::Org| {
+        (o.outbound_approvals.values()).all(|a| a.prefixes.is_empty())
+    };
+    changed_in_its_group(&c, &org, revoked).await;
+
+    let running = ended(&alice, &app, "slow", &id).await.unwrap_err();
+    assert_plain_reason(&running, "NotApproved");
+    let next = enrich(&alice, &app, "next").await.unwrap_err();
+    assert_plain_reason(&next, "NotApproved");
+    hold_mirrors(&c, false);
+}
+
+/// A host counts once root's mirror and the organization's own group both have its approval.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_approval_counts_once_roots_mirror_has_it_too() {
+    let (c, alice, mut pk) = outbound_cluster().await;
+    let org = home_org(&alice).await;
+    let app = instance_in(&alice, &org).await;
+    hold_mirrors(&c, true);
+    let asked = Some(typed(json!("manifest")));
+    let approved = alice
+        .orgs()
+        .outbound_approval(&org, PACKAGE, asked, Some(false), Some(&mut pk));
+    let _ = approved.await.unwrap();
+    changed_in_its_group(&c, &org, |o| !o.outbound_approvals.is_empty()).await;
+    let refused = enrich(&alice, &app, "early").await.unwrap_err();
+    assert_plain_reason(&refused, "NotApproved");
+
+    hold_mirrors(&c, false);
+    crate::harness::poll::until(
+        crate::harness::poll::EVENTUALLY,
+        "root mirrors the approval",
+        || {
+            (c.nodes.iter().flatten())
+                .all(|n| (n.node).sys(|s| !s.orgs.records[&org].outbound_approvals.is_empty()))
+        },
+    )
+    .await;
+    let sent = enrich(&alice, &app, "late").await;
+    assert!(sent.is_ok(), "{sent:?}");
+}
+
+/// An action whose node has no copy of the organization's group any more goes by root's mirror.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_running_action_goes_by_roots_mirror_once_its_node_has_no_copy() {
+    let (c, alice, _pk, org, app) = approved_app().await;
+    let _id = sending(&c, &alice, &app).await;
+    let runs = &c.nodes[c.app_leader(&app).unwrap()].as_ref().unwrap().node;
+    runs.read_org_remotely(&org, true);
+    // More than the one under way and a refused one, which would end the action.
+    sent_since(&alice, &app, requests(&alice, &app).await + 2).await;
+    hold_mirrors(&c, false);
+}
+
+/// Moves the app of a running action to an organization whose egress is off, or only as far as its
+/// own organization letting it go unless it `lands`; why the action's next request is refused, and
+/// why one of an action started after the move.
+async fn refused_after_a_move(lands: bool) -> [String; 2] {
+    let (c, alice, mut pk, _org, app) = approved_app().await;
+    let runs = c.app_leader(&app).unwrap();
+    let made = alice.orgs().create("target", None, None).await;
+    let target = made.unwrap().org_id;
+    let id = sending(&c, &alice, &app).await;
+    let off = json!({ "egress": false });
+    let off = post(&alice, &format!("orgs/{target}/egress"), off, Some(&mut pk)).await;
+    let _off = off.unwrap();
+    changed_in_its_group(&c, &target, |o| o.egress_off).await;
+    let moving = moves(
+        &c.nodes,
+        c.client((runs + 1) % 3),
+        &mut pk,
+        (&app, &target),
+        Lag::LetGo,
+    )
+    .await;
+    if !lands {
+        // Two of the action's requests long.
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    }
+    moving.ends().await;
+    let running = ended(&alice, &app, "slow", &id).await.unwrap_err();
+    [running, enrich(&alice, &app, "next").await.unwrap_err()]
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_running_action_follows_its_apps_move_to_another_organization() {
+    let off = "EgressOff: its organization turned egress off";
+    let [running, next] = refused_after_a_move(true).await;
+    // Its request may come before the app has landed.
+    let unplaced = calimero_outbound::APP_UNPLACED;
+    let early = running.contains(unplaced);
+    assert_plain_reason(&running, if early { unplaced } else { off });
+    assert_plain_reason(&next, off);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_running_action_sends_nothing_while_its_node_cannot_see_where_its_app_moved() {
+    let [refused, _] = refused_after_a_move(false).await;
+    assert_plain_reason(&refused, calimero_outbound::APP_UNPLACED);
+    assert!(!refused.contains("EgressOff"), "{refused}");
 }
 
 /// One instance's switch: off, that instance sends nothing while the organization's

@@ -41,7 +41,7 @@ error the guest's host call returns.
 | Xcall chains | 128 deliveries from one message a run no xcall delivered sent, its fanout included ([Chain budget](/protocol/xcall/#chain-budget)) | `MAX_XCALL_CHAIN` |
 | Synchronous xcalls | 16 per run; arguments 512 KiB; result 1 MiB | `MAX_SYNC_XCALLS`, `MAX_SYNC_XCALL_ARGS_BYTES`, `MAX_SYNC_XCALL_RESULT_BYTES` |
 | Actions | 100 started per call, timer or delivery; 1000 `ctx.view` and `ctx.call` per action run; 8 running on a node, at most 2 of one owner's apps and 4 long ones (over 10 s); an owner's long actions run 1800 s per rolling hour on a node, then fail with `QuotaExceeded` | `MAX_STARTED_ACTIONS`, `MAX_ACTION_SUBCALLS`, `MAX_ACTION_WORKERS`, `MAX_RUNNING_PER_OWNER`, `MAX_RUNNING_LONG`, `MAX_ACTION_SECS_PER_OWNER_HOUR` |
-| Outbound HTTP | 8 requests per run (an action, call, timer or delivery); bodies 1 MiB; 64 KiB of each body recorded in a logged run's entry; 100 headers; 1.5 s wait for a logged run's response (`CALL_FETCH_TIMEOUT`) | `MAX_HTTP_REQUESTS`, `MAX_HTTP_BODY_BYTES`, `MAX_RECORDED_BODY_BYTES`, `MAX_HEADERS` |
+| Outbound HTTP | 8 requests per run (an action, call, timer or delivery); bodies 1 MiB; 64 KiB of each body recorded in a logged run's entry; 100 headers; 4 MiB of header names and values, URLs, methods and schemes handed to `wasi:http` per run, each copy counted again, and 64 request bodies opened per run (either traps); 1.5 s wait for a logged run's response (`CALL_FETCH_TIMEOUT`) | `MAX_HTTP_REQUESTS`, `MAX_HTTP_BODY_BYTES`, `MAX_RECORDED_BODY_BYTES`, `MAX_HEADERS`, `MAX_HTTP_HEAD_BYTES`, `MAX_HTTP_BODIES` |
 | Outbound secrets and their redaction | 32 distinct secret values per request (more is refused); each redacted from the response as sent and in 19 common encodings (hex, base64, percent, JSON), 20 patterns a secret, 640 a request; encodings only for a secret of 8 to 4096 bytes, as sent otherwise | `MAX_SECRETS_PER_REQUEST`, `PATTERNS_PER_SECRET`, `MAX_REDACTION_PATTERNS`, `MIN_ENCODED_SECRET_BYTES`, `MAX_ENCODED_SECRET_BYTES` |
 | Package name | 255 bytes | `MAX_PACKAGE_NAME_BYTES` |
 | Declared secrets (credential bindings) | 16 per release; name 64 bytes; description 256 bytes; one host, 1 to 8 path prefixes of 256 bytes each, and one place each (a header, or a body field); header name or body field 64 bytes; header `format` 64 bytes with `{}` once; no two on one host's same place on a shared path | `MAX_SECRETS`, `MAX_SECRET_NAME_BYTES`, `MAX_SECRET_DESCRIPTION_BYTES`, `MAX_SECRET_PATHS`, `MAX_SECRET_PATH_BYTES`, `MAX_SECRET_FIELD_BYTES`, `MAX_SECRET_FORMAT_BYTES` |
@@ -107,9 +107,14 @@ the same way. Compute runs on job nodes have their own caps
 | Limit | Value | Constant |
 | --- | --- | --- |
 | One log entry | 1 MiB | `calimero_log::MAX_ENTRY_BYTES` |
+| Log entries in one append to a follower | 4 MiB, and at least one entry | `calimero_log::MAX_APPEND_BYTES` |
+| Log entries in all groups' appends open to one node, over 64 KiB each | 8 MiB; the next waits its turn | `calimero_log::MAX_OPEN_APPEND_BYTES` |
+| The same for appends of 64 KiB or less | 2 MiB; one that takes 4 KiB or less never waits | `calimero_log::MAX_OPEN_SMALL_APPEND_BYTES` |
+| Time for one append to be answered | `heartbeat_ms` (200 ms) plus its commands at 2 MB/s, longer after a timeout; 6.5 s at most | `calimero_log::MAX_APPEND_TIME` |
 | Heartbeats in one batch to a peer | 1024 (`413 TOO_MANY_HEARTBEATS` past it); only empty appends | `calimero_log::MAX_HEARTBEATS_PER_BATCH` |
 | Wait for a tick's other heartbeats before a batch goes | 5 ms (a heartbeat has `heartbeat_ms`, 200 ms, to be answered) | `calimero_log::HEARTBEAT_BATCH_WINDOW` |
 | One sealed request, one HTTP body | 64 MiB | `MAX_SEALED_BYTES`, `DefaultBodyLimit` |
+| A client's JSON body | 4 MiB and 16,384 values (`413 TOO_LARGE`); a call's or view's `args` and a holder's recovery are held to the 4 MiB alone. A peer's (`/internal/*`) and the operator's (`/ops/*`) are held to neither | `MAX_JSON_BODY_BYTES`, `MAX_JSON_VALUES` |
 | A raw development bundle | 16 MiB | `MAX_RAW_BUNDLE_BYTES` |
 | One blob (a package `.mpk`, uploaded or fetched from a registry) | 47 MiB: it reaches the other nodes base64-encoded in one sealed request | `MAX_BLOB_BYTES`, `MAX_MPK_BYTES` |
 | Metadata (organization, member, team, app) | 16 KiB of JSON | `MAX_METADATA_BYTES` |
@@ -118,15 +123,18 @@ the same way. Compute runs on job nodes have their own caps
 | Aliases per account | 1000, each 1–64 characters | `MAX_ALIASES` |
 | Passkey label | 64 characters | `MAX_LABEL_CHARS` |
 | Upgrade runs kept per organization | 20 | `UPGRADE_RUNS_KEPT` |
-| Events kept per app | 10 000 | `EVENT_RING` |
+| Events kept per app | 10 000 and 8 MiB, whichever is reached first; the newest always, and past the 8 MiB those a node key's idempotency record points at (about 10 minutes) | `EVENT_RING`, `EVENT_RING_BYTES` |
+| Visitor keys one event is addressed to (`visitors` audience) | 1000 (the soft `EMIT_TOO_MANY_VISITORS`) | `MAX_AUDIENCE_VISITORS` |
 | Outbound audit (`GET /apps/{app}/outbound-log`), in memory per node | 100 entries per instance, each 7 days at most, 1024 instances (the one whose last request is oldest goes first); a path cut at 128 bytes, 16 secret names an entry | `MAX_AUDIT_ENTRIES`, `AUDIT_RETENTION_MS`, `MAX_AUDIT_INSTANCES`, `MAX_AUDIT_PATH_BYTES`, `MAX_AUDIT_SECRET_NAMES` |
-| Presence | 512 authors per app, 4 KiB state, 7 s TTL | `MAX_AUTHORS_PER_APP`, `MAX_STATE_BYTES`, `PRESENCE_TTL_MS` |
+| Presence | 512 authors per app, of them at most 128 visitors (a new visitor evicts the stalest visitor), 4 KiB state, 7 s TTL, 16 visitors an entry is addressed to | `MAX_AUTHORS_PER_APP`, `MAX_VISITOR_AUTHORS_PER_APP`, `MAX_STATE_BYTES`, `PRESENCE_TTL_MS`, `MAX_ADDRESSED` |
+| Visitors' presence and event streams per node | 4 per visitor, 256 per public link, each also one of its app's streams of callers without an account; refused `429 RATE_LIMITED` | `MAX_STREAMS_PER_VISITOR`, `MAX_VISITOR_STREAMS_PER_LINK` |
+| Visitors' byte bodies | each at most the method's `visitorBody.maxBytes` and the link's `maxBodyBytes` (each 16 MiB at most, `413 TOO_LARGE`), one more token of the visitor's link rate per started MiB (`429 TOO_MANY_VISITS`); a link's visitors together hold an account's bounds: 2 in flight on a leader, 256 MiB of bodies no call kept per app in a day (`429 TOO_MANY_UNUSED_BODIES`) | `MAX_PUBLIC_LINK_BODY_BYTES`, `MAX_VISITOR_BODY_BYTES`, `MAX_UNUSED_LINK_BODY_BYTES` |
 | Event, presence and watch streams per node | 4096; of those, 64 per account (its sessions and API keys together) and 1024 per app; a caller without an account counts toward its app's and the node's only; each refused `429 RATE_LIMITED`, the message naming the limit | `MAX_EVENT_STREAMS`, `MAX_EVENT_STREAMS_PER_ACCOUNT`, `MAX_EVENT_STREAMS_PER_APP` |
 | Live views | 64 watches a stream, 512 a caller, 2,048 a node (`429 TOO_MANY_WATCHES`); 64 watch streams a caller (`429 RATE_LIMITED`); a watch's arguments 4 KiB (`413 ARGS_TOO_LARGE`); an answer over 64 KiB is sent as `view-changed`; a stream outlives its connection 30 s; 16 view runs at once (at most the machine's cores) and 2,000 a second over every stream | `MAX_WATCHES_PER_STREAM`, `MAX_WATCHES_PER_CALLER`, `MAX_WATCHES_PER_NODE`, `MAX_WATCH_STREAMS_PER_CALLER`, `MAX_WATCH_ARGS_BYTES`, `MAX_PUSHED_ANSWER_BYTES`, `RESUME_GRACE`, `MAX_CONCURRENT_RERUNS`, `MAX_RERUNS_PER_SEC` |
 | Open passkey ceremonies per node | 10 000 sign-ins and sign-ups; apart from those, 8 per account and 10 000 across accounts, a new one displacing the oldest of the biggest holder; each 5 minutes | `MAX_PENDING_CHALLENGES`, `MAX_CHALLENGES_PER_ACCOUNT`, `MAX_ACCOUNT_CHALLENGES` |
 | New client sessions (anonymous sealed handshakes) per node | 100 a second, 200 at once by default (merod's `--sealed-handshakes-per-second`; the burst is twice the rate); past it `503 busy` with `Retry-After`, which `calimero-client` waits out up to five times (each pause the longer of `Retry-After` and a backoff doubling from 1 s to 4 s, plus up to half again at random). Peers' identified handshakes draw on a bucket of their own | `HANDSHAKES_PER_SECOND`, `HANDSHAKE_BURST` |
 | In-session renewals per node | half the anonymous handshake rate and burst (50 a second, 100 at once by default), in a bucket of their own; one per session, in its last 5 minutes; past the bucket a renewal is refused `503 busy` inside the session and the client opens a session by handshake | `RENEWAL_SHARE`, `RENEW_WINDOW` |
-| Client requests a node serves at once | 512 by default (merod's `--max-inflight-requests`, 0 for no bound); past it `503 UNAVAILABLE` at once, which clients retry with jittered backoff, rather than a queue whose latency grows without end. `internal/*`, `/ops`, `/health` and `/attestation` are never refused; `calimero_http_requests_shed_total` counts what was | `MAX_INFLIGHT_REQUESTS`, `api::admit` |
+| Client requests a node serves at once | 512 by default (merod's `--max-inflight-requests`, 0 for no bound); past it `503 UNAVAILABLE` at once ([what each client sends again](/protocol/system-group/#one-round-per-request)), rather than a queue whose latency grows without end. `internal/*`, `/ops`, `/health` and `/attestation` are never refused; `calimero_http_requests_shed_total` counts what was | `MAX_INFLIGHT_REQUESTS`, `api::admit` |
 | Connections a node takes | two shares, 8192 each by default ([quotas](#quotas) the operator changes live) and never more than a quarter of the files it may open. The first takes any caller. Past it, a connection comes from the reserve, which serves only `internal/*` (not the event and action streams a node relays for its clients), `/ops`, `/health`, `/attestation` and the sealed envelope that carries them, one request a connection; any other request is refused `503 UNAVAILABLE` with `Retry-After`. Past both, a bare `503`, and the connection is closed. In a full share a newcomer takes the place held longest by a connection that never sent a request, or, in the reserve, whose caller has not proven to be a peer or the operator. Put a limit per caller in front of a node that serves the public. The other half of the files is the store's, the snapshots' and the node's own connections to its peers. `calimero_connections_open`, `_closed_total` and `_refused_total` count them | `DEFAULT_CLIENT_CONNECTIONS_PER_NODE`, `DEFAULT_RESERVED_CONNECTIONS_PER_NODE`, `connections::Shares` |
 | Files a node may open | `merod` raises its soft limit to the hard one at start and logs it; under 131 072 it warns. Give a production node at least 32 768, where the shares reach their defaults (49 152 for the most clients the quota allows). A peer is sure of its place in the reserve once its request has arrived and been opened; until then a newcomer may take it, and the request fails as on any broken connection | `WANTED_FILES` |
 | How long a connection may stand still | 45 s for its first request's head, 120 s for the next one's, for the next piece of a request's body, or for the caller to take more of an answer (a system may count that only once about a third of its send buffer is free, so read at 10 KB/s or more; `calimero_connections_closed_total{reason="timeout"}` counts those cut); 10 s for a sealed handshake. An open answer (a stream) is never cut for being quiet. A caller on the reserve that is neither a peer nor the operator has 120 s in all. A proxy in front must drop its idle connections sooner than 45 s (the node image's does after 30 s), or it may send a request on one the node is closing | `connections::Waits`, `HANDSHAKE_READ_TIME` |
@@ -135,15 +143,18 @@ the same way. Compute runs on job nodes have their own caps
 | Sign-ups through one deployment | its own setting, judged where the account applies to sign-ups without an invite: a minute's allowance for the cluster, whatever its node count (1 to 600, 10 when the setting leaves it out) and a total (10,000 when left out); past either `429 QUOTA_EXCEEDED`. A deployment with no setting takes none under the `deployments` policy ([Sign-up through a deployment](/protocol/governance/#sign-up-through-a-deployment)) | `DEFAULT_DEPLOYMENT_SIGN_UPS_PER_MINUTE`, `MAX_DEPLOYMENT_SIGN_UPS_PER_MINUTE`, `DEFAULT_DEPLOYMENT_SIGN_UP_TOTAL` |
 | A sign-up's account name | 64 characters, `400 NAME_TOO_LONG` at `register/begin` and at the finish | `MAX_ACCOUNT_NAME_CHARS` |
 | A passkey ceremony's request body (`/auth/passkey/*`) | 64 KiB, `413 TOO_LARGE` | `MAX_PASSKEY_CEREMONY_BYTES` |
-| A new passkey's credential id | 1023 bytes (WebAuthn's bound), `400 BAD_REGISTRATION` | `MAX_CREDENTIAL_ID_BYTES` (`calimero-identity`) |
+| A new passkey's credential id | 1023 bytes (WebAuthn's bound), `400 BAD_REGISTRATION`; of those, 684 bytes (912 characters of base64url) can be registered, `400 REJECTED` past it | `MAX_CREDENTIAL_ID_BYTES` (`calimero-identity`), `MAX_PASSKEY_ID_BYTES` |
+| Any other id a system command names | 400 bytes, a NUL counted twice; `400 REJECTED`, before the command is logged | `MAX_ID_BYTES` |
 | Sealed sessions per node | 16 384 anonymous, 4096 identified (peers), each evicting its own; 1 h lifetime, 10 min idle | `MAX_SESSIONS`, `MAX_IDENTIFIED_SESSIONS`, `SESSION_LIFETIME` |
 | Sealed request bytes a node holds at once | 192 MiB for sessions that proved their caller a node of the cluster, 192 MiB for all others; a node's request of more than 8 MiB may not take the last 32 MiB of the first. Past it `503 busy` with `Retry-After` | `MAX_SEALED_IN_FLIGHT`, `LARGE_SEALED_BYTES`, `KEPT_FROM_LARGE` |
 | Sealed handshakes per node | anonymous 100/s (burst 200); identified 50/s (burst 100), apart | `HANDSHAKES_PER_SECOND`, `IDENTIFIED_HANDSHAKES_PER_SECOND` |
 | Release frontends | 32 open, 4096 releases remembered as shipping none; 4 `.mpk` loads at once, one per release | `CACHED_FRONTENDS`, `CACHED_ABSENT_FRONTENDS`, `FRONTEND_LOADS` |
 | Forward to an app's leader | 5 s, then retry | `FORWARD_TIMEOUT` |
+| Attesting the nodes that call a node | One at a time per node for all who claim to be it, 64 in all, each up to 30 s; a caller waits 5 s, then `503 UNAVAILABLE`. A slow one keeps its place until it ends, so with 64 slow nodes a caller of another one gets `503` at once. A node that comes back at the same address while an old attestation of it is still under way may get `503` for up to 30 s | `CALLER_ATTEST_WAIT`, `CALLER_ATTEST_LIMIT`, `MAX_DETACHED` |
 | A system write | 10 s, then `503 UNAVAILABLE` | `SYSTEM_WRITE_TIMEOUT` |
 | Idempotency records per app | 100 000 (both kinds), at most 4096 dropped per entry | `IDEMPOTENCY_MAX_RECORDS`, `EXPIRY_STEP` |
-| Cluster-key requests handled at once | 4 | `MAX_CONCURRENT_KEY_RELEASES` |
+| Waiting nodes attested for the cluster key at once | 4 | `MAX_CONCURRENT_KEY_RELEASES` |
+| Cluster-key requests held at once, those that wait for a system leader too | 64, then `429 BUSY` | `MAX_HELD_KEY_REQUESTS` |
 | One component of a package release (a service's WASM or compute component, unpacked) | 47 MiB, as a blob: `413 TOO_LARGE` at install | `MAX_COMPONENT_BYTES` |
 | Compiles at install and raw bundle upload | 1 at a time, off the async workers; 4 more wait, each at most 10 s, past that `503 BUSY` with `Retry-After: 1`; one running or waiting per account, its next `429 TOO_MANY_COMPILES` with `Retry-After: 1`, so the accounts take the slot in turn; one compile past 60 s is `422 COMPILE_TIMEOUT` | `MAX_CONCURRENT_COMPILES`, `MAX_QUEUED_COMPILES`, `MAX_COMPILES_PER_ACCOUNT`, `COMPILE_WAIT`, `COMPILE_TIMEOUT` |
 | Quotes (`GET /attestation`, a job node's and a waiting node's, `merod attest --serve`) | 1 made at a time, off the async workers; 8 more wait, each at most 3 s; past that `503 BUSY` with `Retry-After: 1` | `MAX_CONCURRENT_QUOTES`, `MAX_QUEUED_QUOTES`, `QUOTE_WAIT` |
@@ -159,7 +170,16 @@ the same way. Compute runs on job nodes have their own caps
 | Teams one `GET /orgs/{org}` answers | all of them in every page, at most `MAX_TEAMS_PER_ORG` (1000); its members come `limit` at a time (1 to 100, `cursor`, `next`) | `MAX_TEAMS_PER_ORG` |
 | Sign-up invites | 10 000, each at most 10 000 uses | `MAX_SIGN_UP_INVITES`, `MAX_SIGN_UP_INVITE_USES` |
 | Compute pools | 32, names 1–64 bytes; 10 000 payer overrides | `MAX_POOLS`, `MAX_POOL_NAME_BYTES`, `MAX_ORG_QUOTAS` |
-| Recovery disk | written every 5 min; the newest 3 files per subject; unlisted segments kept 7 days | `RECOVERY_EVERY`, `KEEP`, `SEGMENT_KEEP` |
+| Recovery disk | written every 5 min; the newest 3 files per subject and the newest of an app's present group; unlisted segments kept 7 days | `RECOVERY_EVERY`, `KEEP`, `SEGMENT_KEEP` |
+| File bytes held for a backup | 7 days after the first backup that lists them, and only while 15 % of the data disk is free | `BACKUP_HOLD_SECS`, `LOW_DISK_PERCENT` |
+| File bytes copied beside the backups | 20 s per backup pass, three quarters of it rest between segments, and only while 15 % of the backup directory's disk is free | `SEGMENT_COPY_PER_PASS`, `COPY_REST`, `LOW_DISK_PERCENT` |
+| Restore points and states kept before an undo | an app's newest 3 of each per node; a restore point until 8 days after its upgrade was recorded, 8 days at most while that has yet to happen or the node cannot tell, one no upgrade used 1 hour, a kept state 7; the bytes of files they list are held as long, unless less than 15 % of the disk is free | `MAX_RESTORE_POINTS_PER_APP`, `UNDO_WINDOW_SECS`, `KEPT_STATE_FOR`, `LOW_DISK_PERCENT` |
+| [Pieces](/protocol/operator/#pieces) of the apps' logs | one pack a minute for all of a node's apps, and one of an app alone once the log kept for it takes half of what it may; a row of every app every 10 minutes, the log read 4 MiB at a time; a group that goes waits 30 s for its last; other replicas keep the log for 10 minutes after the leader last said how far its packs reach | `ALL_APPS_EVERY`, `READ_BYTES`, `LAST_PIECE_WITHIN`, `TOLD_FOR` |
+| Full copies beside them | 7 days after the first piece since the last; sooner past ten times the state of pieces (at least 256 MiB, at most 10 GiB) or past 10 million units of replay (an entry counts 1, each row it writes a quarter); at once where a node has none yet; 10 minutes after one goes from the backup directory; one never proven is followed by another a day later, once a later state is proven | `COPY_EVERY`, `COPY_FROM_BYTES`, `COPY_AT_MOST_BYTES`, `COPY_WORK`, `COPY_GONE_FOR`, `COPY_AGAIN_AFTER` |
+| Free disk the backups leave | packs stop below 15 %; a full copy or a whole state is begun only where 5 % stay free after it | `LOW_DISK_PERCENT`, `COPY_LEAVES_PERCENT` |
+| The uploader's state file | 64 MiB; its bucket answered in the last 7 days, and in the last hour for another full copy or any deletion; an upload counts for 9 days | `MAX_STATE_BYTES`, `STATE_MAX_AGE_SECS`, `UPLOADS_FAIL_AFTER_SECS`, `DONE_MAX_AGE_SECS` |
+| [Clean-up](/protocol/operator/#pieces) of uploaded packs and full copies | every 10 minutes; a node keeps what it wrote for `backupKeptDays`, unless less than 20 % of the disk is free; a file that came over 10 minutes after it was written stays `restoreFilesKeptHours`; none in the look after the clock was set by over 5 minutes; those of a deleted app stay `deletedAppBackupKeptDays` after the node first saw that it is gone (the three are [backup limits](/protocol/limits/#backup-limits)); one request asks another node about 256 apps | `RELIST_AFTER`, `SHORT_DISK_PERCENT`, `WRITTEN_WITHIN_SECS`, `CLOCK_SET_BY_SECS`, `BASES_PER_ASK` |
+| Files in the backup directory | the uploader reports an error at 100 000 and holds new backups back at 200 000, so pieces are switched on only together with the clean-up of uploaded packs | |
 | Rollback checkpoint | every 1 s | `CHECKPOINT_EVERY` |
 | Compute runs, files and job nodes | See [Compute actions](/protocol/compute-actions/#limits) | `MAX_COMPUTE_WALL_SECS`, `MAX_COMPUTE_MEMORY_MIB`, `MAX_COMPUTE_FUEL` |
 | Replicas per app | `--replicas`, 3 by default; moves keep at least 3 | |
@@ -193,6 +213,7 @@ that, or for a declared length past 1 GiB or a client waiting on
 | Node idempotency record (`node:…`) | 10 minutes; the newest 1000 kept regardless |
 | Revoked session remembered | 1 hour |
 | `sys_until` / read-index wait | 2 seconds |
+| An app's gate, its read-index waits together | 5 seconds (`Config::gate_wait`) |
 
 ## Quotas
 
@@ -239,12 +260,18 @@ A customer's `GET /auth/usage` file bytes no longer include its deployment insta
 | Teams per organization, app teams included (`maxTeamsPerOrg`) | 1000 (`MAX_TEAMS_PER_ORG`) |
 | Metadata bytes per organization: its own, its members' and its teams', as JSON (`maxMetadataBytesPerOrg`) | 1 MiB (`MAX_METADATA_BYTES_PER_ORG`) |
 | Metadata bytes of the organizations one account owns, summed (`maxMetadataBytesPerAccount`) | 2 MiB (`MAX_METADATA_BYTES_PER_ACCOUNT`) |
-| Request bodies one account has in flight on an app's leader (`maxBodiesPerAccount`; 1 to 64) | 2 |
+| A package's record as JSON: its releases without their icons, guides and other display metadata, who installed them and their signers; past it an install that adds to it answers `429 QUOTA_EXCEEDED`, as does a handover of its signing key after which the record no longer fits one log entry; the package's owner can uninstall a release | 768 KiB (`MAX_PACKAGE_RECORD_BYTES`) |
+| Publisher keys one organization binds; those of the organizations one account owns, summed; and those a cluster knows, unbound ones included ([Publishers](/protocol/governance/#publishers)). Past one of them a new key answers `429 QUOTA_EXCEEDED`; a key the organization already binds is bound again | 32 (`MAX_PUBLISHER_KEYS_PER_ORG`), 64 (`MAX_PUBLISHER_KEYS_PER_ACCOUNT`) and 8192 (`MAX_PUBLISHER_KEYS`) |
+| Request bodies one account, or one public link's visitors together, have in flight on an app's leader (`maxBodiesPerAccount`; 1 to 64) | 2 |
 | View streams a node serves at once (`maxViewStreamsPerNode`; 1 to 4096) | 16 |
 | One account's, one app's, and callers without an account's per app and on the whole node, of them (`maxViewStreamsPerAccount`, `maxViewStreamsPerApp`, `maxAnonymousViewStreamsPerApp`, `maxAnonymousViewStreamsPerNode`; each at least 1) | 4, 8, 2 and 8 |
 | Exports a node streams at once, whole-app ones included (`maxExportStreamsPerNode`; 1 to 1024), and of them the single-file ones (`maxRefExportStreamsPerNode`; 1 to the first) | 32 and 24 |
 | Starts of bytes egress one caller makes on one app per minute (`maxEgressStartsPerMinute`; 1 to 6000) | 120 |
 | Connections a node takes from any caller (`maxClientConnectionsPerNode`; 1 to 12 288), and past them for the cluster's nodes and the operator (`maxReservedConnectionsPerNode`; 1024 to 8192) | 8192 and 8192 |
+| Days a node keeps every backup it wrote (`backupKeptDays`; 7 to 30), and those of a deleted app (`deletedAppBackupKeptDays`; 7 to 30). Before you raise the first: a node has room for about 13 000 apps that write every week at 7 days, and for about 2500 at 30, before the uploader reports too many files ([Backup limits](#backup-limits)) | 7 and 7 |
+| Hours it keeps files brought back for a restore, and states built for one (`restoreFilesKeptHours`; 24 to 168) | 24 |
+| Hours the [build of a state](/protocol/operator/#the-state-of-a-minute) may take (`maxRestoreBuildHours`; 1 to 24) | 6 |
+| Bytes of one app's log a node keeps until a backup has them (`backupLogBytesPerApp`; 64 MiB to 4 GiB), and of all apps' together (`backupLogBytesPerNode`; 1 GiB to 64 GiB, no less than one app's, and 5 % of the disk if that is less) | 256 MiB and 4 GiB |
 | Fuel per developer per UTC day (`maxFuelPerDeveloperPerDay`; the developer usage is billed to: a deployment's owner for its instances, else the app's org or owner) | 0 (no limit); checked before a client's call or an xcall to any of its apps runs, not at apply: `init`, timer ticks and event handlers still run and count |
 
 The quotas are data in the replicated system state, not constants: a cluster that never set
@@ -300,6 +327,29 @@ is unreachable would be worse than a developer briefly exceeding a daily cap. Th
 decimal string in JSON, as every 64-bit integer is
 ([Types](/build/app-abi/#types)); a node writes a non-zero cap only once every node runs
 its release or newer (`409 UPGRADE_PENDING`).
+
+### Backup limits
+
+A change of the six backup limits needs no restart and no release.
+Each node reads them when it uses them, once for a whole piece of work: the days and the hours of files brought back at its next look (every 10 minutes), those of built states at the next sweep of them (every 10 minutes), the time of a build when the build begins, and the bytes of log at the next backup pass (every minute).
+A limit that is not its default is refused `409 UPGRADE_PENDING` while a node runs a release before them.
+
+A shorter time deletes at the next look what is older than the new one.
+Every check before a deletion stays as it is: a file goes only once it is uploaded and a newer good full copy replaces it, or its app is deleted ([the clean-up](/protocol/operator/#pieces)).
+A longer time brings nothing back.
+
+The days end at 30 because the uploader counts the files still on the node: it reports an error past 100 000 and sends no new backups at 200 000.
+A node writes at least one pack a minute, and keeps packs for up to 8 days more than `backupKeptDays`, until the next weekly full copy replaces them.
+A full copy is 3 files, and an app that writes every week has one for each week kept, and one more:
+
+| `backupKeptDays` | Packs | Files of an app that writes every week | Such apps on a node at 100 000 files | At 200 000 files |
+| --- | --- | --- | --- | --- |
+| 7 | 21 600 | 6 | about 13 000 | about 29 700 |
+| 30 | 54 720 | 18 | about 2500 | about 8000 |
+
+So 10 000 such apps on one node do not fit with 30 days: the uploader would stop taking new backups.
+An app that writes nothing keeps one copy (3 files), and one that writes so much that it gets full copies sooner than weekly keeps more.
+A pack with entries of a deleted app stays as long as that app's files do.
 
 ## Roles and capabilities
 

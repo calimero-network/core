@@ -793,19 +793,17 @@ fn artifact(path: &str, data: &[u8]) -> BundleArtifact {
     }
 }
 
-/// `[package.metadata.calimero] frontend-connect`, the origins the served page may
-/// connect to; refused unless it is a list of strings. The node's rules for each
-/// origin (`BundleFrontend::validate`) are applied once it is on the frontend.
-fn frontend_connect(meta: &CrateMeta) -> eyre::Result<Vec<String>> {
-    let Some(value) = meta.table.get("frontend-connect") else {
+/// `[package.metadata.calimero] <key>`, a list of strings (`frontend-connect`'s origins,
+/// `frontend-embed`'s path patterns); refused otherwise, with `example`. The node's rules
+/// for each entry (`BundleFrontend::validate`) are applied once it is on the frontend.
+fn frontend_list(meta: &CrateMeta, key: &str, example: &str) -> eyre::Result<Vec<String>> {
+    let Some(value) = meta.table.get(key) else {
         return Ok(Vec::new());
     };
     value
         .as_array()
         .and_then(|v| v.iter().map(|x| x.as_str().map(str::to_owned)).collect())
-        .ok_or_else(|| {
-            eyre!("frontend-connect is a list of origins, e.g. [\"https://api.example.com\"]")
-        })
+        .ok_or_else(|| eyre!("{key} is a list of strings, e.g. {example}"))
 }
 
 /// Every file under `root` as `frontend/<path>`, sorted, refused as the node
@@ -842,6 +840,7 @@ fn frontend_files(root: &Path, entry: &str) -> eyre::Result<(BundleFrontend, Vec
         entry: format!("{FRONTEND_ROOT}{entry}"),
         files: files.iter().map(|(p, d)| artifact(p, d)).collect(),
         connect: Vec::new(),
+        embed: Vec::new(),
     };
     frontend.validate().map_err(|e| eyre!("--frontend: {e}"))?;
     // The node only checks paths, sizes and types; the HTML rules (no remote or
@@ -1072,7 +1071,7 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
         .transpose()?;
     // `frontend-connect = ["https://api.example.com", ...]`: origins the served page may
     // also connect to, signed with the frontend and shown before install.
-    let connect = frontend_connect(&meta)?;
+    let connect = frontend_list(&meta, "frontend-connect", r#"["https://api.example.com"]"#)?;
     if !connect.is_empty() {
         let Some((f, _)) = frontend.as_mut() else {
             bail!("frontend-connect lists origins, but no frontend is packed: they only apply to a served page");
@@ -1081,6 +1080,19 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
         f.validate().map_err(|e| eyre!("frontend-connect: {e}"))?;
         for origin in &f.connect {
             eprintln!("frontend connect: {origin}");
+        }
+    }
+    // `frontend-embed = ["widget/*", "book.html"]`: the pages other websites may frame,
+    // once the instance's owner names them; each must match a packed file.
+    let embed = frontend_list(&meta, "frontend-embed", r#"["widget/*", "book.html"]"#)?;
+    if !embed.is_empty() {
+        let Some((f, _)) = frontend.as_mut() else {
+            bail!("frontend-embed lists pages, but no frontend is packed: they only apply to a served page");
+        };
+        f.embed = embed;
+        f.validate().map_err(|e| eyre!("frontend-embed: {e}"))?;
+        for pattern in &f.embed {
+            eprintln!("frontend embed: {pattern}");
         }
     }
 
@@ -1212,6 +1224,9 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
     if bytes_egress_of(&meta.table)? {
         let _ = manifest.insert("bytes".into(), json!({ "egress": true }));
     }
+    if let Some(visitors) = visitors_of(&meta.table)? {
+        let _ = manifest.insert("visitors".into(), visitors);
+    }
 
     let key = signing_key(a.key.as_deref())?;
     if a.key.is_none() {
@@ -1308,7 +1323,10 @@ pub async fn publish(a: &PublishArgs, home: &Home) -> eyre::Result<Value> {
             "give --api-key or CALIMERO_REGISTRY_API_KEY, or sign in with `meroctl registry login`"
         )
     })?;
-    let http = reqwest::Client::new();
+    // No total limit: a large package on a slow link must still upload.
+    let http = reqwest::Client::builder()
+        .connect_timeout(calimero_client::CONNECT_TIMEOUT)
+        .build()?;
     let token = match &a.org {
         Some(org) => {
             let cloud = home.cloud_url(a.cloud.as_deref());
@@ -1505,6 +1523,38 @@ fn bytes_egress_of(t: &toml::Table) -> eyre::Result<bool> {
     }
 }
 
+/// `[package.metadata.calimero.visitors]`: what a public link's visitors may use beyond the
+/// instance's public methods, `presence`, `events` and `bodies`, each `true` or `false`; the
+/// manifest's `visitors` names those set to true, and is left out when none is
+/// ([Visitors](https://calimero-network.github.io/core/protocol/presence/#visitors),
+/// [Events addressed to visitors](https://calimero-network.github.io/core/protocol/reads/#events-addressed-to-visitors),
+/// [Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+fn visitors_of(t: &toml::Table) -> eyre::Result<Option<serde_json::Value>> {
+    let Some(visitors) = t.get("visitors") else {
+        return Ok(None);
+    };
+    let refused = || {
+        eyre::eyre!(
+            "[package.metadata.calimero.visitors] takes only presence, events and bodies, each true or false"
+        )
+    };
+    let table = visitors
+        .as_table()
+        .filter(|v| !v.is_empty())
+        .ok_or_else(refused)?;
+    let mut declared = serde_json::Map::new();
+    for (key, value) in table {
+        let on = matches!(key.as_str(), "presence" | "events" | "bodies")
+            .then(|| value.as_bool())
+            .flatten()
+            .ok_or_else(refused)?;
+        if on {
+            let _ = declared.insert(key.clone(), serde_json::Value::Bool(true));
+        }
+    }
+    Ok((!declared.is_empty()).then_some(serde_json::Value::Object(declared)))
+}
+
 #[cfg(test)]
 mod lineage_tests {
     /// `lineage` is copied as written when it is `pinned` or `free`, and refused otherwise.
@@ -1533,6 +1583,42 @@ mod lineage_tests {
             "[bytes]",
         ] {
             assert!(super::bytes_egress_of(&table(bad)).is_err(), "{bad}");
+        }
+    }
+
+    /// `visitors.presence` is read as a bool; anything else under `visitors` is refused.
+    #[test]
+    fn visitors_presence_and_events_are_bools() {
+        use serde_json::json;
+        let table = |s: &str| -> toml::Table { s.parse().unwrap() };
+        let of = |s: &str| super::visitors_of(&table(s)).unwrap();
+        assert_eq!(of(""), None);
+        assert_eq!(
+            of("[visitors]\npresence = true"),
+            Some(json!({ "presence": true }))
+        );
+        assert_eq!(of("[visitors]\npresence = false"), None);
+        assert_eq!(
+            of("[visitors]\nevents = true"),
+            Some(json!({ "events": true }))
+        );
+        assert_eq!(
+            of("[visitors]\npresence = true\nevents = true"),
+            Some(json!({ "presence": true, "events": true }))
+        );
+        assert_eq!(
+            of("[visitors]\nbodies = true\nevents = false"),
+            Some(json!({ "bodies": true }))
+        );
+        for bad in [
+            "[visitors]\npresence = \"yes\"",
+            "[visitors]\nevents = 1",
+            "[visitors]\nbodies = \"yes\"",
+            "[visitors]\npresence = true\nmore = 1",
+            "visitors = 1",
+            "[visitors]",
+        ] {
+            assert!(super::visitors_of(&table(bad)).is_err(), "{bad}");
         }
     }
 

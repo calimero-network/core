@@ -91,7 +91,8 @@ fn config(dir: &Path, port: u16, release: &str) -> Config {
         listen: format!("127.0.0.1:{port}").parse().unwrap(),
         data_dir: dir.to_owned(),
         peers: BTreeMap::from([(1, url)]),
-        bootstrap: false,
+        // Still set on a founder that restarts, as in a deployment.
+        bootstrap: true,
         cluster: CLUSTER.into(),
         storage_key: calimero_identity::sha256(
             format!("calimero-dev-storage-key|{CLUSTER}").as_bytes(),
@@ -108,6 +109,8 @@ fn config(dir: &Path, port: u16, release: &str) -> Config {
         metrics_listen: None,
         replicas: 1,
         backup_dir: None,
+        backup_upload_state: None,
+        backup_upload_url: None,
         recovery_dir: None,
         recover_from: None,
         restore_from: None,
@@ -275,7 +278,14 @@ async fn replay(fixture: &Path) {
         .as_str()
         .unwrap_or("test")
         .to_owned();
-    let r = run(config(&dir, port, &release)).await.unwrap();
+    // From 1.0.0-rc.49 on a founder draws the cluster's key; before, it was its storage key.
+    let version = |v: &str| semver::Version::parse(v).unwrap();
+    let drawn = version(expected["release"].as_str().unwrap()) >= version("1.0.0-rc.49");
+    let config = config(&dir, port, &release);
+    let storage_key = config.storage_key;
+    let r = run(config).await.unwrap();
+    let is_storage_key = r.node.cluster_key() == &storage_key;
+    assert_eq!(is_storage_key, !drawn, "{name}: its founder's");
     let base = format!("http://127.0.0.1:{port}/");
     let http = reqwest::Client::new();
     let keys = expected["keys"].as_object().unwrap();

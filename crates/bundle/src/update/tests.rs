@@ -436,6 +436,11 @@ fn a_release_reads_its_facts_from_its_manifest_and_abi() {
         "version": "1.0", "package": "com.acme.notes", "appVersion": "1.4.0",
         "minRuntimeVersion": "0.1.0",
         "outbound": [ACME],
+        "frontend": {
+            "entry": "frontend/index.html",
+            "files": [{ "path": "frontend/index.html", "hash": "00", "size": 1 }],
+            "embed": ["index.html"],
+        },
         "secrets": { "KEY": { "host": "api.acme.com", "paths": ["/"], "header": "x-api-key" } },
         "uses": {
             "cal": { "package": "com.cal", "range": "^1", "mode": "attach", "methods": ["book"] },
@@ -448,6 +453,7 @@ fn a_release_reads_its_facts_from_its_manifest_and_abi() {
     assert_eq!(r.version, "1.4.0");
     assert_eq!(r.signer, "did:key:z");
     assert_eq!(r.egress(), BTreeSet::from([ACME.to_owned()]));
+    assert_eq!(r.embed, BTreeSet::from(["index.html".to_owned()]));
     assert_eq!(r.state_version, Some(4));
     assert_eq!(
         r.methods,
@@ -574,4 +580,55 @@ fn a_pinned_instance_leaving_its_lineage_is_red_and_names_both_signers() {
     assert!(unpinned.reasons.is_empty(), "{unpinned:?}");
     let along = classify(&from, &on("com.acme.notes", "did:key:old", true));
     assert!(along.reasons.is_empty(), "{along:?}");
+}
+
+/// A page newly marked for framing is red, on the app or a member; a pattern under one the
+/// running release already lists, the same patterns, or fewer, stay green.
+#[test]
+fn a_page_newly_marked_for_framing_is_red() {
+    let framing = |mut u: Unit, app: &[&str]| {
+        u.app.embed = app.iter().map(|p| (*p).to_owned()).collect();
+        u
+    };
+    let c = classify(
+        &framing(local_unit("1.0.0"), &["book.html"]),
+        &framing(local_unit("1.1.0"), &["book.html", "widget/*"]),
+    );
+    assert_eq!(c.class, Class::Red);
+    assert_eq!(
+        c.reasons,
+        [Reason::EmbedAdded {
+            member: None,
+            package: "com.acme.notes".into(),
+            patterns: vec!["widget/*".into()],
+        }]
+    );
+    let mut member = local_unit("1.1.0");
+    let _new = member
+        .members
+        .get_mut("store")
+        .unwrap()
+        .embed
+        .insert("*".into());
+    assert_eq!(
+        codes(&classify(&local_unit("1.0.0"), &member)),
+        ["embedAdded"]
+    );
+    for (before, after) in [
+        (&["widget/*"][..], &["widget/a.html", "widget/deep/*"][..]),
+        (&["*"][..], &["book.html"][..]),
+        (&["book.html", "widget/*"][..], &["book.html"][..]),
+        (&["book.html"][..], &["book.html"][..]),
+    ] {
+        let c = classify(
+            &framing(local_unit("1.0.0"), before),
+            &framing(local_unit("1.1.0"), after),
+        );
+        assert_eq!(c.class, Class::Green, "{before:?} -> {after:?}: {c:?}");
+    }
+    let wider = classify(
+        &framing(local_unit("1.0.0"), &["widget/a.html"]),
+        &framing(local_unit("1.1.0"), &["widget/*"]),
+    );
+    assert_eq!(codes(&wider), ["embedAdded"]);
 }

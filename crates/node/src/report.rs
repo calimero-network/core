@@ -343,8 +343,13 @@ fn last_upgrade_json(
 }
 
 /// The scope whose approvals cover `app`: its organization.
-fn scope_json(_s: &SystemState, app: &AppRecord) -> Value {
-    json!({ "kind": "org", "org": app.org })
+fn scope_json(s: &SystemState, app: &AppRecord, reader: Reader<'_>) -> Value {
+    let mut scope = json!({ "kind": "org", "org": app.org });
+    // A restore of such an app is refused: told here, the operator does not begin one.
+    if matches!(reader, Reader::Operator) && s.joint_owns(s.orgs.records.get(&app.org)) {
+        scope["joint"] = json!(true);
+    }
+    scope
 }
 
 /// A set of approved releases; `null` when none was ever recorded (state
@@ -400,7 +405,7 @@ pub fn app_json(
     let mut v = json!({
         "app": app.app_id,
         "group": app.group,
-        "scope": scope_json(s, app),
+        "scope": scope_json(s, app, reader),
         "bundle": app.bundle,
         "package": current.as_ref().map(|r| json!({ "package": r.package, "version": r.version })),
         "publisher": current

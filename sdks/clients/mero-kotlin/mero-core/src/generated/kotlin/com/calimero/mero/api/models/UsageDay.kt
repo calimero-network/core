@@ -29,7 +29,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * What an app's runs used on one UTC day (`date`, `YYYY-MM-DD`), each figure a decimal string; `wallMs` is information only.
+ * What an app's runs used on one UTC day (`date`, `YYYY-MM-DD`), each figure a decimal string; `wallMs` is information only, and `callUnits` weighs the logged runs (one each, more for a heavy one; views are not in it; left out while there are none, as an older node leaves it).
  *
  * @param date 
  * @param runs an unsigned 64-bit integer as a decimal string, exact past 2^53
@@ -38,6 +38,7 @@ import kotlinx.serialization.Contextual
  * @param writes an unsigned 64-bit integer as a decimal string, exact past 2^53
  * @param bytesWritten an unsigned 64-bit integer as a decimal string, exact past 2^53
  * @param events an unsigned 64-bit integer as a decimal string, exact past 2^53
+ * @param callUnits an unsigned 64-bit integer as a decimal string, exact past 2^53
  */
 @Serializable
 
@@ -68,7 +69,11 @@ data class UsageDay (
 
     /* an unsigned 64-bit integer as a decimal string, exact past 2^53 */
     @SerialName(value = "events")
-    val events: kotlin.String
+    val events: kotlin.String,
+
+    /* an unsigned 64-bit integer as a decimal string, exact past 2^53 */
+    @SerialName(value = "callUnits")
+    val callUnits: kotlin.String? = null
 
 ) {
 

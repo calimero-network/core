@@ -86,11 +86,13 @@ async fn every_extractor_and_router_refusal_answers_the_json_error() {
         "BAD_LIMIT",
     );
 
-    // A path parameter.
+    // A path parameter, on a route that refuses all but the operator before it reads one.
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
     let path = Request::new(Method::GET, "ops/nodes/x/receipt-key");
     assert_error(
         "a bad path parameter",
-        &answer(&alice, path).await,
+        &answer(&ops, path).await,
         400,
         "BAD_REQUEST",
     );

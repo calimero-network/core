@@ -266,6 +266,34 @@ pub(crate) async fn create_org(
     Ok(Json(v))
 }
 
+/// Organization `o` as an answer starts from it: without root's note of the moves on their way
+/// into it, which is for root's own use.
+fn shown(o: &crate::types::Org) -> Value {
+    let mut v = serde_json::to_value(o).unwrap_or_default();
+    let _note = v.as_object_mut().and_then(|v| v.remove("arriving"));
+    v
+}
+
+/// Keeps of an organization's answer `v` the upgrades and update policies of `package`'s apps.
+fn keep_upgrades_of(node: &Node, v: &mut Value, package: &str) {
+    for field in ["upgradeRuns", "pendingUpgrades"] {
+        if let Some(of) = v.get_mut(field).and_then(Value::as_object_mut) {
+            of.retain(|_, u| u["package"] == package);
+        }
+    }
+    if let Some(of) = v
+        .get_mut("appUpgradePolicies")
+        .and_then(Value::as_object_mut)
+    {
+        node.sys(|s| {
+            of.retain(|app, _| {
+                let app = s.apps.records.get(app);
+                app.is_some_and(|a| s.runs_package(a, package))
+            });
+        });
+    }
+}
+
 async fn org_get(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -286,8 +314,8 @@ async fn org_get(
     // Teams a member does not see are left out, as if they did not exist,
     // and so are the people they do not see (`Org::sees_member`): in a shared
     // organization a member has the people of their apps, a guest always. A
-    // package-bound session sees its package's teams only (`Principal::reads_team`).
-    let mut v = serde_json::to_value(&o).unwrap_or_default();
+    // package-bound session or a package key sees its package's teams only (`Principal::reads_team`).
+    let mut v = shown(&o);
     if let Some(teams) = v.get_mut("teams").and_then(Value::as_object_mut) {
         teams.retain(|id, _| o.sees_team(&account, id) && p.reads_team(&o, id));
         for team in teams.values_mut() {
@@ -303,6 +331,9 @@ async fn org_get(
             }
         }
     }
+    if let Some(package) = p.only_package() {
+        keep_upgrades_of(&node, &mut v, package);
+    }
     if let Some(m) = v.get_mut("allApps").and_then(Value::as_array_mut) {
         m.retain(|a| a.as_str().is_some_and(|a| o.sees_member(&account, a)));
     }
@@ -315,6 +346,7 @@ async fn org_get(
     // Its settings, whatever they are: the state leaves a default out.
     v["allowGuests"] = json!(o.allow_guests);
     v["allowPublicLinks"] = json!(o.allow_public_links);
+    v["allowEmbedding"] = json!(o.allow_embedding);
     v["egressOff"] = json!(o.egress_off);
     for field in ["members", "capabilities", "memberMetadata"] {
         if let Some(m) = v.get_mut(field).and_then(Value::as_object_mut) {
@@ -398,6 +430,7 @@ pub(crate) async fn delete_org(
     confirm: Option<ConfirmBody>,
 ) -> ApiResult {
     let actor = p.account()?;
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     let is_owner = node.sys_org(&org, |s| {
         s.orgs.records.get(&org).and_then(|o| o.role(&actor)) == Some(OrgRole::Owner)
     });
@@ -627,10 +660,11 @@ pub(crate) async fn set_member_role(
     confirm: Option<ConfirmBody>,
 ) -> ApiResult {
     let actor = p.account()?;
-    let args = json!({ "account": account, "role": role });
-    let consent = org_consent(node, p, &org, "__set_org_role", &args, confirm).await?;
     // The member's account, from the root directory, for the tenant to register.
     let member = node.sys(|s| s.accounts.records.get(&account).map(Box::new));
+    let joint = member.as_ref().is_some_and(|m| m.joint.is_some());
+    let args = crate::system::joint::role_args(&account, role, joint);
+    let consent = org_consent(node, p, &org, "__set_org_role", &args, confirm).await?;
     let _ok = node
         .sys_write(&SystemCmd::SetOrgRole {
             org,
@@ -697,7 +731,10 @@ async fn team_create(
     let p = person(&node, &headers).await?;
     // A package-bound session makes channels under its package's app team.
     match body.parent.as_deref() {
-        Some(parent) => p.within_team(&node, &org, parent, OwnTeam::AppTeamOrBelow)?,
+        Some(parent) => {
+            p.within_team(&node, &org, parent, OwnTeam::AppTeamOrBelow)
+                .await?
+        }
         None => p.unbound()?,
     }
     let actor = p.account()?;
@@ -734,7 +771,8 @@ async fn team_set_member(
     Json(body): Json<TeamMemberBody>,
 ) -> ApiResult {
     let p = person(&node, &headers).await?;
-    p.within_team(&node, &org, &team, OwnTeam::AppTeamOrBelow)?;
+    p.within_team(&node, &org, &team, OwnTeam::AppTeamOrBelow)
+        .await?;
     let actor = p.account()?;
     let args = json!({
         "team": team, "account": body.account, "lead": body.lead,
@@ -1001,9 +1039,12 @@ async fn team_update(
     let p = person(&node, &headers).await?;
     // A package-bound session changes its package's channels, never its app
     // team (name, mark, openness) and never moves one out of its package.
-    p.within_team(&node, &org, &team, OwnTeam::Below)?;
+    p.within_team(&node, &org, &team, OwnTeam::Below).await?;
     match body.parent.as_ref() {
-        Some(Some(parent)) => p.within_team(&node, &org, parent, OwnTeam::AppTeamOrBelow)?,
+        Some(Some(parent)) => {
+            p.within_team(&node, &org, parent, OwnTeam::AppTeamOrBelow)
+                .await?
+        }
         Some(None) => p.unbound()?,
         None => {}
     }
@@ -1069,7 +1110,9 @@ async fn team_delete(
 ) -> ApiResult {
     let Json(body) = body.unwrap_or_default();
     let p = person(&node, &headers).await?;
-    p.within_team(&node, &org, &team, OwnTeam::BelowHoldingOwnApps)?;
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
+    p.within_team(&node, &org, &team, OwnTeam::BelowHoldingOwnApps)
+        .await?;
     let actor = p.account()?;
     // Only someone who may delete it learns which apps go (as `DeleteTeam`
     // judges it again where it applies).
@@ -1205,7 +1248,8 @@ async fn team_remove_member(
     body: Option<Json<ConfirmOnlyBody>>,
 ) -> ApiResult {
     let p = person(&node, &headers).await?;
-    p.within_team(&node, &org, &team, OwnTeam::AppTeamOrBelow)?;
+    p.within_team(&node, &org, &team, OwnTeam::AppTeamOrBelow)
+        .await?;
     let actor = p.account()?;
     let args = json!({ "team": team, "account": account });
     let confirm = body.and_then(|Json(b)| b.confirm);
@@ -1267,6 +1311,7 @@ pub(crate) async fn create_invite(
     body: InviteBody,
 ) -> ApiResult {
     let actor = p.account()?;
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     let org_rec = node.org_of(&org);
     if body.all_apps && !node.sys(|s| s.is_org_admin(org_rec.as_ref(), &actor)) {
         return Err(ApiError::forbidden(crate::system::ONLY_ADMINS_ALL_APPS));
@@ -1372,9 +1417,10 @@ pub(super) struct OrgSettingsBody {
     confirm: Option<ConfirmBody>,
 }
 
-/// Change the organization's settings (`allowGuests`): its owner or an admin, with a
-/// passkey over `org:<org> / __set_org_settings / settings` (`412` first). `404` to anyone
-/// outside it, `403` to a member below admin, `400` for no setting.
+/// Change the organization's settings (`allowGuests`, `allowPublicLinks`, `allowEmbedding`): its
+/// owner or an admin, with a passkey over `org:<org> / __set_org_settings / settings` (`412`
+/// first). `404` to anyone outside it, `403` to a member below admin, `400` for no setting,
+/// `409 FEATURE_NOT_ACTIVE` for `allowEmbedding` below the cluster version that brings it.
 async fn org_settings(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -1405,6 +1451,15 @@ async fn org_settings(
             "name a setting to change",
         ));
     }
+    // Before the passkey step-up: `allowEmbedding` is a field an older node cannot decode.
+    let cmd_features = SystemCmd::SetOrgSettings {
+        org: org.clone(),
+        settings: body.settings.clone(),
+        actor: actor.clone(),
+        consent: Value::Null,
+    }
+    .features();
+    node.require_features(&cmd_features).await?;
     let args = serde_json::to_value(&body.settings).unwrap_or_default();
     let consent = org_consent(&node, &p, &org, "__set_org_settings", &args, body.confirm).await?;
     Ok(Json(
@@ -1516,11 +1571,11 @@ async fn invite_list(
     crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     let now = command_time(&node);
     let org_rec = node.org_of(&org);
-    // A package-bound session reads an organization of its package only, and
-    // there only the invites naming its package's teams alone.
+    // A package-bound session or a package key reads an organization of its package
+    // only, and there only the invites naming its package's teams alone.
     let reads = node.sys(|s| org_rec.as_ref().is_some_and(|o| p.reads_org(s, o)));
     let names_own_teams = |o: &crate::types::Org, i: &Invite| {
-        p.bound_app().is_none()
+        p.only_package().is_none()
             || (!i.teams.is_empty() && i.teams.iter().all(|t| p.reads_team(o, t)))
     };
     // The invite records live in the organization's tenant group (written there
@@ -1614,7 +1669,7 @@ async fn app_team_list(
         .sys(|s| {
             let o = s.orgs.records.get(&org)?;
             let role = o.role(&account)?;
-            // A package-bound session reads its own package's app team only.
+            // A package-bound session or a package key reads its own package's app team only.
             if !p.reads_org(s, o) {
                 return None;
             }
@@ -1622,7 +1677,7 @@ async fn app_team_list(
                 .teams
                 .values()
                 .filter_map(|t| Some((t.app_package()?, t)))
-                .filter(|(package, _)| p.bound_app().is_none_or(|b| b == *package))
+                .filter(|(package, _)| p.only_package().is_none_or(|b| b == *package))
                 .filter(|(_, t)| role >= OrgRole::Member || o.in_team(&account, &t.team_id));
             let (page, next) =
                 crate::report::page_of(teams, after.as_deref(), limit, |(_, t)| t.team_id.clone());
@@ -1682,9 +1737,21 @@ async fn app_teams_scope(
     Json(body): Json<ScopeAppsBody>,
 ) -> ApiResult {
     let p = holder(&node, &headers).await?;
+    scope_apps(&node, &p, org, body.apps, body.shared, body.confirm).await
+}
+
+/// Give `apps` their app teams in `org` as `p`: `POST /orgs/{org}/app-teams`, and the
+/// consent page's `addApps`.
+pub(crate) async fn scope_apps(
+    node: &Node,
+    p: &Principal,
+    org: String,
+    apps: Option<Vec<crate::system::ScopeApp>>,
+    shared: Option<bool>,
+    confirm: Option<ConfirmBody>,
+) -> ApiResult {
     let actor = p.account()?;
-    if body
-        .apps
+    if apps
         .as_ref()
         .is_some_and(|a| a.len() > crate::system::MAX_SCOPE_PACKAGES)
     {
@@ -1696,21 +1763,20 @@ async fn app_teams_scope(
     // Before the passkey, as apply answers it: a package the actor may not use is missing.
     crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     let unusable = node.sys(|s| {
-        body.apps
-            .iter()
+        apps.iter()
             .flatten()
             .any(|a| s.package_used(&a.package, &actor, false).is_none())
     });
     if unusable {
         return Err(crate::node::rejected("no such package"));
     }
-    let args = crate::system::scope_apps_args(body.apps.as_deref(), body.shared);
-    let consent = org_consent(&node, &p, &org, "__scope_apps", &args, body.confirm).await?;
+    let args = crate::system::scope_apps_args(apps.as_deref(), shared);
+    let consent = org_consent(node, p, &org, "__scope_apps", &args, confirm).await?;
     Ok(Json(
         node.sys_write(&SystemCmd::ScopeApps {
             org,
-            apps: body.apps,
-            shared: body.shared,
+            apps,
+            shared,
             nonce: b64url(&random::<16>()),
             actor,
             consent,
@@ -1736,7 +1802,8 @@ async fn org_usage(
     crate::node::require_caught_up(node.org_fresh_from(None, &org).await)?;
     let (role, apps, quotas) = node.sys_with_org(&org, |s, o| {
         (
-            o.and_then(|o| o.role(&account)),
+            o.filter(|o| p.reads_org(s, o))
+                .and_then(|o| o.role(&account)),
             s.apps
                 .records
                 .values()
@@ -1773,8 +1840,10 @@ async fn org_apps(
     Query(q): Query<PageQuery>,
 ) -> ApiResult {
     let p = signed_in(&node, &headers).await?;
+    p.within_org(&org)?;
     let account = p.account()?;
     let (limit, after) = (q.limit()?, q.after()?);
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     let member = node.sys_org(&org, |s| {
         s.orgs
             .records
@@ -1977,6 +2046,18 @@ mod page_tests {
     use serde_json::json;
 
     use super::*;
+
+    /// Also where the organization was seeded from root's copy, note included.
+    #[test]
+    fn an_org_is_shown_without_the_moves_on_their_way() {
+        let o: crate::types::Org = serde_json::from_value(json!({
+            "orgId": "o", "name": "Acme", "members": {}, "teams": {}, "arriving": { "n": "app" },
+        }))
+        .unwrap();
+        assert_eq!(o.arriving.len(), 1);
+        assert_eq!(shown(&o).get("arriving"), None);
+        assert_eq!(shown(&o)["name"], "Acme");
+    }
 
     #[test]
     fn every_page_of_an_org_keeps_the_callers_own_row_and_walks_the_others_once() {

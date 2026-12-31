@@ -8,12 +8,19 @@ from __future__ import annotations
 import ast
 import contextlib
 import io
+import json
+import signal
+import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
 import unittest
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -229,6 +236,16 @@ class CaseNames(unittest.TestCase):
         shared = {n: sorted(c) for n, c in literal_names_by_case().items() if len(c) > 1}
         self.assertEqual(shared, {}, "cases run at once: give each its own account names")
 
+    def test_every_case_is_registered(self):
+        left_out = []
+        for path in sorted((upgrade_path.HERE / "upgrade_cases").rglob("[0-9]*.py")):
+            classes = [c for c in ast.parse(path.read_text()).body if isinstance(c, ast.ClassDef)]
+            for c in classes:
+                named = any(ast.unparse(a).startswith("name = ") for a in c.body)
+                if named and "case" not in {ast.unparse(d) for d in c.decorator_list}:
+                    left_out.append(f"{path.name}: {c.name}")
+        self.assertEqual(left_out, [], "a case without `@case` never runs")
+
 
 class FakeFleet:
     """`placement` and `operate("move")` of a `Fleet`, over apps on nodes 1-3 and new nodes 4-6."""
@@ -238,13 +255,14 @@ class FakeFleet:
         self.failing = set(failing)
         self.lock = threading.Lock()
         self.inflight = self.peak = 0
+        self.move_requests = Counter()
 
     def placement(self):
         with self.lock:
             return {"apps": [{"app": a, "replicas": list(r)} for a, r in self.replicas.items()],
                     "nodes": [{"id": i, "apps": 0} for i in range(1, 7)]}
 
-    def operate(self, *args):
+    def operate(self, *args, node=None):
         _, app, _, target = args
         with self.lock:
             self.inflight += 1
@@ -287,6 +305,8 @@ class MoveApps(unittest.TestCase):
         with mock.patch.object(rollout, "MOVE_TIMEOUT_S", 0.3), self.assertRaisesRegex(rollout.RolloutError, "a2"):
             self.move(fleet, 4)
         self.assertEqual(fleet.on_new(), ["a0", "a1", "a3"])
+        self.assertEqual(fleet.move_requests["a0"], 1)
+        self.assertGreater(fleet.move_requests["a2"], 1)
 
     def test_with_no_app_to_move_the_mixed_checks_still_run_once(self):
         ran = []
@@ -321,6 +341,33 @@ class ThisTree(unittest.TestCase):
         upgrade_path.World(None, None, {}, upgrade_path.say).this_tree()
 
 
+class KvOfThisTree(unittest.TestCase):
+    def test_a_case_reads_the_component_whole_while_another_unpacks_it(self):
+        wasm = b"component"
+        with tempfile.TemporaryDirectory() as d:
+            mpk = Path(d) / "kv.mpk"
+            with tarfile.open(mpk, "w") as tar:
+                info = tarfile.TarInfo("app.wasm")
+                info.size = len(wasm)
+                tar.addfile(info, io.BytesIO(wasm))
+            w = SimpleNamespace(fleet=SimpleNamespace(workdir=d), fixtures={"from_version": "1.0.0", "kv_next": mpk})
+            opened = threading.Event()
+
+            def slowly(path, data):
+                with open(path, "wb") as f:
+                    opened.set()
+                    time.sleep(0.3)
+                    f.write(data)
+
+            def read():
+                return upgrade_deep.kv_wasm(w, "1.0.1").read_bytes()
+
+            with mock.patch.object(Path, "write_bytes", slowly), ThreadPoolExecutor(1) as pool:
+                first = pool.submit(read)
+                self.assertTrue(opened.wait(5))
+                self.assertEqual([read(), first.result()], [wasm, wasm])
+
+
 class WaitForBuild(unittest.TestCase):
     def status(self, text=None):
         path = Path(tempfile.mkdtemp()) / "build.status"
@@ -338,6 +385,29 @@ class WaitForBuild(unittest.TestCase):
     def test_a_build_that_never_ends_fails_the_run(self):
         with self.assertRaisesRegex(upgrade_path.Failed, "did not end within"):
             upgrade_path.wait_for_build(self.status(), timeout=0.1)
+
+
+class CarriedSession(unittest.TestCase):
+    def test_one_address_holds_the_session_also_after_a_command_that_failed(self):
+        with tempfile.TemporaryDirectory() as home:
+            path = Path(home) / "meroctl" / "sessions.json"
+            path.parent.mkdir()
+            path.write_text(json.dumps({"u1": "first"}))
+
+            def cli(node, *args, home):
+                saved = json.loads(path.read_text())
+                self.assertEqual(list(saved), [f"u{node}"])
+                if node == 2:  # refreshed on the way, then refused
+                    path.write_text(json.dumps({"u2": "refreshed"}))
+                    raise rv2.CliError(args, "refused")
+                return saved
+
+            a = upgrade_path.Account.__new__(upgrade_path.Account)
+            a.home, a.c = Path(home), mock.Mock(cli=cli, url=lambda n: f"u{n}")
+            a.cli("whoami", node=1)
+            with self.assertRaises(rv2.CliError):
+                a.cli("whoami", node=2)
+            self.assertEqual(a.cli("whoami", node=3), {"u3": "refreshed"})
 
 
 class ViewRetry(unittest.TestCase):
@@ -396,6 +466,27 @@ class BusyRetry(unittest.TestCase):
     def test_gives_up_after_the_tries(self):
         with self.assertRaises(rv2.CliError):
             self.run_with([self.busy()] * upgrade_deep.BUSY_TRIES)
+
+
+class IntoNewOrg(unittest.TestCase):
+    def run_with(self, outcomes, clock=None):
+        calls = mock.Mock(side_effect=[rv2.CliError(["raw"], f"Error: {o}") if o != "moved" else o for o in outcomes])
+        with mock.patch.object(upgrade_deep, "time") as time:
+            time.time.side_effect = clock or (lambda: 0)
+            return upgrade_deep.into_new_org(calls)
+
+    def test_both_answers_of_an_organization_not_ready_are_retried(self):
+        self.assertEqual(self.run_with([*upgrade_deep.NEW_ORG_NOT_READY, "moved"]), "moved")
+
+    def test_any_other_refusal_is_not_retried(self):
+        for other in ("403 FORBIDDEN: only its manager may move an app", "503 UNAVAILABLE: x"):
+            with self.assertRaises(rv2.CliError):
+                self.run_with([other, "moved"])
+
+    def test_gives_up_after_its_time(self):
+        late = upgrade_deep.NEW_ORG_WAIT_S + 1
+        with self.assertRaises(rv2.CliError):
+            self.run_with([upgrade_deep.NEW_ORG_NOT_READY[0], "moved"], clock=[0, late])
 
 
 class CallRetry(unittest.TestCase):
@@ -550,6 +641,13 @@ class Holders(unittest.TestCase):
         self.assertEqual(upgrade_relay.since(before, after), (3, {3: 2}))
 
 
+class RunningNodes(unittest.TestCase):
+    def test_a_node_added_while_a_person_asks_which_run_is_no_error(self):
+        fleet = object.__new__(rollout.Fleet)
+        fleet.procs = {1: SimpleNamespace(poll=lambda: fleet.procs.setdefault(2, None))}
+        self.assertEqual(fleet.running(), [1])
+
+
 class DrainingRemoval(unittest.TestCase):
     """Removing an old node waits while its drain makes progress, and fails once it stalls."""
 
@@ -599,6 +697,141 @@ class DrainingRemoval(unittest.TestCase):
         said = str(e.exception)
         self.assertIn("group 4294967297: 5: HttpError; 6: leader leader 6 term 3 voters [6, 7, 8] learners [5]", said)
         self.assertIn("group 4294967300: 5: HttpError", said)
+
+
+class PeopleAtWork(unittest.TestCase):
+    """What this tree's nodes fail a person fails the roll; what the release rolled from does is printed."""
+
+    def world(self, up, call=lambda *_a, **_kw: None, view=lambda *_a, **_kw: {"result": "9"}):
+        owner = SimpleNamespace(raw=lambda *_a: {"appId": "app"}, call=call, view=view)
+        return SimpleNamespace(account=lambda _name: owner, members=lambda: list(up), phase="rollout",
+                               registry=SimpleNamespace(publish=lambda _mpk: ("kv", "1.0.0")),
+                               fixtures={"kv_from": "kv.mpk", "from_version": "1.0.0-old"},
+                               fleet=SimpleNamespace(release={1: upgrade_path.FROM_RELEASE,
+                                                              6: upgrade_path.TO_RELEASE}))
+
+    def judged(self, asked, failures, kept="9", failure=None, served=True):
+        """The result once one person was failed `failures` times with only node `asked` up."""
+        failure = failure or rv2.HttpError(503, "app not hosted here")
+        up = [1]
+        w = self.world(up, call=mock.Mock(side_effect=failure), view=lambda *_a, **_kw: {"result": kept})
+        people, requests = upgrade_path.people_at_work(w)
+        up[:] = [asked]
+        for _ in range(failures):
+            with self.assertRaises(type(failure)):
+                people.write(0, "app", "key", "1")
+        people.acked["app", "key"] = 9
+        if served:  # a new node answered somebody before an old one was last asked
+            requests += [upgrade_path.Asked(0.0, at, 1, node, "get key of app", None) for at, node in ((1, 6), (2, 1))]
+        out, results = io.StringIO(), []
+        with contextlib.redirect_stdout(out):
+            upgrade_path.people_served(w, people, requests, results)
+        return results[0], out.getvalue()
+
+    def test_two_failures_by_this_trees_node_fail_and_are_named(self):
+        result, _ = self.judged(asked=6, failures=2)
+        self.assertEqual(result["status"], "fail")
+        self.assertIn("this tree's nodes, by person: {0: 2}", result["error"])
+        self.assertRegex(result["error"], r"person 0 at node 6, [0-9:]{8}, set key of app: HttpError")
+
+    def test_a_connection_this_trees_node_cut_counts(self):
+        result, _ = self.judged(asked=6, failures=2, failure=ConnectionResetError("cut"))
+        self.assertEqual(result["status"], "fail")
+
+    def test_one_failure_passes(self):
+        result, _ = self.judged(asked=6, failures=1)
+        self.assertEqual(result["status"], "pass")
+
+    def test_failures_by_the_release_rolled_from_are_printed(self):
+        result, said = self.judged(asked=1, failures=2)
+        self.assertEqual(result["status"], "pass")
+        self.assertIn("failed by nodes of 1.0.0-old, by person: {0: 2}", said)
+
+    def test_new_nodes_that_answer_nobody_beside_the_old_ones_fail(self):
+        result, _ = self.judged(asked=1, failures=0, served=False)
+        self.assertIn("answered nobody while the old ones were up", result["error"])
+
+    def test_the_slowest_requests_are_printed(self):
+        _, said = self.judged(asked=1, failures=1)
+        self.assertRegex(said, r"slowest: 0\.0 s: person 0 at node 1, [0-9:]{8}, set key of app: HttpError")
+
+    def test_a_lost_write_fails_whichever_release_took_it(self):
+        result, _ = self.judged(asked=1, failures=0, kept="8")
+        self.assertIn("acknowledged writes lost", result["error"])
+
+    def test_every_other_person_goes_to_a_new_node_once_it_answers(self):
+        up, joined = [1], []
+
+        def view(*_a, node, **_kw):
+            if node == 6 and not joined:
+                raise rv2.HttpError(503, "this node could not catch up with the cluster")
+            return {"result": "9"}
+
+        people, requests = upgrade_path.people_at_work(self.world(up, view=view))
+        up.append(6)
+        people.read(1, "app", "key")
+        joined.append(6)
+        people.read(1, "app", "key")
+        people.read(0, "app", "key")
+        self.assertEqual([(a.who, a.node, a.failure) for a in requests], [(1, 1, None), (1, 6, None), (0, 1, None)])
+
+
+class ShutDown(unittest.TestCase):
+    """A removed node gets SIGTERM, and is killed only when it does not stop."""
+
+    def stopped(self, on_term):
+        code = f"import signal, time; signal.signal(signal.SIGTERM, {on_term}); print(1, flush=True); time.sleep(60)"
+        p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE)
+        p.stdout.readline()
+        fleet = SimpleNamespace(procs={1: p}, kill=lambda _i: (p.kill(), p.wait()))
+        out = io.StringIO()
+        with p.stdout, contextlib.redirect_stdout(out), mock.patch.object(rollout, "STOP_S", 1):
+            rollout.Fleet.shut_down(fleet, 1)
+        return p.returncode, out.getvalue()
+
+    def test_a_node_that_stops_is_not_killed(self):
+        self.assertEqual(self.stopped("lambda *_: exit(7)"), (7, ""))
+
+    def test_a_node_that_is_dead_already_is_left_alone(self):
+        fleet = SimpleNamespace(procs={1: None}, kill=mock.Mock())
+        rollout.Fleet.shut_down(fleet, 1)
+
+    def test_a_node_that_does_not_stop_is_killed(self):
+        code, said = self.stopped("signal.SIG_IGN")
+        self.assertEqual(code, -signal.SIGKILL)
+        self.assertIn("node 1 did not stop within 1 s of SIGTERM: killed", said)
+
+
+class SeededBackup(unittest.TestCase):
+    """`restore-backup` seeds until the directory holds all the app's leader applied."""
+
+    def seed(self, answers):
+        """What `populate` returns when the one node answers `POST /ops/backup` with `answers`, in turn."""
+        with mock.patch.object(upgrade_path, "CASES", []):
+            cases = upgrade_path.load_cases(upgrade_path.HERE / "upgrade_cases")
+        case = next(c for c in cases if c.name == "restore-backup")()
+        rowan = mock.MagicMock()
+        rowan.deploy.return_value = "app"
+        rowan.result.side_effect = ["before the backup", "after the backup"]
+        w = mock.Mock()
+        w.members.return_value = [1]
+        names = {"person": lambda *a: rowan, "kv_wasm": lambda w: b"", "ops": mock.Mock(side_effect=answers)}
+        with mock.patch.dict(type(case).populate.__globals__, names), \
+                mock.patch.object(type(case), "_newest_backup", lambda *a: "newest"), \
+                mock.patch.object(upgrade_deep.time, "sleep"):
+            return case.populate(w), names["ops"].call_count
+
+    held = {"written": 1, "backedUp": ["system", "app"]}
+
+    def test_a_snapshot_that_comes_late_is_asked_for_again(self):
+        late = {"written": 1, "backedUp": ["system", "app"], "behind": [{"subject": "app", "index": 3, "applied": 5}]}
+        none = {"written": 0, "backedUp": ["system"]}
+        seeded, asked = self.seed([none, late, self.held])
+        self.assertEqual((seeded["backup"], asked), ("newest", 3))
+
+    def test_a_backup_another_case_wrote_first_counts(self):
+        _, asked = self.seed([dict(self.held, written=0)])
+        self.assertEqual(asked, 1)
 
 
 if __name__ == "__main__":

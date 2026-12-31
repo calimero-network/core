@@ -25,6 +25,8 @@ fn delivering() -> World {
         compute_bundle: None,
         job_delivery: Some(METHOD.into()),
         base_index: w.last,
+        restore_point: None,
+        ts_ms: 0,
     });
     assert!(a.status == Status::Ok, "{a:?}");
     w
@@ -60,6 +62,8 @@ fn the_running_releases_job_delivery_method_is_in_the_head() {
         compute_bundle: None,
         job_delivery: None,
         base_index: w.last,
+        restore_point: None,
+        ts_ms: 0,
     });
     assert!(a.status == Status::Ok, "{a:?}");
     assert_eq!(head(&w), None, "a release without one leaves none");
@@ -81,6 +85,7 @@ fn a_call_of_the_job_delivery_method_that_is_no_delivery_is_refused() {
     let body = CallBody {
         mark: FileMark::fixture(7, 10),
         uploader: "account:mallory".into(),
+        visitor: None,
         sources: Vec::new(),
         known: false,
     };
@@ -141,13 +146,15 @@ fn a_delivery_runs_no_other_method() {
 }
 
 /// Job `j1`, on a release marking [`METHOD`], whose first tick delivered file 4 as `report.csv`.
-fn queued() -> (World, FileMark) {
+pub(super) fn queued() -> (World, FileMark) {
     let mut w = submitted(None);
     let a = w.push(&ComponentCmd::Upgrade {
         bundle: "b2".into(),
         compute_bundle: None,
         job_delivery: Some(METHOD.into()),
         base_index: w.last,
+        restore_point: None,
+        ts_ms: 0,
     });
     assert!(a.status == Status::Ok, "{a:?}");
     let f = file_mark(4);
@@ -478,6 +485,8 @@ fn upgrade(w: &mut World, job_delivery: Option<&str>) {
         compute_bundle: None,
         job_delivery: job_delivery.map(str::to_owned),
         base_index: w.last,
+        restore_point: None,
+        ts_ms: 0,
     });
     assert!(a.status == Status::Ok, "{a:?}");
 }
@@ -911,6 +920,7 @@ fn a_call_that_is_not_the_rows_final_delivery_is_refused() {
                 received: vec![CallBody {
                     mark: FileMark::fixture(7, 10),
                     uploader: "job:j0-1-0".into(),
+                    visitor: None,
                     sources: Vec::new(),
                     known: false,
                 }],

@@ -95,6 +95,7 @@ impl Registry {
         }
         let key = key.or_else(|| home.registry_key(&url));
         let http = reqwest::Client::builder()
+            .connect_timeout(calimero_client::CONNECT_TIMEOUT)
             .timeout(REQUEST_TIMEOUT)
             .build()?;
         Ok(Self { url, key, http })

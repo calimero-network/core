@@ -21,8 +21,8 @@ use serde::Serialize;
 
 use crate::collections::{Cell, Counter, Frozen, Nestable, Set, Text, UnorderedMap, Vector};
 use crate::commons::{
-    bounds, clear_prefix, collection_key, encode, iter_entries, key_after, read_count, read_value,
-    Entry, KeyPath, NESTED,
+    bounds, clear_prefix, collection_key, iter_entries, key_after, read_count, read_value, Entry,
+    KeyPath, NESTED,
 };
 use crate::encoding::key::{self, FromKey, KeyPart, ToKey};
 use crate::encoding::value;
@@ -291,13 +291,13 @@ impl<V: Serialize + DeserializeOwned, S: Store> UserValue<S> for V {
 pub fn children(path: &KeyPath) -> Result<Vec<u8>, StorageError> {
     let mut parts = path.parts().to_vec();
     parts.push(KeyPart::Str(NESTED.into()));
-    encode(&parts)
+    path.encode(&parts)
 }
 
 /// The path of the collection under `key`, refused (`KeyTooLong`) when its keys cannot fit.
 pub fn child(path: &KeyPath, key: &[KeyPart]) -> Result<KeyPath, StorageError> {
     let child = path.child(key);
-    let _fits = encode(child.parts())?;
+    let _fits = child.encode(child.parts())?;
     Ok(child)
 }
 
@@ -357,7 +357,8 @@ pub fn collection_contains<S: Store>(
     path: &KeyPath,
     key: &[KeyPart],
 ) -> Result<bool, StorageError> {
-    holds_anything(store, &encode(child(path, key)?.parts())?)
+    let under = child(path, key)?;
+    holds_anything(store, &under.encode(under.parts())?)
 }
 
 /// Remove the collection under `key` whole, a batch at a time; how many rows it had.
@@ -366,7 +367,8 @@ pub fn collection_remove<S: Store>(
     path: &KeyPath,
     key: &[KeyPart],
 ) -> Result<u64, StorageError> {
-    let prefix = encode(child(path, key)?.parts())?;
+    let under = child(path, key)?;
+    let prefix = under.encode(under.parts())?;
     clear_prefix(store, &prefix)
 }
 
@@ -454,7 +456,7 @@ pub fn collection_entries<'a, K: FromKey + 'a, C: Nestable<S> + 'a, S: Store + C
             let key_parts = key::decode(key_bytes)
                 .ok_or_else(|| StorageError::Decode("not a collection value's key".into()))?;
             let own = child(&path, &key_parts)?;
-            let own_prefix = encode(own.parts())?;
+            let own_prefix = own.encode(own.parts())?;
             // Past every row of this key: its prefix, then 0xFF, which no tag reaches.
             start = [own_prefix.as_slice(), &[0xFF]].concat();
             let content = !is_bookkeeping(&key_after(&stored, &own_prefix)?, &first)

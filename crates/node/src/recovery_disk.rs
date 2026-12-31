@@ -28,7 +28,7 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
-use calimero_log::PortableRow;
+use calimero_log::{PortableRow, SteadyFile};
 use ed25519_dalek::{Signer, SigningKey};
 use eyre::Result as EyreResult;
 use ring::digest::{Context, SHA256};
@@ -38,8 +38,9 @@ use zeroize::{Zeroize, Zeroizing};
 
 use calimero_client::recovery::signing_message;
 pub use calimero_client::recovery::{
-    attestation_nonce, new_keypair, open_key, public_of, seal_key, verify_header, BackupHolder,
-    Header, Kind, FORMAT, HPKE_AAD, HPKE_INFO, MAGIC, MAX_HEADER_BYTES, SIGNING_LABEL, SUFFIX,
+    attestation_nonce, new_keypair, open_key, public_of, seal_key, sort_oldest_first,
+    verify_header, BackupHolder, Header, Kind, FORMAT, HPKE_AAD, HPKE_INFO, MAGIC,
+    MAX_HEADER_BYTES, SIGNING_LABEL, SUFFIX,
 };
 
 use crate::files::{FileOpener, FileSealer};
@@ -102,7 +103,7 @@ pub struct NodeSigner<'a> {
 }
 
 /// A file's name: what it holds, then the index and time, so names sort
-/// oldest first within one subject.
+/// oldest first within one group of a subject.
 #[must_use]
 pub fn file_name(subject: &Subject) -> String {
     let what = match (subject.kind, &subject.app, &subject.org, &subject.hash) {
@@ -121,6 +122,30 @@ pub fn file_name(subject: &Subject) -> String {
 #[must_use]
 pub fn holder_dir(dir: &Path, holder: &BackupHolder) -> PathBuf {
     dir.join(holder.key().replace(':', "-"))
+}
+
+/// Whether `dir` holds a recovery file or a file's segment in a holder's directory
+/// ([`holder_dir`]).
+pub fn in_use(dir: &Path) -> EyreResult<bool> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let holder = entry.file_name().to_string_lossy().into_owned();
+        if !entry.file_type()?.is_dir() || !(holder == "operator" || holder.starts_with("org-")) {
+            continue;
+        }
+        for file in std::fs::read_dir(entry.path())? {
+            let name = file?.file_name().to_string_lossy().into_owned();
+            if name.ends_with(SUFFIX) || name.starts_with("seg-") {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn hex_sha256(ctx: Context) -> String {
@@ -166,7 +191,7 @@ fn write_parts(
     // The body first, to a file of its own: the header names its hash.
     let mut sealer = FileSealer::new();
     let data_key = Zeroizing::new(*sealer.data_key());
-    let mut cipher = BufWriter::new(File::create(body_tmp)?);
+    let mut cipher = BufWriter::new(SteadyFile::create(body_tmp)?);
     let mut cipher_hash = Context::new(&SHA256);
     let mut cipher_bytes = 0_u64;
     {
@@ -212,7 +237,7 @@ fn write_parts(
         };
         let header_bytes = serde_json::to_vec(&header)?;
         let signature = signer.key.sign(&signing_message(&header_bytes));
-        let mut file = BufWriter::new(File::create(file_tmp)?);
+        let mut file = BufWriter::new(SteadyFile::create(file_tmp)?);
         file.write_all(MAGIC)?;
         file.write_all(&u32::try_from(header_bytes.len())?.to_be_bytes())?;
         file.write_all(&header_bytes)?;
@@ -337,7 +362,8 @@ impl Opened {
         Ok(out)
     }
 
-    /// An `app` file: its [`AppMeta`], then each row to `f`.
+    /// An `app` file: its [`AppMeta`], then each row to `f`. Refused when the rows hold no app's
+    /// state: they must never replace an app's.
     pub fn app(
         &self,
         data_key: &[u8; 32],
@@ -346,9 +372,16 @@ impl Opened {
         if self.header.kind != Kind::App {
             eyre::bail!("not an app's recovery file");
         }
-        let mut parser = BodyParser::default();
-        self.plaintext(data_key, |p| parser.push(p, &mut f))?;
-        parser.finish()
+        let (mut parser, mut holds_app) = (BodyParser::default(), false);
+        let mut row = |r: PortableRow| {
+            holds_app |=
+                matches!(&r, PortableRow::Plain { key, .. } if key == crate::app::rows::HEAD);
+            f(r)
+        };
+        self.plaintext(data_key, |p| parser.push(p, &mut row))?;
+        let meta = parser.finish()?;
+        eyre::ensure!(holds_app, "the file holds no app state");
+        Ok(meta)
     }
 }
 
@@ -489,7 +522,7 @@ pub fn path_in(dir: &Path, name: &str) -> EyreResult<PathBuf> {
 }
 
 /// The recovery files in `dir` of one subject (`prefix`, a [`file_name`]
-/// up to its index), oldest first.
+/// up to its index), by name.
 pub fn files_of(dir: &Path, prefix: &str) -> EyreResult<Vec<PathBuf>> {
     let mut out = Vec::new();
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -505,14 +538,25 @@ pub fn files_of(dir: &Path, prefix: &str) -> EyreResult<Vec<PathBuf>> {
     Ok(out)
 }
 
-/// Keep the newest [`KEEP`] files of one subject; answers how many went.
-pub fn prune(dir: &Path, prefix: &str) -> EyreResult<usize> {
-    let files = files_of(dir, prefix)?;
+/// Keep the newest [`KEEP`] files of one subject ([`sort_oldest_first`]) and the newest of
+/// `group`, which it is in now; a file that does not read stays, as does `written`, the file this
+/// pass wrote: a cluster founded again starts its log at a low index. Answers how many went.
+pub fn prune(dir: &Path, prefix: &str, group: u64, written: Option<&Path>) -> EyreResult<usize> {
+    let mut files: Vec<Opened> = files_of(dir, prefix)?
+        .iter()
+        .filter_map(|f| read(f).ok())
+        .collect();
+    sort_oldest_first(&mut files, |f| &f.header);
+    let present = files.iter().rposition(|f| f.header.group == group);
     let excess = files.len().saturating_sub(KEEP);
-    for old in &files[..excess] {
-        std::fs::remove_file(old)?;
+    let mut gone = 0;
+    for (i, old) in files.iter().enumerate().take(excess) {
+        if Some(i) != present && Some(old.path.as_path()) != written {
+            std::fs::remove_file(&old.path)?;
+            gone += 1;
+        }
     }
-    Ok(excess)
+    Ok(gone)
 }
 
 #[cfg(test)]
@@ -560,7 +604,7 @@ mod tests {
             })
             .collect();
         rows.push(PortableRow::Plain {
-            key: b"\0head".to_vec(),
+            key: crate::app::rows::HEAD.to_vec(),
             value: b"{}".to_vec(),
         });
         rows
@@ -607,6 +651,18 @@ mod tests {
             .unwrap();
         assert_eq!(got, meta);
         assert_eq!(back, rows());
+        // Without its head the rows are no app's state.
+        let headless = Subject {
+            index: subject(Kind::App).index + 1,
+            ..subject(Kind::App)
+        };
+        let path = write(dir.path(), headless, &public, &signer, |out| {
+            write_app_meta(out, &meta)
+        });
+        let empty = read(&path.unwrap().unwrap()).unwrap();
+        let empty_key = open_key(&empty.header, &secret).unwrap();
+        let e = empty.app(&empty_key, |_| Ok(())).unwrap_err();
+        assert_eq!(e.to_string(), "the file holds no app state");
         // Another holder's key opens nothing.
         let (other, _) = new_keypair();
         assert!(open_key(&opened.header, &other).is_err());
@@ -667,10 +723,43 @@ mod tests {
             s.index = index;
             let _path = write(dir.path(), s, &public, &signer, |out| out(b"")).unwrap();
         }
-        assert_eq!(prune(dir.path(), "app-app.").unwrap(), 2);
+        assert_eq!(prune(dir.path(), "app-app.", 7, None).unwrap(), 2);
         let left = files_of(dir.path(), "app-app.").unwrap();
         assert_eq!(left.len(), KEEP);
         assert!(left[0].to_string_lossy().contains(&format!("{:020}", 3)));
+
+        // A restored app: its group's log starts again, and one file does not read.
+        let file = |group, index, written_at| {
+            let s = Subject {
+                group,
+                index,
+                written_at,
+                ..subject(Kind::App)
+            };
+            write(dir.path(), s, &public, &signer, |out| out(b"")).unwrap()
+        };
+        let kept = || -> Vec<(u64, u64)> {
+            let files = files_of(dir.path(), "app-app.").unwrap();
+            let read = files.iter().filter_map(|f| read(f).ok());
+            read.map(|o| (o.header.group, o.header.index)).collect()
+        };
+        let unread = dir.path().join(format!("app-app.{:020}.0{SUFFIX}", 0));
+        std::fs::write(&unread, b"cut").unwrap();
+        let then = 1_700_000_000;
+        let _new = file(8, 4, then + 1).unwrap();
+        assert_eq!(prune(dir.path(), "app-app.", 8, None).unwrap(), 1);
+        assert_eq!(kept(), [(7, 4), (8, 4), (7, 5)]);
+        // Of the group it is in now one stays, also where this node's clock went back.
+        for index in 1..=2 {
+            let _new = file(9, index, then - 1).unwrap();
+        }
+        assert_eq!(prune(dir.path(), "app-app.", 9, None).unwrap(), 1);
+        assert_eq!(kept(), [(9, 2), (7, 4), (8, 4), (7, 5)]);
+        assert!(unread.exists());
+        // The file just written stays also where its log starts again in the same group.
+        let again = file(7, 1, then - 2).unwrap();
+        let _gone = prune(dir.path(), "app-app.", 7, Some(&again)).unwrap();
+        assert!(again.exists());
     }
 
     #[test]

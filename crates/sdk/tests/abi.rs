@@ -201,7 +201,7 @@ fn abi_lists_every_method_with_its_attributes() {
     );
 
     assert_eq!(abi_json["abiVersion"], 1);
-    assert_eq!(abi_json["world"], "calimero:app@1.1.0");
+    assert_eq!(abi_json["world"], "calimero:app@1.1.1");
     assert_eq!(
         abi_json["state"],
         json!({
@@ -209,6 +209,7 @@ fn abi_lists_every_method_with_its_attributes() {
                 "blobs": "table",
                 "bookings": "table",
                 "nextId": "counter",
+                "outcomes": "unorderedMap",
                 "titles": "unorderedMap",
             },
             "version": 3,
@@ -261,6 +262,32 @@ fn abi_types_carry_the_shapes_methods_answer_and_the_json_matches() {
                     ["checkedIn", "bool"],
                 ],
             },
+            "ComputeOutcome": {
+                "kind": "record",
+                "fields": [
+                    ["run", "RunId"],
+                    ["method", "string"],
+                    ["attempt", "u32"],
+                    ["status", "ComputeStatus"],
+                    ["reason", "option<string>"],
+                    ["result", "option<string>"],
+                    ["outputs", "list<ComputeOutput>"],
+                    ["usage", "ComputeUsage"],
+                ],
+            },
+            "ComputeOutput": {
+                "kind": "record",
+                "fields": [["id", "BlobRef"], ["size", "u64"], ["sha256", "string"]],
+            },
+            "ComputeStatus": {
+                "kind": "enum",
+                "variants": [{ "name": "done" }, { "name": "failed" }, { "name": "cancelled" }],
+            },
+            "ComputeUsage": {
+                "kind": "record",
+                "fields": [["cpuSeconds", "f64"], ["gibSeconds", "f64"], ["fuel", "u64"]],
+            },
+            "RunId": { "kind": "newtype", "type": "string" },
             "JobDelivery": {
                 "kind": "record",
                 "fields": [

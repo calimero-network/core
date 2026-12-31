@@ -117,10 +117,149 @@ under `frontend/` (`FRONTEND_UNSAFE_PATH`), listed twice
 (`FRONTEND_UNSUPPORTED_TYPE`), over 32 MiB (`FRONTEND_TOO_LARGE`), whose
 entry is missing or not HTML (`FRONTEND_NO_ENTRY`, `FRONTEND_ENTRY_NOT_HTML`),
 or whose bytes do not match the manifest (`FRONTEND_SIZE_MISMATCH`,
-`FRONTEND_HASH_MISMATCH`, `FRONTEND_MISSING_FILE`).
+`FRONTEND_HASH_MISMATCH`, `FRONTEND_MISSING_FILE`), and `frontend.embed`
+patterns that break the rules [below](#pages-other-websites-may-frame).
 
 A release that changes only the frontend is a release like any other: an
 instance moves to it with an upgrade ([Ship a new version](/build/ship-v2/)).
+
+## Pages other websites may frame
+
+Every page is served with `frame-ancestors 'self'`: no other website can show
+it in an `<iframe>`. A page is framed by another website only when three
+parties agree: the publisher marks it as safe to frame in the signed release,
+the instance's owner names the websites that may frame it, and the
+organization has not switched embedding off. The node then serves those pages,
+on the instance route `/app/{app}/{path}` only, with
+`frame-ancestors 'self' <the owner's websites>`; every other page and route
+keeps `frame-ancestors 'self'`.
+
+The publisher's half is `frontend-embed` in the crate's
+`[package.metadata.calimero]`, which `meroctl app pack` signs into the
+manifest's `frontend.embed`:
+
+```toml
+frontend-embed = ["widget/*", "book.html"]
+```
+
+Each entry is a path relative to the frontend root: a file (`book.html`), or a
+folder followed by `*` (`widget/*`, every file under `widget/` at any depth;
+`*` alone is every file). A pattern has no leading `/`, no `.` or `..`
+segment, only the characters a frontend path may hold, `*` only as its whole
+last segment, and at most 256 bytes; a release lists at most 8, and each must
+match a file of the frontend, or `pack` and the node refuse it
+(`FRONTEND_BAD_EMBED`, `FRONTEND_TOO_MANY_EMBED`,
+`FRONTEND_EMBED_MATCHES_NOTHING`). The patterns match the file a request is
+answered with, so a folder's `index.html` is matched by its own path. In a
+single-page app the node answers every client route with the frontend's entry
+(`index.html` by default), so `widget/*` covers none of those routes, and
+marking the entry marks them all. They are shown before install,
+`/.well-known/calimero.json` lists them by release
+(`embed`), and an update that marks a page no earlier pattern covered is red
+(`embedAdded`), so it never applies without a person's approval.
+
+The owner's half is the instance's list of websites: its owner or an admin of
+its organization sets it, with a passkey, as `PUT /apps/{app}/embed-sites
+{ sites }` (`meroctl instance embed-sites INSTANCE --site https://shop.example.com`).
+Each site is an origin as `frontend.connect` writes one: `https://` and a
+lowercase DNS name of two labels or more, its leftmost label optionally `*`
+(every subdomain), with no port or path; a list holds at most 16 (a wildcard
+counts as one) and none twice (`BAD_EMBED_SITE`, `TOO_MANY_EMBED_SITES`). An
+empty list turns framing off. The organization's half is its `allowEmbedding`
+setting, on by default ([Embedding](/protocol/organizations/#embedding)).
+
+While all three agree, a marked page is served at the instance's own URL,
+`/app/{app}/{path}`, instead of redirecting to `/{version}/{path}`: the browser
+checks the `frame-ancestors` of the response it frames, so the page must be
+answered where the other website points its `<iframe>`. It carries the same
+bytes and headers as on the release's route, with the owner's websites added
+to `frame-ancestors` and `Cache-Control: no-cache` (the URL names no release,
+and the list may change). A file the page loads by a relative URL resolves
+under `/app/{app}/` too: a marked one (`widget/app.js` under `widget/*`) is
+served there, and any other redirects to its release, which a browser follows
+for a script, style or image. A page the frame navigates to that is not marked
+redirects to the release's route and is refused framing there, as is every page
+once the owner empties the list or the organization switches embedding off.
+
+The framed page learns where it is from `/app/{app}/.well-known/calimero.json`:
+the package's well-known file, with `app` and the websites that may frame the
+instance's pages (`embedSites`, left out while none may).
+
+### Embed a page, step by step
+
+1. **Mark the page.** Put `frontend-embed = ["embed.html"]` in the crate's
+   `[package.metadata.calimero]`, and load everything the page needs by
+   relative URL (`<script src="embed.js">`), as the policy above requires.
+   Pack and install the release.
+2. **List the website.** The instance's owner names it:
+   `meroctl instance embed-sites INSTANCE --site https://shop.example.com`
+   (or `PUT /apps/{app}/embed-sites`). `meroctl instance embed-sites INSTANCE`
+   reads the list and the organization's `allowEmbedding` back.
+3. **Frame the instance's URL.** The website points its `<iframe>` at
+   `https://{label}.D/app/{app}/embed.html`, never at `/{version}/...`, which
+   no other website may frame.
+4. **Talk only to the listed websites.** A frame can receive a message from any
+   window, and the browser does not check who sent it. The page answers only its
+   own parent, and only when that parent is on one of the instance's websites,
+   which it reads from the well-known file; it replies to that origin alone:
+
+```js
+// embed.js, beside embed.html
+const app = location.pathname.split('/')[2];
+const sites = fetch(`/app/${app}/.well-known/calimero.json`)
+  .then((r) => r.json())
+  .then((w) => w.embedSites ?? []);
+
+// A site `https://*.example.com` names every subdomain of example.com.
+const listed = (list, origin) =>
+  list.some((s) =>
+    s.startsWith('https://*.') ? origin.startsWith('https://') && origin.endsWith(s.slice(9)) : s === origin,
+  );
+
+window.addEventListener('message', async (e) => {
+  if (e.source !== window.parent || !listed(await sites, e.origin)) return;
+  e.source.postMessage({ got: e.data }, e.origin);
+});
+```
+
+```html
+<!-- on https://shop.example.com -->
+<iframe id="book" src="https://{label}.D/app/{app}/embed.html"></iframe>
+<script>
+  const book = document.getElementById('book');
+  book.onload = () => book.contentWindow.postMessage('hello', 'https://{label}.D');
+  addEventListener('message', (e) => {
+    if (e.source === book.contentWindow && e.origin === 'https://{label}.D') console.log(e.data);
+  });
+</script>
+```
+
+A framed page lives in the other website's corner of the browser: browsers
+partition a frame's storage (`localStorage`, `sessionStorage`, IndexedDB,
+cookies) by the top-level site. What the page keeps while framed on
+`shop.example.com` (a session, the `seed` of a
+[public link](/protocol/organizations/#public-links) visitor) is not what it
+keeps on the app's own host or framed by another website: a visitor is a new
+visitor on each website, and a member signs in once per website. A member signs
+in at the top level, because the node's account and consent pages refuse every
+frame: call `client.openApp({ display: 'popup', ... })` from a click in the
+frame (a redirect would send the frame itself to the node's page, which the
+browser refuses). The popup opens the node's page and comes back to `returnTo`,
+by default the framed page's own URL on the package's origin, where the frame
+reads the return as `openApp` does for any popup, and keeps the session in its
+partitioned storage.
+`crates/node/tests/consent-page/tests/embed.spec.mjs` checks in Chromium that
+the frame loads for the listed website only, with its relative files, and
+answers its messages; it does not sign anyone in from a frame.
+
+<Aside>
+  Naming websites and the `allowEmbedding` setting need the cluster version
+  1.0.13 or later (`409 FEATURE_NOT_ACTIVE` below it), as does installing a
+  release that marks pages. An older node ignores the key and records the
+  release without its patterns. Every node takes that record at its word: none
+  of its pages is framed, its card shows none, and an update from it to a
+  release that marks pages is red (`embedAdded`).
+</Aside>
 
 ## Develop it locally
 
@@ -146,9 +285,10 @@ is 52 base32 characters of the package's hashed name
 | --- | --- |
 | `/` | redirects to `/{newest version}/` |
 | `/{version}/{path}` | that release's file; a path ending in `/` is that directory's `index.html` when the frontend has one, so a multi-page frontend can link to `console/`; any other path under the version is the entry, for client-side routes |
-| `/app/{app}/{path}` | redirects to `/{version}/{path}` of the release that instance runs, so a link you give a customer keeps opening the frontend that matches their instance |
+| `/app/{app}/{path}` | redirects to `/{version}/{path}` of the release that instance runs, so a link you give a customer keeps opening the frontend that matches their instance; a page that release marks for framing is served here instead while websites may frame it ([above](#pages-other-websites-may-frame)) |
+| `/app/{app}/.well-known/calimero.json` | the package's well-known file with `app`, the instance's id, and `embedSites`, the websites that may frame its pages (left out while none may) |
 | `/d/{deployment}/{path}` | redirects to `/{version}/{path}?deployment={id}`, the release that deployment offers |
-| `/.well-known/calimero.json` | `{ package, cluster, versions, deployments, api }`: the cluster serving the page (its name, for display and routing, never trust), the releases, the deployments offering the package and the cluster's API URLs |
+| `/.well-known/calimero.json` | `{ package, cluster, versions, deployments, api, embed? }`: the cluster serving the page (its name, for display and routing, never trust), the releases, the deployments offering the package, the cluster's API URLs and, by release, the pages it marks as ones other websites may frame (left out while none marks any) |
 
 Every redirect keeps the query, so `/?invite=…` reaches the page with its token.
 Only `GET` and `HEAD` are served; an unknown label is a `404`, never a node
@@ -269,8 +409,8 @@ returnTo }` (any session of the account, a bound one included) and navigates
 to the answer's `url`. The kinds are `release`, `upgrade`, `outbound`,
 `createOrg`, `createInvite`, `acceptInvite`, `leaveOrg`, `removeMember`,
 `setMemberRole`, `setMemberTeams`, `removeMemberTeams`, `revokeInvite`,
-`renameOrg`, `deleteOrg`, `setCapabilities` and `setAllApps`; mero-js has a
-builder for each (`releaseConsent`, `upgradeConsent`, `createOrgConsent`, ...).
+`renameOrg`, `deleteOrg`, `addApps`, `setCapabilities` and `setAllApps`; mero-js has a
+builder for most (`releaseConsent`, `upgradeConsent`, `createOrgConsent`, ...).
 
 - For a package-bound session, `returnTo` must be on one of the package's
   own origins (its `{label}.D` and other hosts, a registered or served

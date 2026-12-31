@@ -359,6 +359,7 @@ impl Log {
             }
             Op::RemoveNode { id, proof } => SystemCmd::RemoveNode {
                 id,
+                fleet_version: None,
                 proof: Self::signed(proof, "__remove_node", &json!({ "id": id })),
             },
             Op::CreateApiKey { actor, key, proof } => {
@@ -368,6 +369,8 @@ impl Log {
                     account: PEOPLE[actor].into(),
                     label: "ci".into(),
                     apps: None,
+                    package: None,
+                    org: None,
                     methods: None,
                     legacy_pipelines: None,
                     read_only: true,

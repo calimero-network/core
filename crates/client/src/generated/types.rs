@@ -198,6 +198,9 @@ pub struct OrgSettingsBody {
     #[serde(rename = "allowPublicLinks")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_public_links: Option<bool>,
+    #[serde(rename = "allowEmbedding")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_embedding: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm: Option<Confirm>,
 }
@@ -218,6 +221,9 @@ pub struct OrgUpgradeBody {
     #[serde(rename = "operatorProof")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator_proof: Option<OperatorProof>,
+    #[serde(rename = "withoutRestorePoint")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub without_restore_point: Option<bool>,
 }
 
 /// The request body of `POST /orgs/{org}/publishers`.
@@ -253,6 +259,9 @@ pub struct PublisherUpgradeBody {
     pub version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub migrate: Option<String>,
+    #[serde(rename = "withoutRestorePoint")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub without_restore_point: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm: Option<Confirm>,
 }
@@ -670,7 +679,7 @@ pub struct AppRestoredBackup {
     pub extra: Map<String, Value>,
 }
 
-/// An app restored from a backup or a recovery file: its new group, the rows seeded, the backup it came from and the group's status once every replica holds it.
+/// An app restored from a backup or a recovery file: its new group, the rows seeded, the backup it came from and the group's status once every replica holds it. `useBackupSecrets`: the caller chose the backup's secret values. `secretsAsOf`: the app's present ones could not be read again once the restore was logged, so one changed since then (Unix seconds) may have its older value: set it again.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AppRestored {
     pub app: String,
@@ -678,6 +687,12 @@ pub struct AppRestored {
     pub rows: u64,
     pub backup: AppRestoredBackup,
     pub status: GroupStatus,
+    #[serde(rename = "useBackupSecrets")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_backup_secrets: Option<bool>,
+    #[serde(rename = "secretsAsOf")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secrets_as_of: Option<u64>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -818,7 +833,147 @@ pub struct AppsReport {
     pub extra: Map<String, Value>,
 }
 
-/// What `POST /ops/backup` answers: how many backups were written (`written`), the subjects (an app id, `system`, a session or tenant group's subject) whose backup the directory now holds (`backedUp`), the groups the node stopped holding while the backup ran and so skipped (`skipped`), and the groups backed up from a snapshot behind what the node applied, or with none (`behind`). Each list is left out when empty, as a node before 1.0.0-rc.43 leaves all three.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BuildStatusError {
+    pub status: u64,
+    pub error: String,
+    pub message: String,
+    /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::route::present"
+    )]
+    pub details: Option<Value>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /ops/apps/{app}/build`: whether the last build of the app's state on this node runs (`running`), whether it still looks through the backup files for what it needs (`searching`), the Unix minute asked for and the `founding`, `unproven` and `broughtBack` named with it, when it began and ended (Unix seconds), and what it `built` or the `error` it ended with (`NODE_STOPPING`, without `endedAt`: the node stopped before it said how it went).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BuildStatus {
+    pub running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub searching: Option<bool>,
+    pub minute: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub founding: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unproven: Option<bool>,
+    #[serde(rename = "broughtBack")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brought_back: Option<String>,
+    #[serde(rename = "startedAt")]
+    pub started_at: u64,
+    #[serde(rename = "endedAt")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub built: Option<StateBuilt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<BuildStatusError>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum StateBuiltNotProven {
+    /// `tooFew`.
+    TooFew,
+    /// `replicasDiffer`.
+    ReplicasDiffer,
+    /// `noPack`.
+    NoPack,
+    /// A value this client does not know yet.
+    Other(String),
+}
+
+impl StateBuiltNotProven {
+    /// The value on the wire.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::TooFew => "tooFew",
+            Self::ReplicasDiffer => "replicasDiffer",
+            Self::NoPack => "noPack",
+            Self::Other(s) => s,
+        }
+    }
+}
+
+impl Serialize for StateBuiltNotProven {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for StateBuiltNotProven {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match String::deserialize(d)?.as_str() {
+            "tooFew" => Self::TooFew,
+            "replicasDiffer" => Self::ReplicasDiffer,
+            "noPack" => Self::NoPack,
+            other => Self::Other(other.to_owned()),
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct StateBuiltUnreadItem {
+    pub file: String,
+    pub why: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `POST /ops/apps/{app}/build`: a state that was built. `name` is what a restore names, on the same node; `sha256` is of that file. `founding`, `group`, `term` and `index` say which entry is its last, and `at` when that was applied, as the files say (Unix seconds). `asOf`: up to when the state holds every entry (Unix seconds), at most the end of the minute: where it is before that, later entries of the minute may be missing. `laterIndex`: the last entry the files show to have come before the end of the minute, where the state lacks it. `proven`: a majority of the replicas agreed on this state; not that it is the newest. `notProven`: why it is not: too few replicas confirmed it (`tooFew`), they are known to have had different states (`replicasDiffer`), or no pack at hand names the app's log, so whether they differed is not known (`noPack`). `newestMinute`: the newest Unix minute of a pack at hand that reads, by the clock of the node that wrote it. `namedUntil`: by node, the last Unix minute in which its packs at hand tell of the app; what was found about the app after that is not known here. `holeAfter`: the backups show that the log went on after `index`, and the next entries are missing. `packsFrom`: the nodes whose packs of that minute were at hand; `voters`: the nodes that vote, by the proof the state was judged by (empty: there is none). A voter that is not in `packsFrom` may have known of later entries of that minute. `unread`: the first of the files that may be of the app and were not used, and why; `moreUnread`: how many more there are. `missingSegments`: the first of the segments of the state's files that are neither in this node's store nor in its backup directory, by their names in `segments/`; `moreMissing`: how many more there are. `segmentsUnchecked`: the build's time was over before they were looked for. A restore asks the other nodes for them, and is refused while one is not to be had.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct StateBuilt {
+    pub name: String,
+    pub sha256: String,
+    pub minute: u64,
+    pub founding: String,
+    pub group: u64,
+    pub term: u64,
+    pub index: u64,
+    pub at: u64,
+    #[serde(rename = "asOf")]
+    pub as_of: u64,
+    #[serde(rename = "laterIndex")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub later_index: Option<u64>,
+    pub proven: bool,
+    #[serde(rename = "notProven")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_proven: Option<StateBuiltNotProven>,
+    #[serde(rename = "newestMinute")]
+    pub newest_minute: u64,
+    #[serde(rename = "namedUntil")]
+    pub named_until: BTreeMap<String, u64>,
+    #[serde(rename = "holeAfter")]
+    pub hole_after: bool,
+    #[serde(rename = "packsFrom")]
+    pub packs_from: Vec<u64>,
+    pub voters: Vec<u64>,
+    pub unread: Vec<StateBuiltUnreadItem>,
+    #[serde(rename = "moreUnread")]
+    pub more_unread: u64,
+    #[serde(rename = "missingSegments")]
+    pub missing_segments: Vec<String>,
+    #[serde(rename = "moreMissing")]
+    pub more_missing: u64,
+    #[serde(rename = "segmentsUnchecked")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segments_unchecked: Option<bool>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// What `POST /ops/backup` answers: how many backups were written (`written`), the subjects (an app id, `system`, a tenant group's subject) whose backup the directory now holds (`backedUp`), the groups it skipped because the node stopped holding or leading them while the backup ran, holds nothing of them yet, or left them to their leader, which answered while this node's copy was behind (`skipped`), and the groups backed up from a snapshot behind what the node applied, or with none, or that no leader confirmed as current (`behind`). Each list is left out when empty, as a node before 1.0.0-rc.43 leaves all three. `filesWaiting`: how many pieces of files the backups on this node still wait for, which its next passes copy; left out while that is not known.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BackupWritten {
     pub written: u64,
@@ -829,12 +984,15 @@ pub struct BackupWritten {
     pub skipped: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub behind: Option<Vec<BackupBehind>>,
+    #[serde(rename = "filesWaiting")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_waiting: Option<u64>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
-/// A group `POST /ops/backup` backed up behind what the node applied: the fresh snapshot it asked for did not come in time, so it took the one before (`index`; `null`: the group had none) of what the node had applied (`applied`).
+/// A group `POST /ops/backup` backed up behind what the node applied: the fresh snapshot it asked for did not come in time, so it took the one before (`index`; `null`: the group had none) of what the node had applied (`applied`). Where no leader confirmed that the node was current, `applied` is `index`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BackupBehind {
     pub subject: String,
@@ -845,7 +1003,7 @@ pub struct BackupBehind {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), secrets, `uses`, `publicViews` (the views it serves to anyone) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
+/// `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), the pages of its frontend other websites may frame (`embed`, path patterns relative to the frontend root), secrets, `uses`, `publicViews` (the views it serves to anyone) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CapabilityCard {
     pub package: String,
@@ -861,6 +1019,8 @@ pub struct CapabilityCard {
     pub outbound: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connect: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embed: Option<Vec<String>>,
     /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
     pub secrets: Value,
     #[serde(rename = "secretBindings")]
@@ -1196,6 +1356,8 @@ pub struct LinkView {
     pub expired: bool,
     #[serde(rename = "ratePerMinute")]
     pub rate_per_minute: u64,
+    #[serde(rename = "maxBodyBytes")]
+    pub max_body_bytes: u64,
     #[serde(rename = "createdBy")]
     pub created_by: String,
     #[serde(rename = "createdAt")]
@@ -1336,6 +1498,8 @@ pub struct OpsGroupsItemsItem {
     #[serde(rename = "stateBytes")]
     pub state_bytes: Option<u64>,
     pub stopped: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<GroupBackup>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1347,6 +1511,24 @@ pub struct OpsGroups {
     pub node: u64,
     pub items: Vec<OpsGroupsItemsItem>,
     pub next: Option<String>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The names packages are served at under the apps domain, each with its package.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AppNames {
+    pub names: BTreeMap<String, String>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /ops/joint-accounts`: whether the operator turned joint accounts on.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JointSetting {
+    pub allowed: bool,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1412,7 +1594,18 @@ pub struct SecretLimitsTotal {
     pub extra: Map<String, Value>,
 }
 
-/// The operator's monthly ceiling on one of its secrets, per grantee (each instance and each organization it grants) and in `total` over every grantee and instance it reached, whatever grant reached it, reset when the UTC month turns: `requests`, the requests the node sent carrying it; `units`, by pattern (a unit's name, or a prefix ending in `*`; at most 16), what the runs that carried it reported with `env::usage`. Unit limits need a request limit beside them, per grantee and in `total`: units are the app's word, requests the node's count. Reached, a request that would carry the secret is refused `SecretLimitReached` and the secret is not attached.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SecretLimitsPerOrg {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units: Option<BTreeMap<String, u64>>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The operator's monthly ceiling on one of its secrets, per grantee (each instance and each organization it grants) in `total` over every grantee and instance it reached, whatever grant reached it, and in `perOrg` for each organization whose instances it reached, whatever grant reached them, reset when the UTC month turns: `requests`, the requests the node sent carrying it; `units`, by pattern (a unit's name, or a prefix ending in `*`; at most 16), what the runs that carried it reported with `env::usage`. Unit limits need a request limit beside them, per grantee, in `total` and in `perOrg`: units are the app's word, requests the node's count. Reached, a request that would carry the secret is refused `SecretLimitReached` and the secret is not attached.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SecretLimits {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1421,6 +1614,9 @@ pub struct SecretLimits {
     pub units: Option<BTreeMap<String, u64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total: Option<SecretLimitsTotal>,
+    #[serde(rename = "perOrg")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_org: Option<SecretLimitsPerOrg>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1445,7 +1641,7 @@ pub struct OperatorSecretUsageItemsItem {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /ops/secrets/{name}/usage`: the UTC month (`yyyymm`), the secret's limits, what every run that carried it spent that month (`total`) and a page of what each grantee spent, as the system log holds them.
+/// `GET /ops/secrets/{name}/usage`: the UTC month (`yyyymm`), the secret's limits, what every run that carried it spent that month (`total`) and a page of what each grantee spent (under `perOrg`, each organization it reached too), as the system log holds them.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OperatorSecretUsage {
     pub month: u64,
@@ -1481,6 +1677,8 @@ pub struct OperatorSecretCleared {
 pub struct OpsStatusItemsItem {
     pub app: String,
     pub status: GroupStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<GroupBackup>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1497,10 +1695,23 @@ pub struct OpsStatusOutbound {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OpsStatusFoundedAgain {
+    pub at: u64,
+    #[serde(rename = "backupAt")]
+    pub backup_at: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. `backups` is its `--backup-dir` (left out without one), and an item's `backup` the app's newest backup there, while this node backs the app up. `foundedAgain` is as in `GET /health`. `foundingError` is there while this node cannot found its cluster (again): a code and why, as `UNKNOWN_BACKUP_FORMAT: a backup is of a format this release does not read`; the node's log names the file.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OpsStatus {
     pub node: u64,
+    #[serde(rename = "foundingError")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub founding_error: Option<String>,
     pub system: GroupStatus,
     pub governance: Governance,
     pub items: Vec<OpsStatusItemsItem>,
@@ -1511,6 +1722,195 @@ pub struct OpsStatus {
     pub rollback: Option<RollbackStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outbound: Option<OpsStatusOutbound>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backups: Option<BackupsStatus>,
+    #[serde(rename = "foundedAgain")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub founded_again: Option<OpsStatusFoundedAgain>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BackupsStatusKeyCopy {
+    pub release: String,
+    #[serde(rename = "writtenAt")]
+    pub written_at: Option<u64>,
+    pub good: bool,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A node's `--backup-dir` as its last backup pass, which ended at `checkedAt` (Unix seconds), found it: the cluster key's copy for this node's release (`keyCopy`), how many groups the pass covered and how many of those have a good newest backup. 0 groups: nothing was checked (the node leads no group). `null` and 0 before the first pass. `pieces`: apps are backed up in pieces, not as whole states. `piecesFault` says why not, or why the pieces are not known to be taken away, and is `null` when all is well: `clusterVersion` (the cluster version does not bring pieces yet), `noUploader` (`--backup-upload-state` or `--backup-upload-url` is not set), `otherUrl` (the state file names another address than `--backup-upload-url`) or `uploaderSilent` (the state file does not read, or says no answer of the bucket in the last 7 days).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BackupsStatus {
+    #[serde(rename = "checkedAt")]
+    pub checked_at: Option<u64>,
+    #[serde(rename = "keyCopy")]
+    pub key_copy: Option<BackupsStatusKeyCopy>,
+    pub groups: u64,
+    pub good: u64,
+    pub pieces: bool,
+    #[serde(rename = "piecesFault")]
+    pub pieces_fault: Option<String>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /ops/differences`. `items`: the differences between apps' replicas that wait for the operator's decision; `fresh`: whether this node had caught up with root's log. `recorded`: whether the cluster version records them there (from 1.0.16 on); below it only the node that found one shows it. `notCompared`: the apps this node leads whose last comparison lacked one of their other voters.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OpsDifferences {
+    pub node: u64,
+    pub fresh: bool,
+    pub recorded: bool,
+    pub items: Vec<OpenDifference>,
+    #[serde(rename = "notCompared")]
+    pub not_compared: Vec<AppNotCompared>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OpenDifferenceFullByItem {
+    pub node: u64,
+    pub at: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The differences between the replicas of one app group. `current`: the app runs on this group now, else it left it (a restore, an undo). `logged`: root's log has them, so every node shows them and they can be decided on; else only the node that answers has them yet. `full`: it differed more often than `sightings` shows, as the nodes in `fullBy` reported (when: RFC 3339). `seen`: what a decision on all of it signs, that no replica of a group the app left was right, or, once each sighting is decided, that `full` is signed off.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OpenDifference {
+    pub app: String,
+    pub group: u64,
+    pub current: bool,
+    pub logged: bool,
+    pub full: bool,
+    #[serde(rename = "fullBy")]
+    pub full_by: Vec<OpenDifferenceFullByItem>,
+    pub seen: String,
+    pub sightings: Vec<DifferenceSighting>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DifferenceSightingSidesItem {
+    pub digest: String,
+    pub nodes: Vec<u64>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DifferenceSightingReportedItem {
+    pub node: u64,
+    pub at: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A log index an app's replicas had different states at: the nodes that agreed with each other there with their state digest (hex), the largest side first; the nodes that reported it and when (RFC 3339); and `seen`, which a decision on it signs and which changes when a node is added. `confirmed`: the nodes whose own digest there is as the reports say, by their own word; the digests of the others are the reporters' word. Empty: only the word of the nodes that reported it, and a decision on it settles no node.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DifferenceSighting {
+    pub index: u64,
+    pub seen: String,
+    pub sides: Vec<DifferenceSightingSidesItem>,
+    pub reported: Vec<DifferenceSightingReportedItem>,
+    pub confirmed: Vec<u64>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum AppNotComparedMissingItemWhy {
+    /// `noDigests`.
+    NoDigests,
+    /// `notComparable`.
+    NotComparable,
+    /// A value this client does not know yet.
+    Other(String),
+}
+
+impl AppNotComparedMissingItemWhy {
+    /// The value on the wire.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::NoDigests => "noDigests",
+            Self::NotComparable => "notComparable",
+            Self::Other(s) => s,
+        }
+    }
+}
+
+impl Serialize for AppNotComparedMissingItemWhy {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for AppNotComparedMissingItemWhy {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match String::deserialize(d)?.as_str() {
+            "noDigests" => Self::NoDigests,
+            "notComparable" => Self::NotComparable,
+            other => Self::Other(other.to_owned()),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AppNotComparedMissingItem {
+    pub node: u64,
+    pub why: AppNotComparedMissingItemWhy,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// An app whose leader's last comparison of its replicas' states lacked one of its other voters, since when (RFC 3339), and the voters that are missing: `noDigests` (down, unreachable or without a whole copy) or `notComparable` (it lags too far, or its release makes digests of another kind).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AppNotCompared {
+    pub app: String,
+    pub group: u64,
+    pub since: String,
+    pub missing: Vec<AppNotComparedMissingItem>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct GroupBackupPieces {
+    pub proven: Option<u64>,
+    pub copy: Option<u64>,
+    #[serde(rename = "copyWrittenAt")]
+    pub copy_written_at: Option<u64>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A group's newest backup in the node's `--backup-dir`: the log index it is at and when it was written (Unix seconds; both `null` when no backup can be named the newest). `good`: the last pass backed the group up, and the backup's manifest, every frame of its file and the cluster key's copy for this node's release opened. `reason` says why it is not good (`null` when it is): `failed` (the pass could not back it up), `stopped` (the group is stopped on this node), `behind` (backed up behind what the node had applied, or a system or organization group no leader confirmed as current), `unreadable`, `files` (some bytes of the app's files are not in the directory yet), `unclear` (the backup written last is not the one at the highest log index), `keyCopy`, or, of an app whose log entries are backed up, `gap` (entries are in no pack this node wrote, and no full copy of its own is after them; another node's packs may hold them), `differs` (its replicas have different states), `notProven` (no majority of its voters confirmed a state for 10 minutes) or `lowDisk` (the disk has no room for more). An idle group's backup stays the newest while `index` is what the group applied; an organization's is written once what it holds changed, and once a day, so its `index` may be lower. `pieces` is there while the app's log entries are backed up every minute: `index` and `writtenAt` are then its last piece's, `proven` the index of the newest state a majority of its voters confirmed, `copy` the index of the node's newest full copy and `copyWrittenAt` when that was written (Unix seconds).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct GroupBackup {
+    pub index: Option<u64>,
+    #[serde(rename = "writtenAt")]
+    pub written_at: Option<u64>,
+    pub good: bool,
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pieces: Option<GroupBackupPieces>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1525,18 +1925,20 @@ pub struct JobCancelled {
     pub extra: Map<String, Value>,
 }
 
-/// An app's group and replica nodes.
+/// An app's group and replica nodes; `moving` says a move of it began and has not ended, so `replicas` names the old nodes and the new ones.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PlacedApp {
     pub app: String,
     pub group: u64,
     pub replicas: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moving: Option<bool>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
-/// A node's zone, role, attested release (`null`: unknown) and how many apps it holds.
+/// A node's zone, role, attested release (`null`: unknown), how many apps it holds and whether it is being drained for its removal.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PlacedNode {
     pub id: u64,
@@ -1544,6 +1946,8 @@ pub struct PlacedNode {
     pub role: NodeRole,
     pub release: Option<String>,
     pub apps: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draining: Option<bool>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1605,6 +2009,17 @@ pub struct PriceTableView {
     #[serde(rename = "egressGib")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub egress_gib: Option<u64>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET` and `PUT /apps/{app}/embed-sites`: the websites the instance's managers named that may frame its marked pages, and whether its organization allows embedding.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct EmbedSites {
+    pub sites: Vec<String>,
+    #[serde(rename = "allowEmbedding")]
+    pub allow_embedding: bool,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1697,6 +2112,21 @@ pub struct ReplicasSet {
     pub extra: Map<String, Value>,
 }
 
+/// What `POST /ops/apps/{app}/digest-difference` answers: what was decided, the replicas of the app whose state was another there (`replace`), that nothing is proven by it (`proven`, always `false`), and what the operator does next (`next`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DifferenceDecided {
+    pub app: String,
+    pub group: u64,
+    pub index: Option<u64>,
+    pub right: Option<String>,
+    pub replace: Vec<u64>,
+    pub proven: bool,
+    pub next: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// `GET /apps/{app}/runs`: a page of the app's compute runs, newest first, and the cursor of the next page (`null`: none).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RunList {
@@ -1774,13 +2204,33 @@ pub struct SystemRecovered {
     pub extra: Map<String, Value>,
 }
 
-/// What `POST /apps/{app}/undo` answers: each app group restored (its restore point's index, `null` when none), whether every group takes calls again, and each app reverted.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct UndoDoneKeptItem {
+    pub app: String,
+    pub node: u64,
+    pub backup: String,
+    pub index: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// What `POST /apps/{app}/undo` answers: each app group restored (its restore point's index, `null` when none), whether every group takes calls again, each app reverted, `overtaken: true` where a later undo or restore gave an app another group since, and the newest state each had (`kept`): for a week an operator can restore it by its name `backup` on node `node`. `useBackupSecrets`: the caller chose the restore points' secret values. `secretsAsOf`: the apps restored whose record has that field, each with its value.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UndoDone {
     pub app: String,
     pub groups: BTreeMap<String, Option<u64>>,
     pub restored: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overtaken: Option<bool>,
     pub apps: Vec<UndoPart>,
+    pub kept: Vec<UndoDoneKeptItem>,
+    #[serde(rename = "useBackupSecrets")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_backup_secrets: Option<bool>,
+    #[serde(rename = "secretsAsOf")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secrets_as_of: Option<BTreeMap<String, u64>>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2324,6 +2774,15 @@ pub struct AccountRequestMade {
     pub extra: Map<String, Value>,
 }
 
+/// `POST /account/requests/{request}/open`: where to send the person, the app's session sealed in its fragment.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AccountRequestOpened {
+    pub redirect: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// `POST /consent/requests`: the request, the page to send the person to, when it lapses and the code the page shows.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConsentRequestMade {
@@ -2372,6 +2831,8 @@ pub enum ConsentResultKind {
     RenameOrg,
     /// `deleteOrg`.
     DeleteOrg,
+    /// `addApps`.
+    AddApps,
     /// `setCapabilities`.
     SetCapabilities,
     /// `setAllApps`.
@@ -2415,6 +2876,7 @@ impl ConsentResultKind {
             Self::RevokeInvite => "revokeInvite",
             Self::RenameOrg => "renameOrg",
             Self::DeleteOrg => "deleteOrg",
+            Self::AddApps => "addApps",
             Self::SetCapabilities => "setCapabilities",
             Self::SetAllApps => "setAllApps",
             Self::SetEgress => "setEgress",
@@ -2454,6 +2916,7 @@ impl<'de> Deserialize<'de> for ConsentResultKind {
             "revokeInvite" => Self::RevokeInvite,
             "renameOrg" => Self::RenameOrg,
             "deleteOrg" => Self::DeleteOrg,
+            "addApps" => Self::AddApps,
             "setCapabilities" => Self::SetCapabilities,
             "setAllApps" => Self::SetAllApps,
             "setEgress" => Self::SetEgress,
@@ -2511,6 +2974,16 @@ impl<'de> Deserialize<'de> for ConsentResultStatus {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConsentResultOutcomeTeamsItem {
+    pub package: String,
+    #[serde(rename = "teamId")]
+    pub team_id: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConsentResultOutcome {
     #[serde(rename = "orgId")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2537,6 +3010,10 @@ pub struct ConsentResultOutcome {
     pub link: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teams: Option<Vec<ConsentResultOutcomeTeamsItem>>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2558,7 +3035,17 @@ pub struct ConsentResult {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports and the cluster's rollback epoch (`null`: a node without a rollback counter).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct HealthFoundedAgain {
+    pub at: u64,
+    #[serde(rename = "backupAt")]
+    pub backup_at: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports, the cluster's rollback epoch (`null`: a node without a rollback counter) and, in a cluster founded again from its backups or a recovery disk, when that last was (`at`) and when the system state it was founded from was backed up (`backupAt`), both in Unix seconds.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Health {
     pub ok: bool,
@@ -2570,6 +3057,9 @@ pub struct Health {
     pub cluster_version: String,
     #[serde(rename = "rollbackEpoch")]
     pub rollback_epoch: Option<u64>,
+    #[serde(rename = "foundedAgain")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub founded_again: Option<HealthFoundedAgain>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2915,6 +3405,99 @@ pub struct AccountView {
     #[serde(rename = "pendingChanges")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_changes: Option<Vec<PendingChange>>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /joint-accounts`: the caller's joint accounts, each with its members and the actions waiting on them (`args` is the action's own, free-form; `expiresAt` in Unix seconds).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JointAccounts {
+    pub items: Vec<JointAccount>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// An account its members hold together: what it does needs `threshold` of them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JointAccount {
+    #[serde(rename = "accountId")]
+    pub account_id: String,
+    pub name: String,
+    pub threshold: u64,
+    pub members: Vec<JointMember>,
+    pub actions: Vec<JointAction>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A member of a joint account, and whether they accepted it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JointMember {
+    #[serde(rename = "accountId")]
+    pub account_id: String,
+    pub name: String,
+    pub accepted: bool,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JointActionRelease {
+    pub package: String,
+    pub version: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::route::present"
+    )]
+    pub service: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compute: Option<bool>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// An action of a joint account its members are approving: `method` on `subject` (an app) with `args`, until `expiresAt`, and the members who approved it. `id` names it in `POST /joint-accounts/{account}/approve` and `/withdraw`; `release` is the one an upgrade moves the app to, `null` for any other action and a raw bundle.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JointAction {
+    pub id: String,
+    pub subject: String,
+    pub method: String,
+    /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+    pub args: Value,
+    pub release: Option<JointActionRelease>,
+    #[serde(rename = "expiresAt")]
+    pub expires_at: u64,
+    #[serde(rename = "approvedBy")]
+    pub approved_by: Vec<String>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `POST /joint-accounts/{account}/approve`: who approved the action, how many more members must, and until when (Unix seconds).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JointApprovals {
+    #[serde(rename = "approvedBy")]
+    pub approved_by: Vec<String>,
+    pub needed: u64,
+    #[serde(rename = "expiresAt")]
+    pub expires_at: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `POST /joint-accounts`: the account made.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JointAccountMade {
+    #[serde(rename = "accountId")]
+    pub account_id: String,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -3680,6 +4263,8 @@ pub struct OrgSettingsSet {
     pub allow_guests: bool,
     #[serde(rename = "allowPublicLinks")]
     pub allow_public_links: bool,
+    #[serde(rename = "allowEmbedding")]
+    pub allow_embedding: bool,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -4071,14 +4656,14 @@ pub struct ConfirmRequired {
     pub then: Option<Vec<ConfirmRequiredThenItem>>,
 }
 
-/// The operator key's Ed25519 signature (hex) over the statement a `428 OPERATOR_SIGNATURE_REQUIRED` named, with that statement's nonce.
+/// The operator key's Ed25519 signature (hex) over the statement a `428 OPERATOR_SIGNATURE_REQUIRED` named, with that statement's nonce, or better one of the signer's own in the same form, whose expiry its own clock names.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OperatorProof {
     pub nonce: String,
     pub signature: String,
 }
 
-/// `details` of a `428 OPERATOR_SIGNATURE_REQUIRED`: the statement to sign (`args` is the JSON text of its arguments, as signed) and the exact bytes to sign (`message`, standard base64).
+/// `details` of a `428 OPERATOR_SIGNATURE_REQUIRED`: the statement to sign (`args` is the JSON text of its arguments, as signed) and the exact bytes to sign (`message`, standard base64). From the cluster version of `operatorStatements` on, `nonce` is base64url of 24 bytes: 16 random ones, then when the statement expires (Unix seconds, big-endian).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OperatorSignatureRequired {
     pub subject: String,
@@ -4400,6 +4985,16 @@ pub struct InitFailed {
     pub error: Value,
 }
 
+/// `details` of a `409 JOINT_APPROVALS_NEEDED`: who approved the action, how many more members must, and until when (Unix seconds).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JointApprovalsNeeded {
+    #[serde(rename = "approvedBy")]
+    pub approved_by: Vec<String>,
+    pub needed: u64,
+    #[serde(rename = "expiresAt")]
+    pub expires_at: u64,
+}
+
 /// `details` of a `409 RECOVERY_NOT_READY` or `409 CHANGE_NOT_READY`: when the recovery or the change may finish (Unix seconds).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RecoveryNotReady {
@@ -4411,6 +5006,23 @@ pub struct RecoveryNotReady {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UploadPosition {
     pub next: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BuildRefusedNearest {
+    pub before: Option<u64>,
+    pub after: Option<u64>,
+}
+
+/// `details` of a refused `POST /ops/apps/{app}/build`: the `nearest` Unix minutes before and after that can be had (`null`: none found), the `foundings` whose files are at hand (`FOUNDING_NOT_CLEAR`), or the app that is being built (`BUILD_IN_PROGRESS`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BuildRefused {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nearest: Option<BuildRefusedNearest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foundings: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub building: Option<String>,
 }
 
 /// `details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE`, `503 BYTES_UNAVAILABLE`, `503 ORIGIN_PROOF_UNAVAILABLE`, `429 TOO_MANY_BODIES` or a `429 RATE_LIMITED` that carries `Retry-After`: the seconds to wait before sending the same request (with the same idempotency key) again.
@@ -4862,7 +5474,7 @@ pub struct NodeRecord {
     pub extra: Map<String, Value>,
 }
 
-/// The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default). `maxClientConnectionsPerNode` (1 to 12288) and `maxReservedConnectionsPerNode` (1024 to 8192, for the cluster's nodes and the operator) are the connections a node takes, each at most a quarter of the files the node may open; a change applies to the next connection, and a lower one closes only connections that have not asked for anything yet (in the reserve: whose caller has not proven to be a node or the operator), with the same `409`.
+/// The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default). `maxClientConnectionsPerNode` (1 to 12288) and `maxReservedConnectionsPerNode` (1024 to 8192, for the cluster's nodes and the operator) are the connections a node takes, each at most a quarter of the files the node may open; a change applies to the next connection, and a lower one closes only connections that have not asked for anything yet (in the reserve: whose caller has not proven to be a node or the operator), with the same `409`. `backupKeptDays` and `deletedAppBackupKeptDays` (7 to 30: how long a node keeps every backup it wrote, and those of a deleted app), `restoreFilesKeptHours` (24 to 168: files brought back for a restore, and states built for one), `maxRestoreBuildHours` (1 to 24), and `backupLogBytesPerApp` (64 MiB to 4 GiB) and `backupLogBytesPerNode` (1 GiB to 64 GiB, no less than one app's) are the backup limits: a change applies at a node's next look, build or backup pass, and a shorter time lets go of what is older then; with the same `409`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Quotas {
     #[serde(rename = "maxAppsPerAccount")]
@@ -4912,12 +5524,24 @@ pub struct Quotas {
     pub max_client_connections_per_node: u64,
     #[serde(rename = "maxReservedConnectionsPerNode")]
     pub max_reserved_connections_per_node: u64,
+    #[serde(rename = "backupKeptDays")]
+    pub backup_kept_days: u64,
+    #[serde(rename = "deletedAppBackupKeptDays")]
+    pub deleted_app_backup_kept_days: u64,
+    #[serde(rename = "restoreFilesKeptHours")]
+    pub restore_files_kept_hours: u64,
+    #[serde(rename = "maxRestoreBuildHours")]
+    pub max_restore_build_hours: u64,
+    #[serde(rename = "backupLogBytesPerApp")]
+    pub backup_log_bytes_per_app: u64,
+    #[serde(rename = "backupLogBytesPerNode")]
+    pub backup_log_bytes_per_node: u64,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
-/// One payer's limits in place of the cluster's; a limit left out is the cluster's. `maxOrgs`, read for an `account:{id}` payer, is the organizations that account owns, in place of `maxOrgsPerAccount`.
+/// One payer's limits in place of the cluster's; a limit left out is the cluster's. `maxOrgs`, read for an `account:{id}` payer, is the organizations that account owns, in place of `maxOrgsPerAccount`. `uncompressedBackups`, read for an organization, keeps the backups of its apps uncompressed.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OrgQuotas {
     #[serde(rename = "maxConcurrentRuns")]
@@ -4933,6 +5557,9 @@ pub struct OrgQuotas {
     #[serde(rename = "maxOrgs")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_orgs: Option<u64>,
+    #[serde(rename = "uncompressedBackups")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncompressed_backups: Option<bool>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -4988,6 +5615,18 @@ pub struct QuotaSettings {
     pub max_client_connections_per_node: u64,
     #[serde(rename = "maxReservedConnectionsPerNode")]
     pub max_reserved_connections_per_node: u64,
+    #[serde(rename = "backupKeptDays")]
+    pub backup_kept_days: u64,
+    #[serde(rename = "deletedAppBackupKeptDays")]
+    pub deleted_app_backup_kept_days: u64,
+    #[serde(rename = "restoreFilesKeptHours")]
+    pub restore_files_kept_hours: u64,
+    #[serde(rename = "maxRestoreBuildHours")]
+    pub max_restore_build_hours: u64,
+    #[serde(rename = "backupLogBytesPerApp")]
+    pub backup_log_bytes_per_app: u64,
+    #[serde(rename = "backupLogBytesPerNode")]
+    pub backup_log_bytes_per_node: u64,
     pub orgs: BTreeMap<String, OrgQuotas>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
@@ -5181,7 +5820,7 @@ pub struct UnitMember {
     pub extra: Map<String, Value>,
 }
 
-/// Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `movesLineage`: a pinned part moves to a release of another package (`toPackage`, signed by `toSigner`) from `fromPackage` (signed by `fromSigner`), so its pin follows the new package from then on. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `bytesEgress`: the part moves into a release of `package` declaring `bytes.egress` from one that does not, so its views may stream bytes to callers outside the organization once the owner turns that on.
+/// Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `movesLineage`: a pinned part moves to a release of another package (`toPackage`, signed by `toSigner`) from `fromPackage` (signed by `fromSigner`), so its pin follows the new package from then on. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `bytesEgress`: the part moves into a release of `package` declaring `bytes.egress` from one that does not, so its views may stream bytes to callers outside the organization once the owner turns that on. `embedAdded`: the part moves into a release of `package` marking pages of its frontend other websites may frame (`frontend.embed`, `patterns`) that no pattern of the release it runs covers.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "code")]
 pub enum UpdateReason {
@@ -5249,6 +5888,12 @@ pub enum UpdateReason {
     #[serde(rename = "unclassified")]
     Unclassified {
         version: String,
+        member: Option<String>,
+        package: String,
+    },
+    #[serde(rename = "embedAdded")]
+    EmbedAdded {
+        patterns: Vec<String>,
         member: Option<String>,
         package: String,
     },
@@ -5335,7 +5980,67 @@ pub struct UndoPartUnavailable {
     pub extra: Map<String, Value>,
 }
 
-/// One app an undo reverts: the release it leaves (`from`) and returns to (`to`, `toBundle`), when it was upgraded and by whom (`auto`: on its own), until when it may be undone, its restore point, and what the undo loses (`lostWrites`: the app group's entries since the restore point, its last write, and `any`: whether it wrote since the upgrade, read from a majority of the replicas the app is on now, the furthest counting, never from the restore point's node alone; each of them `null` when nobody can say, never `false` for writes it cannot see; `lostWrites` itself `null` while the restore point's node does not answer, which `unavailable` then says).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum UndoPartFilesState {
+    /// `notChecked`.
+    NotChecked,
+    /// `waiting`.
+    Waiting,
+    /// `reading`.
+    Reading,
+    /// `checked`.
+    Checked,
+    /// `missing`.
+    Missing,
+    /// A value this client does not know yet.
+    Other(String),
+}
+
+impl UndoPartFilesState {
+    /// The value on the wire.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::NotChecked => "notChecked",
+            Self::Waiting => "waiting",
+            Self::Reading => "reading",
+            Self::Checked => "checked",
+            Self::Missing => "missing",
+            Self::Other(s) => s,
+        }
+    }
+}
+
+impl Serialize for UndoPartFilesState {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for UndoPartFilesState {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match String::deserialize(d)?.as_str() {
+            "notChecked" => Self::NotChecked,
+            "waiting" => Self::Waiting,
+            "reading" => Self::Reading,
+            "checked" => Self::Checked,
+            "missing" => Self::Missing,
+            other => Self::Other(other.to_owned()),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UndoPartFiles {
+    pub state: UndoPartFilesState,
+    pub read: u64,
+    pub of: Option<u64>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// One app an undo reverts: the release it leaves (`from`) and returns to (`to`, `toBundle`), when it was upgraded and by whom (`auto`: on its own), until when it may be undone, its restore point, and what the undo may lose (`lostWrites`: the app group's entries since the restore point, its last write, and `any`: whether it may have written since the upgrade, as a change of the group's leader counts too, so only `false` is exact; read from a majority of the replicas the app is on now, the furthest counting, never from the restore point's node alone; each of them `null` when nobody can say, never `false` for writes it cannot see; `lostWrites` itself `null` while the restore point's node does not answer, which `unavailable` then says), and how far the check of the restore point's files is (`files`: `read` of its `of` segments, `waiting` while its node checks those of other apps; an undo starts it, and only it finds one `missing`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UndoPart {
     pub app: String,
@@ -5357,6 +6062,8 @@ pub struct UndoPart {
     #[serde(rename = "lostWrites")]
     pub lost_writes: Option<UndoPartLostWrites>,
     pub unavailable: Option<UndoPartUnavailable>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<UndoPartFiles>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -5455,7 +6162,7 @@ pub struct OutboundLog {
     pub extra: Map<String, Value>,
 }
 
-/// What an app's runs used on one UTC day (`date`, `YYYY-MM-DD`), each figure a decimal string; `wallMs` is information only.
+/// What an app's runs used on one UTC day (`date`, `YYYY-MM-DD`), each figure a decimal string; `wallMs` is information only, and `callUnits` weighs the logged runs (one each, more for a heavy one; views are not in it; left out while there are none, as an older node leaves it).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UsageDay {
     pub date: String,
@@ -5473,6 +6180,10 @@ pub struct UsageDay {
     pub bytes_written: String,
     /// an unsigned 64-bit integer as a decimal string, exact past 2^53
     pub events: String,
+    /// an unsigned 64-bit integer as a decimal string, exact past 2^53
+    #[serde(rename = "callUnits")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_units: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -6178,6 +6889,12 @@ pub struct AppRestore {
     pub seed: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<AppRestoreSource>,
+    #[serde(rename = "useBackupSecrets")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_backup_secrets: Option<bool>,
+    #[serde(rename = "secretsAsOf")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secrets_as_of: Option<u64>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -6194,7 +6911,7 @@ pub struct AppLineage {
     pub extra: Map<String, Value>,
 }
 
-/// An app instance as the directory records it. `initArgs` and the grants that name another person are its managers' to see: a member who does not manage its grants is answered neither (`grants` holds the others and their own). `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`.
+/// An app instance as the directory records it. `initArgs` and the grants that name another person are its managers' to see: a member who does not manage its grants is answered neither (`grants` holds the others and their own). `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`; `embedSites`: the websites its owner or an admin named that may frame the pages its release marks (`PUT /apps/{app}/embed-sites`), absent while none.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct App {
     #[serde(rename = "appId")]
@@ -6254,6 +6971,17 @@ pub struct App {
     pub egress_off: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lineage: Option<AppLineage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moving: Option<String>,
+    #[serde(rename = "replicasEpoch")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replicas_epoch: Option<u64>,
+    #[serde(rename = "secretsAsOf")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secrets_as_of: Option<u64>,
+    #[serde(rename = "embedSites")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embed_sites: Option<Vec<String>>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -6328,7 +7056,17 @@ impl<'de> Deserialize<'de> for UpgradeClass {
     }
 }
 
-/// The last upgrade tried on an app, done or failed: `from` and `to` are bundle hashes, `by` the account (or `operator`), `run` the organization-wide run it was part of, `apiKey` the upgrade key that made it. `class` and `reasons`: what the update classifier said of it, judged again where it applied (absent for a raw bundle and a failed upgrade); `approvedBy`: the first approver of a red update whose policy asks for a second. `auto`: it applied on its own under the app's update policy (`by` is `policy:auto-update`); `undo`: it undid the upgrade before it (`fromRelease` the release undone).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct UpgradeAfterUndo {
+    pub at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<PackageRef>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The last upgrade tried on an app, done or failed: `from` and `to` are bundle hashes, `by` the account (or `operator`), `run` the organization-wide run it was part of, `apiKey` the upgrade key that made it. `class` and `reasons`: what the update classifier said of it, judged again where it applied (absent for a raw bundle and a failed upgrade); `approvedBy`: the first approver of a red update whose policy asks for a second. `auto`: it applied on its own under the app's update policy (`by` is `policy:auto-update`); `undo`: it undid the upgrade before it (`fromRelease` the release undone), with `useBackupSecrets` where the restore point's secret values were chosen. `afterUndo`: on an upgrade that failed after an undo, when that was and the release undone.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Upgrade {
     pub from: String,
@@ -6365,6 +7103,12 @@ pub struct Upgrade {
     pub auto: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undo: Option<bool>,
+    #[serde(rename = "useBackupSecrets")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_backup_secrets: Option<bool>,
+    #[serde(rename = "afterUndo")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_undo: Option<UpgradeAfterUndo>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -6562,7 +7306,7 @@ pub struct ApiKeyUpgrades {
     pub extra: Map<String, Value>,
 }
 
-/// An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `upgrades` makes it an upgrade key; `pipelines`, only on a key made on 1.0.0-rc.45 or earlier, holds it to its `methods` (none when `null`).
+/// An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `package` makes it a package key, held to that package's instances, and `org` to those in one organization; `upgrades` makes it an upgrade key; `pipelines`, only on a key made on 1.0.0-rc.45 or earlier, holds it to its `methods` (none when `null`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ApiKey {
     #[serde(rename = "keyId")]
@@ -6570,6 +7314,10 @@ pub struct ApiKey {
     pub account: String,
     pub label: String,
     pub apps: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org: Option<String>,
     pub methods: Option<Vec<String>>,
     #[serde(rename = "readOnly")]
     pub read_only: bool,
@@ -6732,7 +7480,7 @@ pub struct OrgNewWorkStopped {
     pub extra: Map<String, Value>,
 }
 
-/// An organization as `GET /orgs/{org}` answers it. `members` maps each account to its role, `capabilities` and `defaultCapabilities` are capability bits, `outboundApprovals` is keyed by package signer, `upgradeRuns` by run id; `recovery` is absent when the organization set no recovery key, `allApps` when no member gets every app added later. `allowGuests`: whether its instances take guests (its owner or an admin sets it, `POST /orgs/{org}/settings`). `egressOff`: its egress switch is off, so none of its apps sends anything out of the cluster (`POST /orgs/{org}/egress`). `upgradePolicy`, `appUpgradePolicies` and `pendingUpgrades`: its update policy, its apps' own and the first approvals of red updates waiting for a second (absent when none).
+/// An organization as `GET /orgs/{org}` answers it. `members` maps each account to its role, `capabilities` and `defaultCapabilities` are capability bits, `outboundApprovals` is keyed by package signer, `upgradeRuns` by run id; `recovery` is absent when the organization set no recovery key, `allApps` when no member gets every app added later. `allowGuests`: whether its instances take guests, `allowPublicLinks` whether their public links admit visitors and `allowEmbedding` whether other websites may frame their marked pages (its owner or an admin sets them, `POST /orgs/{org}/settings`). `egressOff`: its egress switch is off, so none of its apps sends anything out of the cluster (`POST /orgs/{org}/egress`). `upgradePolicy`, `appUpgradePolicies` and `pendingUpgrades`: its update policy, its apps' own and the first approvals of red updates waiting for a second (absent when none).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Org {
     #[serde(rename = "orgId")]
@@ -6766,6 +7514,9 @@ pub struct Org {
     #[serde(rename = "allowPublicLinks")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_public_links: Option<bool>,
+    #[serde(rename = "allowEmbedding")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_embedding: Option<bool>,
     #[serde(rename = "egressOff")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub egress_off: Option<bool>,
@@ -7062,15 +7813,17 @@ pub struct OutboundApproval {
     pub extra: Map<String, Value>,
 }
 
-/// The scope whose approvals cover an app: its organization. `account` is only `GET /auth/apps`' own scope: the apps the account owns, wherever they are.
+/// The scope whose approvals cover an app: its organization. `account` is only `GET /auth/apps`' own scope: the apps the account owns, wherever they are. `joint` is only in `GET /ops/apps`: `true` where a joint account owns the organization, whose apps the operator restores none of.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum AppScope {
     #[serde(rename = "org")]
     Org {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        personal: Option<bool>,
+        joint: Option<bool>,
         org: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        personal: Option<bool>,
     },
     #[serde(rename = "account")]
     Account,
@@ -7555,6 +8308,19 @@ pub struct OperatorSecretChange {
     pub operator_proof: Option<OperatorProof>,
 }
 
+/// What an export carries: `confirm` after a `412`; for a joint account's, `jointAccount` and the member who receives it (`to`, the caller when left out).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppExport {
+    #[serde(rename = "jointAccount")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joint_account: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<Confirm>,
+}
+
 /// The body of a step-up that names nothing else: none (or `{}`) at first, the passkey assertion after the `412`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ConfirmOnly {
@@ -7562,7 +8328,7 @@ pub struct ConfirmOnly {
     pub confirm: Option<Confirm>,
 }
 
-/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte or connection cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
+/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte or connection cap or a backup limit out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`, `uncompressedBackups`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QuotaChanges {
@@ -7648,6 +8414,24 @@ pub struct QuotaChanges {
     #[serde(rename = "maxReservedConnectionsPerNode")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_reserved_connections_per_node: Option<u64>,
+    #[serde(rename = "backupKeptDays")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_kept_days: Option<u64>,
+    #[serde(rename = "deletedAppBackupKeptDays")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_app_backup_kept_days: Option<u64>,
+    #[serde(rename = "restoreFilesKeptHours")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_files_kept_hours: Option<u64>,
+    #[serde(rename = "maxRestoreBuildHours")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_restore_build_hours: Option<u64>,
+    #[serde(rename = "backupLogBytesPerApp")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_log_bytes_per_app: Option<u64>,
+    #[serde(rename = "backupLogBytesPerNode")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_log_bytes_per_node: Option<u64>,
     #[serde(rename = "maxConcurrentRuns")]
     #[serde(
         default,
@@ -7677,6 +8461,13 @@ pub struct QuotaChanges {
         with = "crate::route::present"
     )]
     pub max_orgs: Option<Option<u64>>,
+    #[serde(rename = "uncompressedBackups")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::route::present"
+    )]
+    pub uncompressed_backups: Option<Option<bool>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -7817,11 +8608,17 @@ pub struct AppUpgradeRequest {
     pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
+    #[serde(rename = "jointAccount")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joint_account: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migrate: Option<String>,
     #[serde(rename = "moveLineage")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub move_lineage: Option<bool>,
+    #[serde(rename = "withoutRestorePoint")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub migrate: Option<String>,
+    pub without_restore_point: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -7940,6 +8737,10 @@ pub struct ApikeyCreateRequest {
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apps: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub methods: Option<Vec<String>>,
     #[serde(rename = "readOnly")]
@@ -8265,6 +9066,12 @@ pub struct ConsentPageCreateRequestDeleteOrgSubject {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConsentPageCreateRequestAddAppsSubject {
+    pub org: String,
+    pub packages: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConsentPageCreateRequestSetCapabilitiesSubject {
     pub org: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -8400,6 +9207,9 @@ pub struct ConsentPageCreateRequestCreatePublicLinkSubject {
     #[serde(rename = "ratePerMinute")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_per_minute: Option<u64>,
+    #[serde(rename = "maxBodyBytes")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_body_bytes: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -8515,6 +9325,12 @@ pub enum ConsentPageCreateRequest {
         return_to: String,
         subject: ConsentPageCreateRequestDeleteOrgSubject,
     },
+    #[serde(rename = "addApps")]
+    AddApps {
+        #[serde(rename = "returnTo")]
+        return_to: String,
+        subject: ConsentPageCreateRequestAddAppsSubject,
+    },
     #[serde(rename = "setCapabilities")]
     SetCapabilities {
         #[serde(rename = "returnTo")]
@@ -8627,12 +9443,38 @@ pub struct AccountPageCreateRequest {
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deployment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opens: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AccountPageOpenAppRequestHolderProof {
+    pub at: u64,
+    pub signature: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OpsRestoreRequestRecovery {
     pub file: String,
     pub key: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpsRestoreRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<OpsRestoreRequestRecovery>,
+    #[serde(rename = "useBackupSecrets")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_backup_secrets: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub built: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unproven: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -8647,6 +9489,9 @@ pub struct OpsUpgradeRequest {
     pub service: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub migrate: Option<String>,
+    #[serde(rename = "withoutRestorePoint")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub without_restore_point: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -8700,6 +9545,9 @@ pub struct OpsOrgUpgradeRequest {
     pub migrate: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm: Option<Confirm>,
+    #[serde(rename = "withoutRestorePoint")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub without_restore_point: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -8727,19 +9575,19 @@ pub struct OpsPricesSetRequestTable {
     pub egress_gib: u64,
 }
 
-/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte or connection cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
+/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte or connection cap or a backup limit out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`, `uncompressedBackups`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpsQuotasSetRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub org: Option<String>,
-    #[serde(rename = "maxOrgs")]
+    #[serde(rename = "uncompressedBackups")]
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         with = "crate::route::present"
     )]
-    pub max_orgs: Option<Option<u64>>,
+    pub uncompressed_backups: Option<Option<bool>>,
     /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
     #[serde(
         default,
@@ -8817,6 +9665,24 @@ pub struct OpsQuotasSetRequest {
     #[serde(rename = "maxReservedConnectionsPerNode")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_reserved_connections_per_node: Option<u64>,
+    #[serde(rename = "backupKeptDays")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_kept_days: Option<u64>,
+    #[serde(rename = "deletedAppBackupKeptDays")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_app_backup_kept_days: Option<u64>,
+    #[serde(rename = "restoreFilesKeptHours")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_files_kept_hours: Option<u64>,
+    #[serde(rename = "maxRestoreBuildHours")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_restore_build_hours: Option<u64>,
+    #[serde(rename = "backupLogBytesPerApp")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_log_bytes_per_app: Option<u64>,
+    #[serde(rename = "backupLogBytesPerNode")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_log_bytes_per_node: Option<u64>,
     #[serde(rename = "maxConcurrentRuns")]
     #[serde(
         default,
@@ -8839,6 +9705,13 @@ pub struct OpsQuotasSetRequest {
         with = "crate::route::present"
     )]
     pub max_file_bytes: Option<Option<u64>>,
+    #[serde(rename = "maxOrgs")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::route::present"
+    )]
+    pub max_orgs: Option<Option<u64>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -8966,6 +9839,9 @@ pub struct OrgUpgradeRequest {
     pub cascade: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub migrate: Option<String>,
+    #[serde(rename = "withoutRestorePoint")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub without_restore_point: Option<bool>,
     #[serde(rename = "operatorProof")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator_proof: Option<OperatorProof>,

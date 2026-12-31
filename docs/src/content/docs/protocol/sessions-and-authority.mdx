@@ -112,7 +112,7 @@ the same route as that person.
 | Rename or delete an organization | ✓ | `403` | `renameOrg`, `deleteOrg` |
 | Capabilities, a member's or a default | ✓ | `403` | `setCapabilities` |
 | Every app added later (`/orgs/{org}/all-apps`) | ✓ | `403` | `setAllApps` |
-| Give packages app teams (`POST /orgs/{org}/app-teams`) | ✓ | `403` | none for an existing organization (an admin, on an unbound session); a new one made with `createOrg` comes with the asking app's team |
+| Give packages app teams (`POST /orgs/{org}/app-teams`) | ✓ | `403` | `addApps`, for an organization that has app teams; a new one made with `createOrg` comes with the asking app's team |
 | A top-level team, or moving a team to the top | ✓ | `403` | none |
 | A team below its package's app team: create, rename, move within, members, delete | ✓ | ✓ (`within_team`) | — |
 | Delete, transfer or move an app | ✓ | `403` | none |
@@ -139,7 +139,7 @@ may call, and which check lets it through:
 | `POST /apps { package: "chat", org? }` | its own package, installed; no bundle | `CREATE_APP` in the org; in an org with app teams, a package without one is an admin's to add |
 | `POST /apps/{app}/metadata` | `within` | the owner or an org admin |
 | `POST /apps/{app}/access` | `within`, and both teams `chat`'s | `SetAccess`'s rules |
-| `GET /orgs/{org}`, `GET /orgs/{org}/app-teams`, `GET /orgs/{org}/invites` | an organization holding `chat` (an app team for it, or an instance of it; any other: `404`), and there only `chat`'s app team and the teams below it, and the invites naming only those (`reads_org`, `reads_team`) | membership; what the member sees (`sees_team`, `sees_member`, `sees_invite`) |
+| `GET /orgs/{org}`, `GET /orgs/{org}/app-teams`, `GET /orgs/{org}/invites` | an organization holding `chat` (an app team for it, or an instance of it; any other: `404`), and there only `chat`'s app team and the teams below it, the invites naming only those, and `chat`'s own upgrades and update policies (`reads_org`, `reads_team`) | membership; what the member sees (`sees_team`, `sees_member`, `sees_invite`) |
 | `GET /orgs/{org}/teams/{team}` | `chat`'s app team or a team below it (any other: `404`) | membership; `sees_team`, `sees_member` |
 | `GET /orgs/{org}/apps` | signed in; `chat`'s apps only | membership; the app's grants |
 | `POST /orgs/{org}/metadata` | signed in | an admin, or `MANAGE_METADATA` |
@@ -241,8 +241,13 @@ then cannot make channels: `POST /orgs/{org}/teams` without a parent is `403`,
 and there is no app team of `chat`'s to put one under. An admin gives Chat its
 app team from an unbound session (the cluster's own page, or any client signed
 in on a cluster origin) with `POST /orgs/{org}/app-teams` (`ScopeApps`, passkey
-`__scope_apps`). The same holds for an organization made before, or from an
-unbound session: no consent kind adds an app team to an existing organization.
+`__scope_apps`). The same holds for any organization with no app team yet.
+
+An organization that has app teams gets more with `addApps`, which any app's
+frontend may ask of an admin, for its own package or others': Hyperfeed asks
+once for Chat and CRM in Ann's organization, she approves on the node's page,
+and each app's own page then finds the organization and works in it. Hyperfeed
+gains nothing in either.
 
 ## Worked example: Bob joins with an invite
 
@@ -395,12 +400,25 @@ reads only what expired, through the expiry index. Once the cluster version brin
   and its session is not revoked: it is refused either way. Reuse in the case that matters (a copied
   token used by the thief and its holder in turn, one exchange apart) still revokes.
 
+**Expired live tokens.** A sign-in nobody renews leaves its live token in `refresh`. Once the cluster
+version brings `expiredSignIns`, each command that prunes, signs in or opens an app also looks at the
+next `TOKENS_CHECKED` live tokens (`Sessions::forget_expired`) and removes those that expired at least
+`EXPIRED_TOKEN_KEEP_SECS` (a day) ago. Where the last command stopped is in the state
+(`refresh_checked`), and the time is the entry's own (a sign-in's is when its session opened), so every
+replica removes the same ones. That time comes from the clock of the node that wrote the entry: one
+that runs more than a day ahead can have valid tokens forgotten, and those people sign in again. A
+node that is behind and still holds a forgotten token answers that it expired: past its expiry, only
+a token the group recorded as exchanged ends its session.
+
 A session's tokens exchanged before the mark are kept whole until its next exchange past it, which
 trims them to its latest 8, the same on every replica. Before the mark, a session refreshed hourly
 kept a whole record per exchange for 30 days: about 700 for one in steady use, on every replica of
 its group.
 Tests: `system::tests::accounts::a_session_keeps_its_latest_exchanged_tokens_and_only_what_reuse_reads`,
 `a_prune_forgets_the_expired_exchanged_tokens_by_their_expiry`,
+`an_expired_sign_in_is_forgotten_by_later_renewals`,
+`expired_sign_ins_are_forgotten_a_page_at_a_time`, `sign_ins_alone_forget_the_expired_ones`,
+`replicas_forget_the_same_expired_sign_ins`,
 `tokens_exchanged_before_the_mark_are_trimmed_by_the_next_exchange_past_it`,
 `reuse_of_a_kept_token_revokes_and_an_older_one_is_unknown`,
 `the_session_index_follows_the_live_tokens_and_a_revocation_reads_only_its_own`,

@@ -19,6 +19,14 @@ pub const SYSTEM_VOTERS: usize = 3;
 /// in flight without promoting one that is still installing a snapshot.
 pub const PROMOTE_MAX_LAG: u64 = 16;
 
+/// Whether a learner that holds the log up to `matched` (`None`: it has not answered this leader)
+/// may vote: it holds the membership entry at `members`, and lags `last` by [`PROMOTE_MAX_LAG`] at
+/// most.
+#[must_use]
+pub fn caught_up(matched: Option<u64>, members: Option<u64>, last: u64) -> bool {
+    matched.is_some_and(|m| Some(m) >= members && last.saturating_sub(m) <= PROMOTE_MAX_LAG)
+}
+
 /// The voter set to grow `voters` to from caught-up `candidates` (id, zone):
 /// exactly [`SYSTEM_VOTERS`], or `None` when there are already as many, or
 /// too few candidates to get there (never 2). Prefers a candidate in a zone
@@ -69,6 +77,21 @@ pub fn grow_voters(
     Some(grown)
 }
 
+/// The members of the system group (`members`) whose removal is not finished: struck from the fleet
+/// (`removed`) and in the group still. Never a member that is only missing from the fleet (a
+/// joining node).
+#[must_use]
+pub fn half_removed(members: &[NodeId], removed: &BTreeSet<NodeId>) -> Vec<NodeId> {
+    let struck = members.iter().copied().filter(|id| removed.contains(id));
+    struck.collect()
+}
+
+/// Whether a majority of `voters` is `answering`.
+#[must_use]
+pub fn live_majority(voters: &BTreeSet<NodeId>, answering: &BTreeSet<NodeId>) -> bool {
+    voters.intersection(answering).count() * 2 > voters.len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,5 +137,28 @@ mod tests {
             grow_voters(&[1], &zones, &pool),
             Some(BTreeSet::from([1, 3, 4]))
         );
+    }
+
+    #[test]
+    fn a_learner_counts_once_it_answered_with_the_newest_membership() {
+        assert!(!caught_up(None, Some(0), 3));
+        assert!(!caught_up(Some(2), Some(3), 3));
+        assert!(caught_up(Some(3), Some(3), 3 + PROMOTE_MAX_LAG));
+        assert!(!caught_up(Some(3), Some(3), 4 + PROMOTE_MAX_LAG));
+    }
+
+    #[test]
+    fn only_a_struck_member_is_half_removed() {
+        let removed = BTreeSet::from([2, 3, 9]);
+        assert_eq!(half_removed(&[1, 2, 3], &removed), [2, 3]);
+        // A joining node is a member before it is registered.
+        assert_eq!(half_removed(&[1, 4], &removed), [0; 0]);
+    }
+
+    #[test]
+    fn half_of_the_voters_is_no_live_majority() {
+        let voters = BTreeSet::from([1, 2, 3, 4]);
+        assert!(live_majority(&voters, &BTreeSet::from([1, 2, 3])));
+        assert!(!live_majority(&voters, &BTreeSet::from([1, 2, 7])));
     }
 }

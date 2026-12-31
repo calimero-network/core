@@ -52,7 +52,7 @@ client.orgs.policySet(org = orgId, policy = Explicit(UpgradePolicyBodyPolicy(
 // Explicit(null) drops it
 client.apps.approveUpgrade(app = appId, version = "1.1.0")          // the first of two
 otherAdmin.apps.upgrade(app = appId, version = "1.1.0")             // another owner or admin's client
-client.apps.undoView(app = appId)                                   // what an undo would lose (lostWrites)
+client.apps.undoView(app = appId)                                   // what an undo may lose (lostWrites)
 client.apps.undo(app = appId)
 client.orgs.updates(org = orgId)                                    // every app with an update or an approval waiting
 ```

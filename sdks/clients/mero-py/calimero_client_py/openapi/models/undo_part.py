@@ -8,12 +8,14 @@ from ..types import UNSET, Unset
 
 from typing import cast
 from typing import cast, Union
+from typing import Union
 
 if TYPE_CHECKING:
-    from ..models.undo_part_lost_writes_type_0 import UndoPartLostWritesType0
-    from ..models.package_ref import PackageRef
     from ..models.undo_part_restore_point_type_0 import UndoPartRestorePointType0
+    from ..models.package_ref import PackageRef
     from ..models.undo_part_unavailable_type_0 import UndoPartUnavailableType0
+    from ..models.undo_part_files import UndoPartFiles
+    from ..models.undo_part_lost_writes_type_0 import UndoPartLostWritesType0
 
 
 T = TypeVar("T", bound="UndoPart")
@@ -22,11 +24,14 @@ T = TypeVar("T", bound="UndoPart")
 @_attrs_define
 class UndoPart:
     """One app an undo reverts: the release it leaves (`from`) and returns to (`to`, `toBundle`), when it was upgraded and
-    by whom (`auto`: on its own), until when it may be undone, its restore point, and what the undo loses (`lostWrites`:
-    the app group's entries since the restore point, its last write, and `any`: whether it wrote since the upgrade, read
-    from a majority of the replicas the app is on now, the furthest counting, never from the restore point's node alone;
-    each of them `null` when nobody can say, never `false` for writes it cannot see; `lostWrites` itself `null` while
-    the restore point's node does not answer, which `unavailable` then says).
+    by whom (`auto`: on its own), until when it may be undone, its restore point, and what the undo may lose
+    (`lostWrites`: the app group's entries since the restore point, its last write, and `any`: whether it may have
+    written since the upgrade, as a change of the group's leader counts too, so only `false` is exact; read from a
+    majority of the replicas the app is on now, the furthest counting, never from the restore point's node alone; each
+    of them `null` when nobody can say, never `false` for writes it cannot see; `lostWrites` itself `null` while the
+    restore point's node does not answer, which `unavailable` then says), and how far the check of the restore point's
+    files is (`files`: `read` of its `of` segments, `waiting` while its node checks those of other apps; an undo starts
+    it, and only it finds one `missing`).
 
         Attributes:
             app (str):
@@ -41,6 +46,7 @@ class UndoPart:
             undone_at (Union[None, int]):
             lost_writes (Union['UndoPartLostWritesType0', None]):
             unavailable (Union['UndoPartUnavailableType0', None]):
+            files (Union[Unset, UndoPartFiles]):
     """
 
     app: str
@@ -55,13 +61,15 @@ class UndoPart:
     undone_at: Union[None, int]
     lost_writes: Union["UndoPartLostWritesType0", None]
     unavailable: Union["UndoPartUnavailableType0", None]
+    files: Union[Unset, "UndoPartFiles"] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        from ..models.undo_part_lost_writes_type_0 import UndoPartLostWritesType0
-        from ..models.package_ref import PackageRef
         from ..models.undo_part_restore_point_type_0 import UndoPartRestorePointType0
+        from ..models.package_ref import PackageRef
         from ..models.undo_part_unavailable_type_0 import UndoPartUnavailableType0
+        from ..models.undo_part_files import UndoPartFiles
+        from ..models.undo_part_lost_writes_type_0 import UndoPartLostWritesType0
 
         app = self.app
 
@@ -108,6 +116,10 @@ class UndoPart:
         else:
             unavailable = self.unavailable
 
+        files: Union[Unset, dict[str, Any]] = UNSET
+        if not isinstance(self.files, Unset):
+            files = self.files.to_dict()
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -126,15 +138,18 @@ class UndoPart:
                 "unavailable": unavailable,
             }
         )
+        if files is not UNSET:
+            field_dict["files"] = files
 
         return field_dict
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
-        from ..models.undo_part_lost_writes_type_0 import UndoPartLostWritesType0
-        from ..models.package_ref import PackageRef
         from ..models.undo_part_restore_point_type_0 import UndoPartRestorePointType0
+        from ..models.package_ref import PackageRef
         from ..models.undo_part_unavailable_type_0 import UndoPartUnavailableType0
+        from ..models.undo_part_files import UndoPartFiles
+        from ..models.undo_part_lost_writes_type_0 import UndoPartLostWritesType0
 
         d = dict(src_dict)
         app = d.pop("app")
@@ -233,6 +248,13 @@ class UndoPart:
 
         unavailable = _parse_unavailable(d.pop("unavailable"))
 
+        _files = d.pop("files", UNSET)
+        files: Union[Unset, UndoPartFiles]
+        if isinstance(_files, Unset):
+            files = UNSET
+        else:
+            files = UndoPartFiles.from_dict(_files)
+
         undo_part = cls(
             app=app,
             from_=from_,
@@ -246,6 +268,7 @@ class UndoPart:
             undone_at=undone_at,
             lost_writes=lost_writes,
             unavailable=unavailable,
+            files=files,
         )
 
         undo_part.additional_properties = d

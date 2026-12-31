@@ -23,6 +23,7 @@
 
 package com.calimero.mero.api.models
 
+import com.calimero.mero.api.models.SecretLimitsPerOrg
 import com.calimero.mero.api.models.SecretLimitsTotal
 
 import kotlinx.serialization.Serializable
@@ -30,11 +31,12 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * The operator's monthly ceiling on one of its secrets, per grantee (each instance and each organization it grants) and in `total` over every grantee and instance it reached, whatever grant reached it, reset when the UTC month turns: `requests`, the requests the node sent carrying it; `units`, by pattern (a unit's name, or a prefix ending in `*`; at most 16), what the runs that carried it reported with `env::usage`. Unit limits need a request limit beside them, per grantee and in `total`: units are the app's word, requests the node's count. Reached, a request that would carry the secret is refused `SecretLimitReached` and the secret is not attached.
+ * The operator's monthly ceiling on one of its secrets, per grantee (each instance and each organization it grants) in `total` over every grantee and instance it reached, whatever grant reached it, and in `perOrg` for each organization whose instances it reached, whatever grant reached them, reset when the UTC month turns: `requests`, the requests the node sent carrying it; `units`, by pattern (a unit's name, or a prefix ending in `*`; at most 16), what the runs that carried it reported with `env::usage`. Unit limits need a request limit beside them, per grantee, in `total` and in `perOrg`: units are the app's word, requests the node's count. Reached, a request that would carry the secret is refused `SecretLimitReached` and the secret is not attached.
  *
  * @param requests 
  * @param units 
  * @param total 
+ * @param perOrg 
  */
 @Serializable
 
@@ -47,7 +49,10 @@ data class SecretLimits (
     val units: kotlin.collections.Map<kotlin.String, kotlin.Long>? = null,
 
     @SerialName(value = "total")
-    val total: SecretLimitsTotal? = null
+    val total: SecretLimitsTotal? = null,
+
+    @SerialName(value = "perOrg")
+    val perOrg: SecretLimitsPerOrg? = null
 
 ) {
 

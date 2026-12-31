@@ -63,22 +63,17 @@ async fn machine_with(dir: &Path, commands: &[&str]) -> StateMachine<Rows> {
 
 /// The index and rows of a snapshot a build handed to openraft.
 async fn built(db: &Db, snapshot: Snapshot) -> (u64, State) {
-    let file = std::fs::File::open(&snapshot.snapshot.path).unwrap();
+    let sealed = snapshot.snapshot.file();
+    let file = std::fs::File::open(&sealed.path).unwrap();
     let mut rows = Vec::new();
-    read_frames(
-        &db.snapshot_sealer,
-        GROUP,
-        &snapshot.snapshot.id,
-        file,
-        |k, sealed| {
-            let v = db.open_state(GROUP, k, sealed)?;
-            rows.push((
-                String::from_utf8_lossy(k).into_owned(),
-                String::from_utf8_lossy(&v).into_owned(),
-            ));
-            Ok(())
-        },
-    )
+    read_frames(&db.snapshot_sealer, GROUP, &sealed.id, file, |k, sealed| {
+        let v = db.open_state(GROUP, k, sealed)?;
+        rows.push((
+            String::from_utf8_lossy(k).into_owned(),
+            String::from_utf8_lossy(&v).into_owned(),
+        ));
+        Ok(())
+    })
     .unwrap();
     (snapshot.meta.last_log_id.map_or(0, |l| l.index), rows)
 }
@@ -86,7 +81,7 @@ async fn built(db: &Db, snapshot: Snapshot) -> (u64, State) {
 /// The id, index and rows of the snapshot a group serves (to peers, to
 /// backups).
 fn served(db: &Db) -> (String, u64, State) {
-    let (index, id, path) = current_snapshot_file(db, GROUP)
+    let (last, id, path) = current_snapshot_file(db, GROUP)
         .unwrap()
         .expect("the group serves a snapshot whose file exists");
     let mut rows = Vec::new();
@@ -98,7 +93,7 @@ fn served(db: &Db) -> (String, u64, State) {
         Ok(())
     })
     .unwrap();
-    (id, index, rows)
+    (id, last.map_or(0, |l| l.index), rows)
 }
 
 /// Start a build of `sm`'s group on its own thread, held at `at`, and wait
@@ -129,11 +124,12 @@ async fn follower_receiving(
     commands.resize(10, "y=new");
     let mut leader = machine_with(leader_dir, &commands).await;
     let snapshot = leader.build().unwrap();
+    let sealed = snapshot.snapshot.file();
     let follower = machine_with(follower_dir, &["x=old", "x=old"]).await;
-    let received = follower.snapshot_path(&format!("g{GROUP}-recv-test.snap"));
-    let _bytes = std::fs::copy(&snapshot.snapshot.path, &received).unwrap();
+    let received = receiving_file(&follower.db, GROUP);
+    let _bytes = std::fs::copy(&sealed.path, &received).unwrap();
     let file = SnapshotFile {
-        id: snapshot.snapshot.id,
+        id: sealed.id,
         path: received,
     };
     (follower, snapshot.meta, file)
@@ -202,8 +198,7 @@ async fn a_build_that_ends_after_a_replace_never_serves_the_state_before() {
     let backup_dir = tempfile::tempdir().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let mut source = machine_with(backup_dir.path(), &["x=new", "y=new"]).await;
-    let backup = source.build().unwrap();
-    let backup_path = backup.snapshot.path.clone();
+    let backup = source.build().unwrap().snapshot.file();
     let mut sm = machine_with(dir.path(), &["x=old", "x=old", "x=old"]).await;
     let build = held_build(&mut sm, dir.path(), BuildPoint::Record).await;
 
@@ -211,8 +206,9 @@ async fn a_build_that_ends_after_a_replace_never_serves_the_state_before() {
         &sm.state,
         &sm.shared,
         GROUP,
-        &backup.snapshot.id,
-        &backup_path,
+        &backup.id,
+        &backup.path,
+        |_k, v| Ok(Some(v)),
     )
     .unwrap();
     assert_eq!(rows, 2);
@@ -227,4 +223,28 @@ async fn a_build_that_ends_after_a_replace_never_serves_the_state_before() {
         "the group serves the state the backup put in place"
     );
     assert_eq!(built(&sm.db, snapshot).await, (3, replaced));
+}
+
+/// An install that waits while its group is removed writes nothing: the data the removal left is
+/// the group's next start's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_install_that_waits_for_a_removal_writes_nothing() {
+    let leader_dir = tempfile::tempdir().unwrap();
+    let follower_dir = tempfile::tempdir().unwrap();
+    let (follower, meta, file) = follower_receiving(leader_dir.path(), follower_dir.path()).await;
+    let removal = follower.state.lock_snapshot_record();
+    let mut installing = follower.clone();
+    let install = std::thread::spawn(move || installing.install(&meta, file));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!install.is_finished(), "the install waits for the removal");
+    follower.state.flags.removed.store(true, Ordering::Release);
+    drop(removal);
+
+    let refused = install.join().unwrap().unwrap_err();
+    assert!(refused.to_string().contains("was removed"), "{refused}");
+    let next = follower.state.generation.load(Ordering::Acquire) + 1;
+    let db = Arc::clone(&follower.db);
+    assert_eq!(crate::store::load_generation(&db, GROUP).unwrap() + 1, next);
+    let staged = GroupState::new(db, GROUP, next);
+    assert_eq!(staged.get(b"x"), None, "nor a row of its state");
 }

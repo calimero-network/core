@@ -7,8 +7,8 @@ from ...client import AuthenticatedClient, Client
 from ...types import Response, UNSET
 from ... import errors
 
+from ...models.app_export import AppExport
 from ...models.error import Error
-from ...models.export_app_body import ExportAppBody
 from ...types import File, FileTypes
 from io import BytesIO
 from typing import cast
@@ -17,7 +17,7 @@ from typing import cast
 def _get_kwargs(
     app: str,
     *,
-    body: ExportAppBody,
+    body: AppExport,
 ) -> dict[str, Any]:
     headers: dict[str, Any] = {}
 
@@ -120,7 +120,7 @@ def sync_detailed(
     app: str,
     *,
     client: AuthenticatedClient,
-    body: ExportAppBody,
+    body: AppExport,
 ) -> Response[Union[Error, File]]:
     """Export the whole app
 
@@ -130,18 +130,24 @@ def sync_detailed(
     per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an
     operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB
     of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked
-    last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey
-    approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type:
-    application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256
-    trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing,
-    complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id,
-    size, SHA-256, segments), each file the app holds that may leave and whose segments could be had
-    (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had
-    (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the
-    manifest's order; a segment that cannot be had after the manifest was sent ends the body with an
-    error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the files a
-    run holds. A node that does not host the app answers `503`; so does one that cannot show the caller
-    still manages the app, and a stream already going stops when they no longer do.
+    last, so a refusal above (`429`, or `503` from a node that does not host the app or whose copy is
+    behind) leaves the passkey approval unused. No app code runs, and the egress switch does not apply.
+    Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the
+    bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state,
+    refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows
+    (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments
+    could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could
+    not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref
+    in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with
+    an error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the
+    files a run holds. A node that does not host the app answers `503`; one that cannot show within 2 s
+    that it holds every write confirmed before the request answers `503 NOT_CAUGHT_UP`, and another
+    replica may answer; `503` too from one that cannot show the caller still manages the app, and a
+    stream already going stops when they no longer do. With `jointAccount`, a member exports for that
+    joint account: the approval states who receives it (`to`, a member; the caller when left out), each
+    member sends the same request naming the same `to` (`409 JOINT_APPROVALS_NEEDED` until enough did,
+    and `needed: 0` for a member it is not for), and it streams once, to `to` alone: a stream cut short
+    needs new approvals.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -149,7 +155,8 @@ def sync_detailed(
 
     Args:
         app (str):
-        body (ExportAppBody):
+        body (AppExport): What an export carries: `confirm` after a `412`; for a joint account's,
+            `jointAccount` and the member who receives it (`to`, the caller when left out).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -175,7 +182,7 @@ def sync(
     app: str,
     *,
     client: AuthenticatedClient,
-    body: ExportAppBody,
+    body: AppExport,
 ) -> Optional[Union[Error, File]]:
     """Export the whole app
 
@@ -185,18 +192,24 @@ def sync(
     per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an
     operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB
     of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked
-    last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey
-    approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type:
-    application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256
-    trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing,
-    complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id,
-    size, SHA-256, segments), each file the app holds that may leave and whose segments could be had
-    (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had
-    (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the
-    manifest's order; a segment that cannot be had after the manifest was sent ends the body with an
-    error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the files a
-    run holds. A node that does not host the app answers `503`; so does one that cannot show the caller
-    still manages the app, and a stream already going stops when they no longer do.
+    last, so a refusal above (`429`, or `503` from a node that does not host the app or whose copy is
+    behind) leaves the passkey approval unused. No app code runs, and the egress switch does not apply.
+    Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the
+    bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state,
+    refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows
+    (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments
+    could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could
+    not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref
+    in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with
+    an error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the
+    files a run holds. A node that does not host the app answers `503`; one that cannot show within 2 s
+    that it holds every write confirmed before the request answers `503 NOT_CAUGHT_UP`, and another
+    replica may answer; `503` too from one that cannot show the caller still manages the app, and a
+    stream already going stops when they no longer do. With `jointAccount`, a member exports for that
+    joint account: the approval states who receives it (`to`, a member; the caller when left out), each
+    member sends the same request naming the same `to` (`409 JOINT_APPROVALS_NEEDED` until enough did,
+    and `needed: 0` for a member it is not for), and it streams once, to `to` alone: a stream cut short
+    needs new approvals.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -204,7 +217,8 @@ def sync(
 
     Args:
         app (str):
-        body (ExportAppBody):
+        body (AppExport): What an export carries: `confirm` after a `412`; for a joint account's,
+            `jointAccount` and the member who receives it (`to`, the caller when left out).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -225,7 +239,7 @@ async def asyncio_detailed(
     app: str,
     *,
     client: AuthenticatedClient,
-    body: ExportAppBody,
+    body: AppExport,
 ) -> Response[Union[Error, File]]:
     """Export the whole app
 
@@ -235,18 +249,24 @@ async def asyncio_detailed(
     per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an
     operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB
     of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked
-    last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey
-    approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type:
-    application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256
-    trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing,
-    complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id,
-    size, SHA-256, segments), each file the app holds that may leave and whose segments could be had
-    (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had
-    (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the
-    manifest's order; a segment that cannot be had after the manifest was sent ends the body with an
-    error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the files a
-    run holds. A node that does not host the app answers `503`; so does one that cannot show the caller
-    still manages the app, and a stream already going stops when they no longer do.
+    last, so a refusal above (`429`, or `503` from a node that does not host the app or whose copy is
+    behind) leaves the passkey approval unused. No app code runs, and the egress switch does not apply.
+    Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the
+    bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state,
+    refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows
+    (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments
+    could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could
+    not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref
+    in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with
+    an error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the
+    files a run holds. A node that does not host the app answers `503`; one that cannot show within 2 s
+    that it holds every write confirmed before the request answers `503 NOT_CAUGHT_UP`, and another
+    replica may answer; `503` too from one that cannot show the caller still manages the app, and a
+    stream already going stops when they no longer do. With `jointAccount`, a member exports for that
+    joint account: the approval states who receives it (`to`, a member; the caller when left out), each
+    member sends the same request naming the same `to` (`409 JOINT_APPROVALS_NEEDED` until enough did,
+    and `needed: 0` for a member it is not for), and it streams once, to `to` alone: a stream cut short
+    needs new approvals.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -254,7 +274,8 @@ async def asyncio_detailed(
 
     Args:
         app (str):
-        body (ExportAppBody):
+        body (AppExport): What an export carries: `confirm` after a `412`; for a joint account's,
+            `jointAccount` and the member who receives it (`to`, the caller when left out).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -278,7 +299,7 @@ async def asyncio(
     app: str,
     *,
     client: AuthenticatedClient,
-    body: ExportAppBody,
+    body: AppExport,
 ) -> Optional[Union[Error, File]]:
     """Export the whole app
 
@@ -288,18 +309,24 @@ async def asyncio(
     per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an
     operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB
     of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked
-    last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey
-    approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type:
-    application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256
-    trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing,
-    complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id,
-    size, SHA-256, segments), each file the app holds that may leave and whose segments could be had
-    (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had
-    (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the
-    manifest's order; a segment that cannot be had after the manifest was sent ends the body with an
-    error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the files a
-    run holds. A node that does not host the app answers `503`; so does one that cannot show the caller
-    still manages the app, and a stream already going stops when they no longer do.
+    last, so a refusal above (`429`, or `503` from a node that does not host the app or whose copy is
+    behind) leaves the passkey approval unused. No app code runs, and the egress switch does not apply.
+    Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the
+    bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state,
+    refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows
+    (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments
+    could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could
+    not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref
+    in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with
+    an error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the
+    files a run holds. A node that does not host the app answers `503`; one that cannot show within 2 s
+    that it holds every write confirmed before the request answers `503 NOT_CAUGHT_UP`, and another
+    replica may answer; `503` too from one that cannot show the caller still manages the app, and a
+    stream already going stops when they no longer do. With `jointAccount`, a member exports for that
+    joint account: the approval states who receives it (`to`, a member; the caller when left out), each
+    member sends the same request naming the same `to` (`409 JOINT_APPROVALS_NEEDED` until enough did,
+    and `needed: 0` for a member it is not for), and it streams once, to `to` alone: a stream cut short
+    needs new approvals.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -307,7 +334,8 @@ async def asyncio(
 
     Args:
         app (str):
-        body (ExportAppBody):
+        body (AppExport): What an export carries: `confirm` after a `412`; for a joint account's,
+            `jointAccount` and the member who receives it (`to`, the caller when left out).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

@@ -20,9 +20,11 @@ if TYPE_CHECKING:
     from ..models.update_reason_type_10 import UpdateReasonType10
     from ..models.update_reason_type_6 import UpdateReasonType6
     from ..models.package_ref import PackageRef
+    from ..models.update_reason_type_11 import UpdateReasonType11
     from ..models.update_reason_type_0 import UpdateReasonType0
     from ..models.update_reason_type_5 import UpdateReasonType5
     from ..models.update_reason_type_2 import UpdateReasonType2
+    from ..models.upgrade_after_undo import UpgradeAfterUndo
     from ..models.update_reason_type_9 import UpdateReasonType9
 
 
@@ -36,7 +38,8 @@ class Upgrade:
     `reasons`: what the update classifier said of it, judged again where it applied (absent for a raw bundle and a
     failed upgrade); `approvedBy`: the first approver of a red update whose policy asks for a second. `auto`: it applied
     on its own under the app's update policy (`by` is `policy:auto-update`); `undo`: it undid the upgrade before it
-    (`fromRelease` the release undone).
+    (`fromRelease` the release undone), with `useBackupSecrets` where the restore point's secret values were chosen.
+    `afterUndo`: on an upgrade that failed after an undo, when that was and the release undone.
 
         Attributes:
             from_ (str):
@@ -54,11 +57,13 @@ class Upgrade:
                 service bundle, `compute` (absent: false) marks the service's compute component.
             class_ (Union[Unset, UpgradeClass]):
             reasons (Union[Unset, list[Union['UpdateReasonType0', 'UpdateReasonType1', 'UpdateReasonType10',
-                'UpdateReasonType2', 'UpdateReasonType3', 'UpdateReasonType4', 'UpdateReasonType5', 'UpdateReasonType6',
-                'UpdateReasonType7', 'UpdateReasonType8', 'UpdateReasonType9']]]):
+                'UpdateReasonType11', 'UpdateReasonType2', 'UpdateReasonType3', 'UpdateReasonType4', 'UpdateReasonType5',
+                'UpdateReasonType6', 'UpdateReasonType7', 'UpdateReasonType8', 'UpdateReasonType9']]]):
             approved_by (Union[Unset, str]):
             auto (Union[Unset, bool]):
             undo (Union[Unset, bool]):
+            use_backup_secrets (Union[Unset, bool]):
+            after_undo (Union[Unset, UpgradeAfterUndo]):
     """
 
     from_: str
@@ -79,6 +84,7 @@ class Upgrade:
                 "UpdateReasonType0",
                 "UpdateReasonType1",
                 "UpdateReasonType10",
+                "UpdateReasonType11",
                 "UpdateReasonType2",
                 "UpdateReasonType3",
                 "UpdateReasonType4",
@@ -93,6 +99,8 @@ class Upgrade:
     approved_by: Union[Unset, str] = UNSET
     auto: Union[Unset, bool] = UNSET
     undo: Union[Unset, bool] = UNSET
+    use_backup_secrets: Union[Unset, bool] = UNSET
+    after_undo: Union[Unset, "UpgradeAfterUndo"] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -104,9 +112,11 @@ class Upgrade:
         from ..models.update_reason_type_10 import UpdateReasonType10
         from ..models.update_reason_type_6 import UpdateReasonType6
         from ..models.package_ref import PackageRef
+        from ..models.update_reason_type_11 import UpdateReasonType11
         from ..models.update_reason_type_0 import UpdateReasonType0
         from ..models.update_reason_type_5 import UpdateReasonType5
         from ..models.update_reason_type_2 import UpdateReasonType2
+        from ..models.upgrade_after_undo import UpgradeAfterUndo
         from ..models.update_reason_type_9 import UpdateReasonType9
 
         from_ = self.from_
@@ -162,6 +172,8 @@ class Upgrade:
                     reasons_item = reasons_item_data.to_dict()
                 elif isinstance(reasons_item_data, UpdateReasonType9):
                     reasons_item = reasons_item_data.to_dict()
+                elif isinstance(reasons_item_data, UpdateReasonType10):
+                    reasons_item = reasons_item_data.to_dict()
                 else:
                     reasons_item = reasons_item_data.to_dict()
 
@@ -172,6 +184,12 @@ class Upgrade:
         auto = self.auto
 
         undo = self.undo
+
+        use_backup_secrets = self.use_backup_secrets
+
+        after_undo: Union[Unset, dict[str, Any]] = UNSET
+        if not isinstance(self.after_undo, Unset):
+            after_undo = self.after_undo.to_dict()
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -204,6 +222,10 @@ class Upgrade:
             field_dict["auto"] = auto
         if undo is not UNSET:
             field_dict["undo"] = undo
+        if use_backup_secrets is not UNSET:
+            field_dict["useBackupSecrets"] = use_backup_secrets
+        if after_undo is not UNSET:
+            field_dict["afterUndo"] = after_undo
 
         return field_dict
 
@@ -217,9 +239,11 @@ class Upgrade:
         from ..models.update_reason_type_10 import UpdateReasonType10
         from ..models.update_reason_type_6 import UpdateReasonType6
         from ..models.package_ref import PackageRef
+        from ..models.update_reason_type_11 import UpdateReasonType11
         from ..models.update_reason_type_0 import UpdateReasonType0
         from ..models.update_reason_type_5 import UpdateReasonType5
         from ..models.update_reason_type_2 import UpdateReasonType2
+        from ..models.upgrade_after_undo import UpgradeAfterUndo
         from ..models.update_reason_type_9 import UpdateReasonType9
 
         d = dict(src_dict)
@@ -270,6 +294,7 @@ class Upgrade:
                 "UpdateReasonType0",
                 "UpdateReasonType1",
                 "UpdateReasonType10",
+                "UpdateReasonType11",
                 "UpdateReasonType2",
                 "UpdateReasonType3",
                 "UpdateReasonType4",
@@ -379,13 +404,23 @@ class Upgrade:
                     return componentsschemas_update_reason_type_9
                 except:  # noqa: E722
                     pass
+                try:
+                    if not isinstance(data, dict):
+                        raise TypeError()
+                    componentsschemas_update_reason_type_10 = (
+                        UpdateReasonType10.from_dict(data)
+                    )
+
+                    return componentsschemas_update_reason_type_10
+                except:  # noqa: E722
+                    pass
                 if not isinstance(data, dict):
                     raise TypeError()
-                componentsschemas_update_reason_type_10 = UpdateReasonType10.from_dict(
+                componentsschemas_update_reason_type_11 = UpdateReasonType11.from_dict(
                     data
                 )
 
-                return componentsschemas_update_reason_type_10
+                return componentsschemas_update_reason_type_11
 
             reasons_item = _parse_reasons_item(reasons_item_data)
 
@@ -396,6 +431,15 @@ class Upgrade:
         auto = d.pop("auto", UNSET)
 
         undo = d.pop("undo", UNSET)
+
+        use_backup_secrets = d.pop("useBackupSecrets", UNSET)
+
+        _after_undo = d.pop("afterUndo", UNSET)
+        after_undo: Union[Unset, UpgradeAfterUndo]
+        if isinstance(_after_undo, Unset):
+            after_undo = UNSET
+        else:
+            after_undo = UpgradeAfterUndo.from_dict(_after_undo)
 
         upgrade = cls(
             from_=from_,
@@ -413,6 +457,8 @@ class Upgrade:
             approved_by=approved_by,
             auto=auto,
             undo=undo,
+            use_backup_secrets=use_backup_secrets,
+            after_undo=after_undo,
         )
 
         upgrade.additional_properties = d

@@ -23,6 +23,7 @@
 
 package com.calimero.mero.api.models
 
+import com.calimero.mero.api.models.GroupBackup
 import com.calimero.mero.api.models.GroupStatus
 
 import kotlinx.serialization.Serializable
@@ -34,6 +35,7 @@ import kotlinx.serialization.Contextual
  *
  * @param app 
  * @param status 
+ * @param backup 
  */
 @Serializable
 
@@ -43,7 +45,10 @@ data class OpsStatusItemsInner (
     val app: kotlin.String,
 
     @SerialName(value = "status")
-    val status: GroupStatus
+    val status: GroupStatus,
+
+    @SerialName(value = "backup")
+    val backup: GroupBackup? = null
 
 ) {
 

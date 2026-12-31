@@ -190,14 +190,33 @@ async fn wedged_tenant_leader() -> (Cluster, Client, SoftAuthenticator, String, 
             s.is_leader && s.voters.len() == 3 && s.applied == s.last_log.unwrap_or(0)
         }) && node(i).tenant_seed(&doomed, &account) == Some((true, true))
     };
-    let leader = poll_eventually(EVENTUALLY, "the tenant has a settled leader", || async {
-        (0..3).find(|i| settled(*i)).ok_or(())
-    })
+    let hold = |leader: usize, on: bool| {
+        for i in (0..3).filter(|i| *i != leader) {
+            calimero_node::testing::hold_raft(&c.urls[i], group, on);
+        }
+    };
+    // The log's end on every node, once each applied all of it.
+    let level = || {
+        let end = |i: usize| {
+            let s = node(i).tenant_status(&doomed)?;
+            s.last_log.filter(|last| s.applied == *last)
+        };
+        end(0).filter(|last| (1..3).all(|i| end(i) == Some(*last)))
+    };
+    let (leader, before) = poll_eventually(
+        EVENTUALLY,
+        "the tenant's nodes are level, their followers held",
+        || async {
+            let leader = (0..3).find(|i| settled(*i)).ok_or("no settled leader")?;
+            hold(leader, true);
+            // A follower that missed an entry as it was held would never get it, and answer `503`.
+            level().map(|last| (leader, last)).ok_or_else(|| {
+                hold(leader, false);
+                "not level"
+            })
+        },
+    )
     .await;
-    for i in (0..3).filter(|i| *i != leader) {
-        calimero_node::testing::hold_raft(&c.urls[i], group, true);
-    }
-    let before = node(leader).tenant_status(&doomed).unwrap().last_log;
     // A sign-in changes the member's account at root: the leader copies it into the tenant.
     let _s = alice.sign_in(&mut pk).await.unwrap();
     poll_eventually(
@@ -205,7 +224,7 @@ async fn wedged_tenant_leader() -> (Cluster, Client, SoftAuthenticator, String, 
         "the leader's tenant write is proposed and stuck",
         || async {
             let s = node(leader).tenant_status(&doomed).unwrap();
-            if s.last_log > before && s.applied < s.last_log.unwrap_or(0) {
+            if s.last_log > Some(before) && s.applied < s.last_log.unwrap_or(0) {
                 Ok(())
             } else {
                 Err(s)
@@ -296,6 +315,26 @@ async fn a_wedged_tenant_group_holds_up_no_other_reconcile_work_and_no_stop() {
     stop_releases_the_store(&mut c, leader).await;
 }
 
+/// Every node of `c` supports this build's version again, and each holds root's record of it.
+pub(crate) async fn raise_cluster_version(c: &Cluster) {
+    for url in &c.urls {
+        calimero_node::testing::advertise_cluster_version(url, None);
+    }
+    let supported = calimero_node::system::cluster_version::supported();
+    let nodes = || c.nodes.iter().flatten().map(|r| &r.node);
+    let raised = || nodes().all(|n| n.sys(|s| s.cluster_version.as_deref() == Some(supported)));
+    for _ in 0..200 {
+        if raised() {
+            break;
+        }
+        for node in nodes() {
+            let _pass = node.raise_cluster_version_once().await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(raised(), "root never logged the cluster version");
+}
+
 /// The session family: a session group's leader whose followers refuse its Raft messages is
 /// handed a write by the reconcile pass (root's cluster version rose, as in a rolling upgrade,
 /// so the group's marks lag), which cannot commit. The pass joins every session group's
@@ -328,21 +367,7 @@ async fn a_wedged_session_group_holds_up_no_other_reconcile_work_and_no_stop() {
     let before = node(&c, leader).session_status(k).unwrap().last_log;
     // Every node supports this build's version again: root logs it, and the session group's
     // marks now lag root's.
-    for url in &c.urls {
-        calimero_node::testing::advertise_cluster_version(url, None);
-    }
-    let supported = calimero_node::system::cluster_version::supported();
-    let raised = |c: &Cluster| node(c, 0).sys(|s| s.cluster_version.as_deref() == Some(supported));
-    for _ in 0..200 {
-        if raised(&c) {
-            break;
-        }
-        for i in 0..3 {
-            let _pass = node(&c, i).raise_cluster_version_once().await;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert!(raised(&c), "root never logged the cluster version");
+    raise_cluster_version(&c).await;
     poll_eventually(
         EVENTUALLY,
         "the session leader's marks write is proposed and stuck",

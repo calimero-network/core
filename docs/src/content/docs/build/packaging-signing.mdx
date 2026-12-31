@@ -129,6 +129,29 @@ detail.
    instance's owner can move it to another package
    ([When the publisher's key changes](/protocol/upgrades/#when-the-publishers-key-changes)).
 
+   `visitors`, from `[package.metadata.calimero]` only, lets the visitors of
+   an instance's public links take part in its presence, hear its events and
+   send byte bodies: with
+
+   ```toml
+   [package.metadata.calimero.visitors]
+   presence = true
+   events = true
+   bodies = true
+   ```
+
+   `pack` signs `visitors: { presence: true, events: true, bodies: true }` into
+   the manifest (each only when `true`). With `presence` a visitor publishes
+   presence its members see and hears what a member addresses to it
+   ([Visitors](/protocol/presence/#visitors)); with `events` it opens the
+   instance's `/events` stream and hears the events addressed to its key
+   ([Events addressed to visitors](/protocol/reads/#events-addressed-to-visitors));
+   with `bodies` it sends a call's byte body to a method marked
+   `#[app::accepts_body(visitors, max = "..")]`, through a link whose owner set
+   its `maxBodyBytes` ([Bodies from visitors](/protocol/blobs/#bodies-from-visitors)).
+   One absent, or `false`, is left out, and those routes refuse visitors
+   (`403 VISITOR_ONLY`); anything else under `visitors` is refused at pack.
+
    One more comes only from the crate's `[package.metadata.calimero]`:
 
    - `uses`: the other apps the release calls, by the name its code knows each by.

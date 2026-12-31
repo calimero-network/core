@@ -47,17 +47,28 @@ fn snapshots(dir: &Path) -> BTreeMap<String, BTreeSet<(u64, String)>> {
     out
 }
 
-/// The first backup is held once it has copied the system group's new snapshot;
+/// The first backup is held once it has copied an organization group's new snapshot;
 /// a second one starts meanwhile. Both answer, and the snapshot is backed up.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_backups_on_one_node_at_once_both_succeed() {
     let c = Cluster::start(1).await;
     let node = Arc::clone(&c.nodes[0].as_ref().unwrap().node);
     let dir = node.config.backup_dir.clone().unwrap();
-    // A first backup keeps the cluster key and the code, so the next ones write
-    // only snapshots; a sign-up then gives the system group a state no backup holds.
-    let _first = node.backup_everything().await.unwrap();
-    let _alice = signed_up(&c, 0, "alice").await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let org = harness::home_org(&alice).await;
+    let organization = calimero_node::backup::tenant_subject(&org);
+    // Whole, as an app outside pieces is: that write waits with its copy made.
+    testing::back_organizations_up_whole(&node.config.data_dir, true);
+    // Backups before keep the cluster key and the code, so the next ones write only snapshots; a
+    // change then gives the organization's group a state no backup holds.
+    let at = Instant::now();
+    let held = |r: calimero_node::backup::BackupReport| r.backed_up.contains(&organization);
+    while !held(node.backup_everything().await.unwrap()) {
+        assert!(at.elapsed() < HOLD, "the organization is never backed up");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let about = serde_json::json!({ "logo": "acme.svg" });
+    let _set = alice.orgs().metadata(&org, about).await.unwrap();
 
     let before = snapshots(&dir);
     testing::slow_backup_files(&dir, HOLD);
@@ -80,8 +91,10 @@ async fn two_backups_on_one_node_at_once_both_succeed() {
     let second = second.unwrap_or_else(|e| panic!("the second backup failed: {e:#}"));
     for report in [&first, &second] {
         assert!(
-            report.backed_up.iter().any(|s| s == "system"),
-            "the system group's snapshot is backed up: {report:?}"
+            ["system", &organization]
+                .iter()
+                .all(|s| report.backed_up.iter().any(|b| b == s)),
+            "the system and organization groups are backed up: {report:?}"
         );
     }
     // A group that applied an entry between the two backups is written again, at its new index;
@@ -98,4 +111,59 @@ async fn two_backups_on_one_node_at_once_both_succeed() {
             held
         );
     }
+}
+
+/// Followers keep no snapshot file, so a backup seals one: only when the group moved, or when
+/// what it wrote last is damaged. The leader's file is the same each time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_second_backup_of_idle_groups_seals_and_writes_nothing() {
+    let c = Cluster::start(3).await;
+    let _alice = signed_up(&c, 0, "alice").await;
+    for node in c.nodes.iter().flatten() {
+        idle_backups(Arc::clone(&node.node)).await;
+    }
+}
+
+async fn idle_backups(node: Arc<calimero_node::Node>) {
+    let first = node.backup_everything().await.unwrap();
+    assert!(first.written > 0, "{first:?}");
+    // A group just made still elects, and its leader's first entry moves it: idle once nothing
+    // was written for longer than an election takes.
+    let (began, mut idle) = (Instant::now(), Instant::now());
+    while idle.elapsed() < Duration::from_millis(1500) {
+        assert!(
+            began.elapsed() < Duration::from_secs(20),
+            "idle groups are backed up again and again"
+        );
+        if node.backup_everything().await.unwrap().written > 0 {
+            idle = Instant::now();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    let dir = node.config.backup_dir.clone().unwrap();
+    let before = snapshots(&dir);
+    let (data, group) = (node.config.data_dir.clone(), node.system.id());
+    calimero_log::testing::hold_build(&data, group, calimero_log::testing::BuildPoint::Read);
+    let second = tokio::time::timeout(Duration::from_secs(20), node.backup_everything());
+    let second = second.await;
+    calimero_log::testing::release_build(&data, group);
+    let second = second.expect("no file is sealed").unwrap();
+    assert_eq!(snapshots(&dir), before);
+    assert_eq!(second.written, 0, "{second:?}");
+    assert_eq!(second.backed_up, first.backed_up);
+
+    let newest =
+        || calimero_node::backup::find_newest(&dir, node.cluster_key(), "system", |_, _| true);
+    let path = newest().unwrap().path;
+    std::fs::write(format!("{}.manifest", path.display()), "torn").unwrap();
+    let again = node.backup_everything().await.unwrap();
+    assert!(again.written >= 1, "{again:?}");
+    let good = std::fs::read_dir(dir.join("system")).unwrap().flatten();
+    let good = good.filter_map(|e| e.file_name().into_string().ok());
+    let opens = |n: &String| {
+        calimero_node::backup::find(&dir, node.cluster_key(), "system", n)
+            .is_ok_and(|f| f.manifest.is_some())
+    };
+    assert!(good.filter(|n| n.ends_with(".snap")).any(|n| opens(&n)));
 }

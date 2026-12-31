@@ -8,6 +8,8 @@
 //!
 //! mero-js and calimero-client-py hold the same check; change all or none.
 
+use std::collections::BTreeMap;
+
 use eyre::Result as EyreResult;
 use hpke::aead::AesGcm256;
 use hpke::kdf::HkdfSha256;
@@ -105,6 +107,23 @@ pub struct Header {
     pub signing_key: String,
     /// That key's attestation (`GET /attestation?purpose=receipts`).
     pub attestation: Value,
+}
+
+/// Sort files of one app (or of one other subject) oldest first. Within a group the higher log
+/// index is the newer; a restore moves an app to a group whose log starts again, so groups go by
+/// when the newest file of each was written, on a tie by number. `tests/recovery_order.rs` holds the
+/// clients to the same order.
+pub fn sort_oldest_first<T>(files: &mut [T], header: impl Fn(&T) -> &Header) {
+    let mut last: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
+    for h in files.iter().map(&header) {
+        let newest = last.entry(h.group).or_default();
+        *newest = (*newest).max((h.index, h.written_at));
+    }
+    files.sort_by_key(|f| {
+        let h = header(f);
+        let group_written_at = last.get(&h.group).map(|(_, at)| *at);
+        (group_written_at, h.group, h.index, h.written_at)
+    });
 }
 
 /// The nonce a node's recovery attestation binds: fixed per cluster and

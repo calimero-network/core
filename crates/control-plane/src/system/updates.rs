@@ -51,6 +51,14 @@ const TARGET_OUTSIDE_UNIT: Rejection = Rejection::new(
     "a target is not a member of the app's unit moving along its package",
 );
 
+/// Whether `app` runs a release its record does not name and only a person's upgrade may record
+/// ([`NO_UNDO_LEFT`]): any other upgrade, undo or restore ends that.
+fn waits_for_repair(app: &AppRecord) -> bool {
+    app.last_upgrade
+        .as_ref()
+        .is_some_and(|u| !u.ok && u.error["code"] == NO_UNDO_LEFT && u.error["group"] == app.group)
+}
+
 /// Judge the proof a command of this area carries ([`super::authorize`]).
 pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<String>, Rejection> {
     match cmd {
@@ -90,6 +98,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             app_id,
             apps,
             actor,
+            use_backup_secrets,
             consent,
             ..
         } => passkey_consent(
@@ -98,7 +107,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             consent,
             app_id,
             "__undo_upgrade",
-            &proofs.s.undo_args(apps.keys()),
+            &proofs.s.undo_args(apps.keys(), *use_backup_secrets),
         ),
         _ => Ok(None),
     }
@@ -141,9 +150,15 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             apps,
             actor,
             at,
+            use_backup_secrets,
+            left,
             standing,
             ..
-        } => undo_upgrade(state, &app_id, apps, (&actor, standing.as_deref()), at),
+        } => {
+            let by = (actor.as_str(), standing.as_deref());
+            let secrets = (use_backup_secrets, &left);
+            undo_upgrade(state, &app_id, apps, by, (at, secrets))
+        }
         // SAFETY: `SystemCmd::area` sends a command only to the module of
         // its area, and this match has an arm for each command of it.
         _ => unreachable!("a command of another area reached updates::apply"),
@@ -323,6 +338,9 @@ fn check_unit_targets(
     Ok(())
 }
 
+/// Whether an undo takes the restore points' secret values, and the groups its apps leave.
+type UndoSecrets<'a> = (bool, &'a BTreeMap<AppId, crate::types::LeftGroup>);
+
 /// Undo an upgrade of an app and the members its unit's run moved: an
 /// upgrade approver's, naming exactly that set. Every part is judged before
 /// any moves: all or nothing.
@@ -331,7 +349,7 @@ fn undo_upgrade(
     app_id: &str,
     apps: BTreeMap<AppId, Vec<u64>>,
     (actor, standing): (&str, Option<&Org>),
-    at: u64,
+    (at, secrets): (u64, UndoSecrets<'_>),
 ) -> Result<Value, Rejection> {
     let app = state.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
     if !state.approves_upgrades_at(state.org_judged(&app.org, standing), actor) {
@@ -344,10 +362,11 @@ fn undo_upgrade(
     }
     for (id, replicas) in &apps {
         check_undo_part(state, id, replicas, at)?;
+        state.leaves(id, secrets.1.get(id).copied())?;
     }
     let mut groups = serde_json::Map::new();
     for (id, replicas) in apps {
-        let group = undo_one(state, &id, replicas, actor, at)?;
+        let group = undo_one(state, &id, replicas, actor, (at, secrets))?;
         state.forget_moved_app_origins(&id);
         let _prev = groups.insert(id, group.map_or(Value::Null, |group| json!(group)));
     }
@@ -399,13 +418,15 @@ fn undo_one(
     app_id: &str,
     replicas: Vec<u64>,
     actor: &str,
-    at: u64,
+    (at, (use_backup_secrets, left)): (u64, UndoSecrets<'_>),
 ) -> Result<Option<u64>, Rejection> {
     let group = state.apps.next_group.max(1) + 1;
+    let counts = state.cluster_brings(super::cluster_version::Feature::ReplicaMoveSteps);
     let app = state.apps.records.get_mut(app_id).ok_or(NO_SUCH_APP)?;
-    let Some(mut point) = app.restore_point.take() else {
+    let (Some(mut point), unit) = (app.restore_point.clone(), app.moved_with.clone()) else {
         return Err(NO_RESTORE_POINT);
     };
+    app.set_restore_point(None, None);
     app.last_upgrade = Some(crate::types::UpgradeRecord {
         from: app.bundle.clone(),
         to: point.from_bundle.clone(),
@@ -422,6 +443,8 @@ fn undo_one(
         approved_by: None,
         auto: false,
         undo: true,
+        use_backup_secrets,
+        after_undo: None,
     });
     app.bundle = point.from_bundle.clone();
     app.compute_bundle = point.from_compute.clone();
@@ -432,12 +455,17 @@ fn undo_one(
     };
     app.group = group;
     app.replicas = replicas;
+    app.replicas_epoch += u64::from(counts);
+    app.moving = None;
+    app.unrestored = false;
     app.restore = Some(crate::types::PendingRestore {
         seed: Some(file.node),
         source: Some(file.source.clone()),
+        use_backup_secrets,
+        secrets_as_of: left.get(app_id).and_then(|l| l.secrets_as_of),
     });
     point.undone_at = Some(point.undone_at.unwrap_or(at));
-    app.restore_point = Some(point);
+    app.set_restore_point(Some(point), unit);
     *state.apps.next_group = group;
     Ok(Some(group))
 }
@@ -454,40 +482,66 @@ fn says_at_least(claimed: &Reason, derived: &Reason) -> bool {
 }
 
 impl SystemState {
+    /// Refused where a restore or an undo of `app_id` says that it leaves another group than the
+    /// app is in: what its seed read there is not the app's now.
+    pub(super) fn leaves(
+        &self,
+        app_id: &str,
+        left: Option<crate::types::LeftGroup>,
+    ) -> Result<(), Rejection> {
+        let app = self.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
+        (left.is_none_or(|l| l.group == app.group))
+            .then_some(())
+            .ok_or(APP_GROUP_CHANGED)
+    }
+
     /// The apps an undo of `app_id` reverts: the app, and each direct member whose
-    /// restore point is of the same unit's run as the app's.
+    /// restore point is of the same unit's run as the app's, or was moved for the release the
+    /// app's upgrade went to by a later run of the unit (one that moved a member the first left
+    /// behind). From `Feature::WholeUndos` only members in the app's organization.
     ///
     /// # Errors
     /// [`NO_RESTORE_POINT`] when the app has none.
     pub fn undo_set(&self, app_id: &str) -> Result<BTreeSet<AppId>, Rejection> {
         let a = self.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
         let p = a.restore_point.as_ref().ok_or(NO_RESTORE_POINT)?;
+        let any_org = !self.cluster_brings(super::cluster_version::Feature::WholeUndos);
         // A member its unit's run moved goes back with its instance, never alone.
-        if p.run.is_some() && self.unit_parent(app_id).is_some() {
+        let instance = (self.unit_parent(app_id)).and_then(|i| self.apps.records.get(i));
+        if p.run.is_some() && instance.is_some_and(|i| any_org || i.org == a.org) {
             return Err(UNDO_NOT_AS_NAMED);
         }
-        let mut out: BTreeSet<AppId> = std::iter::once(a.app_id.clone()).collect();
-        if let Some(run) = &p.run {
-            for m in a.links.values() {
-                let same = self
-                    .apps
-                    .records
-                    .get(m)
-                    .and_then(|m| m.restore_point.as_ref());
-                if same.is_some_and(|q| q.run.as_ref() == Some(run)) {
-                    let _new = out.insert(m.clone());
-                }
-            }
-        }
-        Ok(out)
+        let moved_along = |m: &AppRecord| {
+            let Some(q) = &m.restore_point else {
+                return false;
+            };
+            let unit = m.moved_with.as_ref().filter(|_| !any_org);
+            let later = unit.zip(p.to_release.as_ref());
+            p.run.is_some() && q.run == p.run
+                || later.is_some_and(|(unit, to)| {
+                    unit.instance == a.app_id
+                        && (&unit.package, &unit.version) == (&to.package, &to.version)
+                        && q.at >= p.at
+                })
+        };
+        let members = a.links.values().filter(|m| {
+            let m = self.apps.records.get(*m);
+            m.is_some_and(|m| (any_org || m.org == a.org) && moved_along(m))
+        });
+        Ok(std::iter::once(&a.app_id).chain(members).cloned().collect())
     }
 
     /// What an owner or admin consents to when undoing (`<app> / __undo_upgrade`): each
     /// app reverted, with the release it goes back to (`null`: a raw bundle, named in
     /// `bundle`), the one it leaves and the restore point's file (`null` when the upgrade
-    /// ran nothing on its group).
+    /// ran nothing on its group); and that the restore points' secret values are used, only
+    /// where they are.
     #[must_use]
-    pub fn undo_args<'a>(&self, apps: impl IntoIterator<Item = &'a AppId>) -> Value {
+    pub fn undo_args<'a>(
+        &self,
+        apps: impl IntoIterator<Item = &'a AppId>,
+        use_backup_secrets: bool,
+    ) -> Value {
         let parts: serde_json::Map<String, Value> = apps
             .into_iter()
             .map(|id| {
@@ -509,7 +563,11 @@ impl SystemState {
                 )
             })
             .collect();
-        json!({ "apps": parts })
+        let mut args = json!({ "apps": parts });
+        if use_backup_secrets {
+            args["useBackupSecrets"] = json!(true);
+        }
+        args
     }
 
     /// Whether `app`'s restore point `p` may be undone at `at`: first within the window
@@ -555,14 +613,15 @@ impl SystemState {
         }
     }
 
-    /// What lets an update of `app` to `to` (its `bundle`), carrying `class`, apply on
+    /// What lets an update of `app` to `to` (its `bundle` and `compute`), carrying `class`, apply on
     /// its own at `at` with restore point `taken` (`UpgradeApp::auto`): the app's policy
     /// says `noDestinations`; the class is green; it moves the app along its package to
     /// a newer release, outside a deployment one its owner may use; the app is no unit's member (a member moves with its unit); its
     /// unit, as the log holds it, has no destination before or after; its hold has
     /// passed since the release was logged (its deployment's offer of exactly it for an
     /// instance of a deployment, else its install); and a restore point was taken where
-    /// the upgrade runs on the app's group.
+    /// the upgrade runs on the app's group (one of the compute component alone counts from
+    /// `Feature::WholeUndos`).
     ///
     /// # Errors
     /// [`AUTO_UPDATE_REFUSED`], [`HOLD_NOT_OVER`], [`RESTORE_POINT_REQUIRED`], or the
@@ -575,13 +634,15 @@ impl SystemState {
         &self,
         app: &AppRecord,
         to: Option<&PackageRef>,
-        bundle: &str,
+        (bundle, compute): (&str, Option<&str>),
         class: Option<&UpgradeClass>,
         at: u64,
         taken: Option<&crate::types::TakenRestorePoint>,
     ) -> Result<(), Rejection> {
         self.auto_update_allows(app, to, class, at)?;
-        let runs_on_group = app.components.is_app() && bundle != app.bundle;
+        let compute_moves = compute != app.compute_bundle.as_deref()
+            && self.cluster_brings(super::cluster_version::Feature::WholeUndos);
+        let runs_on_group = app.components.is_app() && (bundle != app.bundle || compute_moves);
         match taken {
             Some(t) if t.file.is_some() || !runs_on_group => Ok(()),
             _ => Err(RESTORE_POINT_REQUIRED),
@@ -594,8 +655,9 @@ impl SystemState {
     /// the package they run, each where [`Self::auto_update_allows`] lets it through as
     /// green (the class itself is the leader's to classify, so a release the log shows as
     /// green may still be red for its code: the leader then tries the next one down).
-    /// Never the release an update to failed or an undo left: an owner or admin decides
-    /// on that one. An app with no such release is left out.
+    /// Never the release an update to failed, nor one at or below the release an undo left (the
+    /// record names only the last undo): an owner or admin decides on those. An app with no such
+    /// release is left out, and so is one whose record a person has to repair ([`NO_UNDO_LEFT`]).
     #[must_use]
     pub fn auto_update_candidates(&self, at: u64) -> Vec<(AppRecord, Vec<PackageRef>)> {
         let green = UpgradeClass {
@@ -605,7 +667,7 @@ impl SystemState {
         self.apps
             .records
             .values()
-            .filter(|a| a.restore.is_none())
+            .filter(|a| a.restore.is_none() && !waits_for_repair(a))
             .filter(|a| self.upgrade_policy_of(a).0.auto_apply == AutoApply::NoDestinations)
             .filter_map(|a| {
                 let running = self.running(a)?.clone();
@@ -641,8 +703,12 @@ impl SystemState {
                     })
                     .filter(|to| {
                         let refused = a.last_upgrade.as_ref().is_some_and(|u| {
+                            let undone = u.last_undo().and_then(|undo| undo.release);
                             (!u.ok && u.to_release.as_ref() == Some(to))
-                                || (u.undo && u.from_release.as_ref() == Some(to))
+                                || undone.is_some_and(|r| {
+                                    r.package == to.package
+                                        && compare_versions(&to.version, &r.version).is_le()
+                                })
                         });
                         !refused
                             && self
@@ -669,7 +735,11 @@ impl SystemState {
     ) -> Result<(), Rejection> {
         let (policy, _) = self.upgrade_policy_of(app);
         // A new owner's first update reaches the person on a sheet that names it.
-        if policy.auto_apply != AutoApply::NoDestinations || self.handed_over_unseen(app) {
+        // Nothing moves an app of a joint account but its members' approvals.
+        if policy.auto_apply != AutoApply::NoDestinations
+            || self.handed_over_unseen(app)
+            || self.joint_owns(self.orgs.records.get(&app.org))
+        {
             return Err(AUTO_UPDATE_REFUSED);
         }
         let (Some(to), Some(class)) = (to, class) else {
@@ -860,8 +930,8 @@ impl SystemState {
     }
 
     /// What the classifier reads of an installed release that the log holds: the key that
-    /// signed it (a handover leaves older releases under their own), its `outbound` prefixes, the origins its page may connect to and its
-    /// secrets' hosts. Its ABI (state
+    /// signed it (a handover leaves older releases under their own), its `outbound` prefixes, the origins its page may connect to, the
+    /// pages other websites may frame and its secrets' hosts. Its ABI (state
     /// version, methods) and its `uses` methods are in the `.mpk`, not the log: the API
     /// judges those, and apply takes its word for them.
     fn logged_release(&self, package: &str, version: &str) -> Option<Release> {
@@ -873,6 +943,7 @@ impl SystemState {
             signer: p.signer_of(version).to_owned(),
             outbound: v.outbound.iter().cloned().collect(),
             connect: v.frontend_connect.iter().cloned().collect(),
+            embed: v.frontend_embed.iter().cloned().collect(),
             secrets: v.secrets.clone(),
             pinned: !v.lineage.is_free(),
             ..Release::default()
@@ -1076,7 +1147,8 @@ impl SystemState {
     /// ([`Self::check_class`]; a raw upload carries none), and, where the app's policy
     /// asks for a second approver and the update is not green, another owner's or admin's
     /// live first approval of exactly this move ([`Self::approval_for`]; for a unit, of
-    /// the same targets), whose approver it answers.
+    /// the same targets), whose approver it answers. A joint account needs none: it acts only
+    /// with the approvals of two members or more, of this very update (`joint::verify`).
     ///
     /// # Errors
     /// [`UPGRADE_CLASS_MISMATCH`], [`SECOND_APPROVAL_REQUIRED`].
@@ -1092,6 +1164,7 @@ impl SystemState {
         self.class_agrees(app, release, class, targets)?;
         if !self.upgrade_policy_of(app).0.second_approver
             || class.is_some_and(UpgradeClass::is_green)
+            || self.is_joint(actor)
         {
             return Ok(None);
         }
@@ -1126,6 +1199,17 @@ impl SystemState {
             .values()
             .find_map(|o| o.upgrade_runs.get(id))
             .filter(|r| !r.targets.is_empty())
+    }
+
+    /// The unit run `run` moves `app` for, where it is one of its members.
+    #[must_use]
+    pub fn unit_of_member(&self, run: Option<&str>, app: &str) -> Option<crate::types::UnitMove> {
+        let r = (self.unit_run(run)).filter(|r| r.targets.contains_key(app))?;
+        Some(crate::types::UnitMove {
+            instance: r.apps.first()?.clone(),
+            package: r.package.clone(),
+            version: r.version.clone(),
+        })
     }
 
     /// Whether `app` is the instance a unit's run `run` moves with its members: the app

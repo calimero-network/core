@@ -24,6 +24,7 @@
 package com.calimero.mero.api.models
 
 import com.calimero.mero.api.models.PackageRef
+import com.calimero.mero.api.models.UndoPartFiles
 import com.calimero.mero.api.models.UndoPartLostWrites
 import com.calimero.mero.api.models.UndoPartRestorePoint
 import com.calimero.mero.api.models.UndoPartUnavailable
@@ -33,7 +34,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * One app an undo reverts: the release it leaves (`from`) and returns to (`to`, `toBundle`), when it was upgraded and by whom (`auto`: on its own), until when it may be undone, its restore point, and what the undo loses (`lostWrites`: the app group's entries since the restore point, its last write, and `any`: whether it wrote since the upgrade, read from a majority of the replicas the app is on now, the furthest counting, never from the restore point's node alone; each of them `null` when nobody can say, never `false` for writes it cannot see; `lostWrites` itself `null` while the restore point's node does not answer, which `unavailable` then says).
+ * One app an undo reverts: the release it leaves (`from`) and returns to (`to`, `toBundle`), when it was upgraded and by whom (`auto`: on its own), until when it may be undone, its restore point, and what the undo may lose (`lostWrites`: the app group's entries since the restore point, its last write, and `any`: whether it may have written since the upgrade, as a change of the group's leader counts too, so only `false` is exact; read from a majority of the replicas the app is on now, the furthest counting, never from the restore point's node alone; each of them `null` when nobody can say, never `false` for writes it cannot see; `lostWrites` itself `null` while the restore point's node does not answer, which `unavailable` then says), and how far the check of the restore point's files is (`files`: `read` of its `of` segments, `waiting` while its node checks those of other apps; an undo starts it, and only it finds one `missing`).
  *
  * @param app 
  * @param from 
@@ -47,6 +48,7 @@ import kotlinx.serialization.Contextual
  * @param undoneAt 
  * @param lostWrites 
  * @param unavailable 
+ * @param files 
  */
 @Serializable
 
@@ -86,7 +88,10 @@ data class UndoPart (
     val lostWrites: UndoPartLostWrites?,
 
     @SerialName(value = "unavailable")
-    val unavailable: UndoPartUnavailable?
+    val unavailable: UndoPartUnavailable?,
+
+    @SerialName(value = "files")
+    val files: UndoPartFiles? = null
 
 ) {
 

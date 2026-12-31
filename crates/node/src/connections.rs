@@ -35,7 +35,7 @@ use tokio::sync::watch;
 use tokio::time::Sleep;
 use tokio_util::sync::CancellationToken;
 use tower::Service;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::error::ApiError;
 use crate::node::Node;
@@ -125,11 +125,10 @@ impl Shares {
     }
 }
 
-/// The shares `node`'s quotas give it now, kept current until `stop`. An apply holds the lock its
-/// quotas are read under, so whoever takes connections only looks here.
-pub(crate) fn live_shares(node: &Arc<Node>, stop: CancellationToken) -> watch::Receiver<Shares> {
+/// The shares `node`'s quotas give it now, kept current ([`Node::live`]).
+pub(crate) fn live_shares(node: &Arc<Node>) -> watch::Receiver<Shares> {
     let files = open_files();
-    let read = move |node: &Node| {
+    node.live(move |node| {
         // A test may give this node smaller ones (`testing::connection_shares`).
         #[cfg(feature = "testing")]
         if let Some(shares) = crate::testing::CONNECTION_SHARES.get(&node.config.data_dir) {
@@ -137,21 +136,7 @@ pub(crate) fn live_shares(node: &Arc<Node>, stop: CancellationToken) -> watch::R
         }
         // The defaults until this node has the cluster's quotas.
         node.sys(|s| Shares::of(files, &s.fleet.quotas))
-    };
-    let mut applied = node.system.subscribe_applied();
-    let (now, shares) = watch::channel(read(node));
-    let weak = Arc::downgrade(node);
-    drop(tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                () = stop.cancelled() => return,
-                changed = applied.changed() => if changed.is_err() { return },
-            }
-            let Some(node) = weak.upgrade() else { return };
-            let _previous = now.send_replace(read(&node));
-        }
-    }));
-    shares
+    })
 }
 
 /// How long a connection may go without what is expected of it.
@@ -535,7 +520,11 @@ struct Taken {
 }
 
 impl Taken {
-    const fn new(io: TcpStream, wait: Duration, place: Arc<Place>) -> Self {
+    fn new(io: TcpStream, wait: Duration, place: Arc<Place>) -> Self {
+        // Else the small end of an answer waits for the caller to acknowledge what came before it.
+        if let Err(e) = io.set_nodelay(true) {
+            debug!(kind = %e.kind(), "could not send small packets of a connection at once");
+        }
         Self {
             io,
             wait,
@@ -973,6 +962,19 @@ mod tests {
             content-length: 4\r\n\r\nbody";
         io.write_all(sent).await.unwrap();
         assert!(rest(&mut io).await.ends_with("Some(4)"));
+    }
+
+    #[tokio::test]
+    async fn the_end_of_an_answer_does_not_wait_for_an_acknowledgement() {
+        static TALLY: Tally = Tally::new("test");
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _caller = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (io, _from) = listener.accept().await.unwrap();
+        let place = Share::new(&TALLY).take(0, 1).unwrap();
+        let taken = Taken::new(io, LONG, Arc::new(place));
+        assert!(taken.io.nodelay().unwrap());
     }
 
     #[tokio::test]

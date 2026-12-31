@@ -27,8 +27,8 @@ mod xcall;
 
 pub use abi::{
     Abi, ComputeCaps, MethodAbi, MethodKind, Rate, DEFAULT_ACTION_WALL_SECS, MAX_ACTION_WALL_SECS,
-    MAX_COMPUTE_FUEL, MAX_COMPUTE_MEMORY_MIB, MAX_COMPUTE_WALL_SECS, MAX_WATCH_INTERVAL,
-    MIN_WATCH_INTERVAL, SUPPORTED_ABI_VERSIONS,
+    MAX_COMPUTE_FUEL, MAX_COMPUTE_MEMORY_MIB, MAX_COMPUTE_WALL_SECS, MAX_VISITOR_BODY_BYTES,
+    MAX_WATCH_INTERVAL, MIN_WATCH_INTERVAL, SUPPORTED_ABI_VERSIONS,
 };
 pub use action::{
     subcall_key, ActionHost, ActionStart, HttpExchange, HttpHost, HttpRequest, HttpResponse,
@@ -42,8 +42,9 @@ pub use core::context::MAX_LOG_BYTES;
 pub use core::crypto_ops::{CRYPTO_DATA_TOO_LARGE, MAX_CRYPTO_DATA_BYTES};
 pub use core::events::{
     EMIT_BAD_AUDIENCE, EMIT_DATA_TOO_LARGE, EMIT_FOREIGN_ORG, EMIT_NAME_TOO_LONG, EMIT_TOO_MANY,
-    EMIT_TOO_MANY_ACCOUNTS, EMIT_UNKNOWN_TEAM, MAX_AUDIENCE_ACCOUNTS, MAX_EVENTS,
-    MAX_EVENT_DATA_BYTES, MAX_EVENT_NAME_BYTES,
+    EMIT_TOO_MANY_ACCOUNTS, EMIT_TOO_MANY_VISITORS, EMIT_UNKNOWN_TEAM, EMIT_VISITORS_NOT_ACTIVE,
+    MAX_AUDIENCE_ACCOUNTS, MAX_AUDIENCE_VISITORS, MAX_EVENTS, MAX_EVENT_DATA_BYTES,
+    MAX_EVENT_NAME_BYTES,
 };
 pub use core::file_ops::{ReaderId, WriterId};
 pub use core::run_limit::{
@@ -57,7 +58,7 @@ pub use core::xcall_ops::{
     MAX_XCALLS, MAX_XCALL_NAME_BYTES, MAX_XCALL_REFS, XCALL_BAD_TARGET, XCALL_DUPLICATE_REF,
     XCALL_TOO_MANY, XCALL_TOO_MANY_REFS,
 };
-pub use core::{HostCore, Progress};
+pub use core::{HostCore, Progress, STATE_UNAVAILABLE};
 pub use engine::{Engine, PrepareError, Prepared};
 pub use entry::{entry_bytes, EntryIds, EntryOf, MAX_ENTRY_BYTES};
 #[cfg(feature = "testing")]
@@ -99,7 +100,7 @@ pub use runs::{
     RUN_DUPLICATE_INPUT, RUN_INPUTS_TOO_LARGE, RUN_INPUT_MISSING, RUN_RECORDS_UNREADABLE,
     RUN_TOO_MANY_ACTIVE, RUN_TOO_MANY_INPUTS, RUN_TOO_MANY_STARTS,
 };
-pub use state::{stored_key, KeyValue, StateView, GENERATION};
+pub use state::{stored_key, Entries, KeyValue, ReadFault, StateView, GENERATION};
 pub use types::{
     Audience, Budget, Caller, ComputeCtx, Directory, Event, HostDenied, InvalidInvocation,
     Invocation, InvocationKind, OrgRole, Outcome, Status, TimerCtx, TrapKind, Usage, Write, Xcall,

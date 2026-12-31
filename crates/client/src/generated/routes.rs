@@ -270,13 +270,55 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
+    /// The websites that may frame an instance's pages.
+    ///
+    /// `GET /apps/{app}/embed-sites` (`embed_sites_get`). Who: an account holder (a passkey session not bound to an app's frontend).
+    pub async fn embed_sites_get(self, app: &str) -> Result<EmbedSites> {
+        let req = Request::new(
+            Method::GET,
+            format!("apps/{}/embed-sites", route::segment(app)),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Name the websites that may frame an instance's pages.
+    ///
+    /// `PUT /apps/{app}/embed-sites` (`embed_sites_set`). Who: an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn embed_sites_set(
+        self,
+        app: &str,
+        sites: Vec<String>,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<EmbedSites> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "sites", &sites)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::PUT,
+            format!("apps/{}/embed-sites", route::segment(app)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, passkey, None, false).await
+    }
+
     /// Export the whole app.
     ///
     /// `POST /apps/{app}/export` (`export_app`). Who: an account holder (a passkey session not bound to an app's frontend).
     ///
     /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
-    pub async fn export_app(self, app: &str, passkey: Option<&mut dyn Passkey>) -> Result<Vec<u8>> {
-        let body = Value::Object(Map::new());
+    pub async fn export_app(
+        self,
+        app: &str,
+        joint_account: Option<&str>,
+        to: Option<&str>,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<Vec<u8>> {
+        let mut fields = Map::new();
+        route::put_some(&mut fields, "jointAccount", joint_account)?;
+        route::put_some(&mut fields, "to", to)?;
+        let body = Value::Object(fields);
         let req =
             Request::new(Method::POST, format!("apps/{}/export", route::segment(app))).json(body);
         route::bytes_confirmed(self.client.transport(), req, passkey).await
@@ -307,7 +349,20 @@ impl Apps<'_> {
     /// Export one file of the app.
     ///
     /// `POST /apps/{app}/export/{reference}` (`export_ref`). Who: signed in (a session or an API key).
-    pub async fn export_ref(self, app: &str, reference: &str) -> Result<Vec<u8>> {
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn export_ref(
+        self,
+        app: &str,
+        reference: &str,
+        joint_account: Option<&str>,
+        to: Option<&str>,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<Vec<u8>> {
+        let mut fields = Map::new();
+        route::put_some(&mut fields, "jointAccount", joint_account)?;
+        route::put_some(&mut fields, "to", to)?;
+        let body = Value::Object(fields);
         let req = Request::new(
             Method::POST,
             format!(
@@ -315,8 +370,9 @@ impl Apps<'_> {
                 route::segment(app),
                 route::segment(reference)
             ),
-        );
-        route::bytes(self.client.transport(), req).await
+        )
+        .json(body);
+        route::bytes_confirmed(self.client.transport(), req, passkey).await
     }
 
     /// One app.
@@ -700,10 +756,12 @@ impl Apps<'_> {
         app: &str,
         seq: u64,
         state: Option<Option<&str>>,
+        to: Option<Vec<String>>,
     ) -> Result<Map<String, Value>> {
         let mut fields = Map::new();
         route::put(&mut fields, "seq", &seq)?;
         route::put_some(&mut fields, "state", state)?;
+        route::put_some(&mut fields, "to", to)?;
         let body = Value::Object(fields);
         let req = Request::new(
             Method::POST,
@@ -711,6 +769,33 @@ impl Apps<'_> {
         )
         .json(body);
         route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Set the bodies a public link takes.
+    ///
+    /// `POST /apps/{app}/public-links/{link}` (`public_link_bodies`). Who: an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn public_link_bodies(
+        self,
+        app: &str,
+        link: &str,
+        max_body_bytes: u64,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<Map<String, Value>> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "maxBodyBytes", &max_body_bytes)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::POST,
+            format!(
+                "apps/{}/public-links/{}",
+                route::segment(app),
+                route::segment(link)
+            ),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, passkey, None, false).await
     }
 
     /// Make a public link of an instance.
@@ -724,12 +809,14 @@ impl Apps<'_> {
         label: Option<&str>,
         expires_at: Option<u64>,
         rate_per_minute: Option<u64>,
+        max_body_bytes: Option<u64>,
         passkey: Option<&mut dyn Passkey>,
     ) -> Result<PublicLinkMade> {
         let mut fields = Map::new();
         route::put_some(&mut fields, "label", label)?;
         route::put_some(&mut fields, "expiresAt", expires_at)?;
         route::put_some(&mut fields, "ratePerMinute", rate_per_minute)?;
+        route::put_some(&mut fields, "maxBodyBytes", max_body_bytes)?;
         let body = Value::Object(fields);
         let req = Request::new(
             Method::POST,
@@ -937,10 +1024,12 @@ impl Apps<'_> {
         self,
         app: &str,
         to: &str,
+        joint_account: Option<&str>,
         passkey: Option<&mut dyn Passkey>,
     ) -> Result<()> {
         let mut fields = Map::new();
         route::put(&mut fields, "to", &to)?;
+        route::put_some(&mut fields, "jointAccount", joint_account)?;
         let body = Value::Object(fields);
         let req = Request::new(
             Method::POST,
@@ -970,8 +1059,17 @@ impl Apps<'_> {
     /// `POST /apps/{app}/undo` (`app_undo`). Who: an account holder (a passkey session not bound to an app's frontend).
     ///
     /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
-    pub async fn undo(self, app: &str, passkey: Option<&mut dyn Passkey>) -> Result<UndoDone> {
-        let body = Value::Object(Map::new());
+    pub async fn undo(
+        self,
+        app: &str,
+        without_kept_state: Option<bool>,
+        use_backup_secrets: Option<bool>,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<UndoDone> {
+        let mut fields = Map::new();
+        route::put_some(&mut fields, "withoutKeptState", without_kept_state)?;
+        route::put_some(&mut fields, "useBackupSecrets", use_backup_secrets)?;
+        let body = Value::Object(fields);
         let req =
             Request::new(Method::POST, format!("apps/{}/undo", route::segment(app))).json(body);
         route::json(self.client.transport(), req, passkey, None, false).await
@@ -1046,10 +1144,12 @@ impl Apps<'_> {
         self,
         app: &str,
         version: &str,
+        without_restore_point: Option<bool>,
         passkey: Option<&mut dyn Passkey>,
     ) -> Result<UpgradeRunPage> {
         let mut fields = Map::new();
         route::put(&mut fields, "version", &version)?;
+        route::put_some(&mut fields, "withoutRestorePoint", without_restore_point)?;
         let body = Value::Object(fields);
         let req = Request::new(
             Method::POST,
@@ -1410,6 +1510,98 @@ impl Auth<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
+    /// Accept a joint account.
+    ///
+    /// `POST /joint-accounts/{account}/accept` (`joint_accept`). Who: an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn joint_accept(
+        self,
+        account: &str,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<Map<String, Value>> {
+        let body = Value::Object(Map::new());
+        let req = Request::new(
+            Method::POST,
+            format!("joint-accounts/{}/accept", route::segment(account)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, passkey, None, false).await
+    }
+
+    /// Approve a waiting action.
+    ///
+    /// `POST /joint-accounts/{account}/approve` (`joint_approve`). Who: an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn joint_approve(
+        self,
+        account: &str,
+        action: &str,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<JointApprovals> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "action", &action)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::POST,
+            format!("joint-accounts/{}/approve", route::segment(account)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, passkey, None, false).await
+    }
+
+    /// Make a joint account.
+    ///
+    /// `POST /joint-accounts` (`joint_create`). Who: an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn joint_create(
+        self,
+        name: &str,
+        members: Vec<String>,
+        threshold: Option<u64>,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<JointAccountMade> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "name", &name)?;
+        route::put(&mut fields, "members", &members)?;
+        route::put_some(&mut fields, "threshold", threshold)?;
+        let body = Value::Object(fields);
+        let req = Request::new(Method::POST, "joint-accounts").json(body);
+        route::json(self.client.transport(), req, passkey, None, false).await
+    }
+
+    /// Your joint accounts.
+    ///
+    /// `GET /joint-accounts` (`joint_list`). Who: an account holder (a passkey session not bound to an app's frontend).
+    pub async fn joint_list(self) -> Result<JointAccounts> {
+        let req = Request::new(Method::GET, "joint-accounts");
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Take back your approval.
+    ///
+    /// `POST /joint-accounts/{account}/withdraw` (`joint_withdraw`). Who: an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn joint_withdraw(
+        self,
+        account: &str,
+        action: &str,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<Map<String, Value>> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "action", &action)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::POST,
+            format!("joint-accounts/{}/withdraw", route::segment(account)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, passkey, None, false).await
+    }
+
     /// Start a sign-in.
     ///
     /// `POST /auth/passkey/login/begin` (`login_begin`). Who: anyone.
@@ -1417,11 +1609,13 @@ impl Auth<'_> {
         self,
         origin: Option<&str>,
         holder_key: Option<&str>,
+        opens: Option<Vec<String>>,
         then: Option<Vec<LoginBeginRequestThenItem>>,
     ) -> Result<PasskeyChallenge> {
         let mut fields = Map::new();
         route::put_some(&mut fields, "origin", origin)?;
         route::put_some(&mut fields, "holderKey", holder_key)?;
+        route::put_some(&mut fields, "opens", opens)?;
         route::put_some(&mut fields, "then", then)?;
         let body = Value::Object(fields);
         let req = Request::new(Method::POST, "auth/passkey/login/begin").json(body);
@@ -1554,10 +1748,12 @@ impl Auth<'_> {
         self,
         refresh_token: &str,
         holder_proof: Option<RefreshRequestHolderProof>,
+        opens: Option<Vec<String>>,
     ) -> Result<Session> {
         let mut fields = Map::new();
         route::put(&mut fields, "refreshToken", &refresh_token)?;
         route::put_some(&mut fields, "holderProof", holder_proof)?;
+        route::put_some(&mut fields, "opens", opens)?;
         let body = Value::Object(fields);
         let req = Request::new(Method::POST, "auth/refresh").json(body);
         route::json(self.client.transport(), req, None, None, false).await
@@ -1706,6 +1902,27 @@ impl Deployments<'_> {
     ) -> Result<AccountRequestMade> {
         let body = route::value(&body)?;
         let req = Request::new(Method::POST, "account/requests").json(body);
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Open an app from a session that may.
+    ///
+    /// `POST /account/requests/{request}/open` (`account_page_open_app`). Who: anyone.
+    pub async fn account_page_open_app(
+        self,
+        request: &str,
+        refresh_token: &str,
+        holder_proof: Option<AccountPageOpenAppRequestHolderProof>,
+    ) -> Result<AccountRequestOpened> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "refreshToken", &refresh_token)?;
+        route::put_some(&mut fields, "holderProof", holder_proof)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::POST,
+            format!("account/requests/{}/open", route::segment(request)),
+        )
+        .json(body);
         route::json(self.client.transport(), req, None, None, false).await
     }
 
@@ -2168,6 +2385,31 @@ impl Client {
 }
 
 impl Ops<'_> {
+    /// The names packages are served at.
+    ///
+    /// `GET /ops/app-names` (`ops_app_names_get`). Who: the ops token.
+    pub async fn app_names_get(self) -> Result<AppNames> {
+        let req = Request::new(Method::GET, "ops/app-names");
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Set the names packages are served at.
+    ///
+    /// `PUT /ops/app-names` (`ops_app_names_set`). Who: the ops token.
+    ///
+    /// Operator: answers `428 OPERATOR_SIGNATURE_REQUIRED` first where governance gives the decision to the operator; `operator` signs the statement it names, without it the refusal is returned.
+    pub async fn app_names_set(
+        self,
+        names: BTreeMap<String, String>,
+        operator: Option<&OperatorSigner<'_>>,
+    ) -> Result<AppNames> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "names", &names)?;
+        let body = Value::Object(fields);
+        let req = Request::new(Method::PUT, "ops/app-names").json(body);
+        route::json(self.client.transport(), req, None, operator, false).await
+    }
+
     /// What each app runs.
     ///
     /// `GET /ops/apps` (`ops_apps`). Who: the ops token.
@@ -2198,6 +2440,42 @@ impl Ops<'_> {
     /// `GET /ops/backup-key` (`ops_backup_key`). Who: the ops token.
     pub async fn backup_key(self) -> Result<BackupKeyAnswer> {
         let req = Request::new(Method::GET, "ops/backup-key");
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Build the state an app had at a minute.
+    ///
+    /// `POST /ops/apps/{app}/build` (`ops_build`). Who: the ops token.
+    pub async fn build(
+        self,
+        app: &str,
+        minute: u64,
+        founding: Option<&str>,
+        unproven: Option<bool>,
+        brought_back: Option<&str>,
+    ) -> Result<StateBuilt> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "minute", &minute)?;
+        route::put_some(&mut fields, "founding", founding)?;
+        route::put_some(&mut fields, "unproven", unproven)?;
+        route::put_some(&mut fields, "broughtBack", brought_back)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::POST,
+            format!("ops/apps/{}/build", route::segment(app)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// How the last build of an app's state went.
+    ///
+    /// `GET /ops/apps/{app}/build` (`ops_build_status`). Who: the ops token.
+    pub async fn build_status(self, app: &str) -> Result<BuildStatus> {
+        let req = Request::new(
+            Method::GET,
+            format!("ops/apps/{}/build", route::segment(app)),
+        );
         route::json(self.client.transport(), req, None, None, false).await
     }
 
@@ -2310,6 +2588,61 @@ impl Ops<'_> {
         route::json(self.client.transport(), req, None, operator, false).await
     }
 
+    /// The differences between apps' replicas.
+    ///
+    /// `GET /ops/differences` (`ops_differences`). Who: the ops token.
+    pub async fn differences(self) -> Result<OpsDifferences> {
+        let req = Request::new(Method::GET, "ops/differences");
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Decide which state was right where an app's replicas differed.
+    ///
+    /// `POST /ops/apps/{app}/digest-difference` (`ops_digest_difference`). Who: the ops token.
+    ///
+    /// Operator: answers `428 OPERATOR_SIGNATURE_REQUIRED` first where governance gives the decision to the operator; `operator` signs the statement it names, without it the refusal is returned.
+    pub async fn digest_difference(
+        self,
+        app: &str,
+        group: u64,
+        seen: &str,
+        index: Option<u64>,
+        right: Option<&str>,
+        operator: Option<&OperatorSigner<'_>>,
+    ) -> Result<DifferenceDecided> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "group", &group)?;
+        route::put(&mut fields, "seen", &seen)?;
+        route::put_some(&mut fields, "index", index)?;
+        route::put_some(&mut fields, "right", right)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::POST,
+            format!("ops/apps/{}/digest-difference", route::segment(app)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, None, operator, false).await
+    }
+
+    /// Drain a node before its apps move.
+    ///
+    /// `POST /ops/nodes/{id}/drain` (`ops_drain_node`). Who: the ops token.
+    ///
+    /// Operator: answers `428 OPERATOR_SIGNATURE_REQUIRED` first where governance gives the decision to the operator; `operator` signs the statement it names, without it the refusal is returned.
+    pub async fn drain_node(
+        self,
+        id: &str,
+        operator: Option<&OperatorSigner<'_>>,
+    ) -> Result<Map<String, Value>> {
+        let body = Value::Object(Map::new());
+        let req = Request::new(
+            Method::POST,
+            format!("ops/nodes/{}/drain", route::segment(id)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, None, operator, false).await
+    }
+
     /// The control-plane groups on this node.
     ///
     /// `GET /ops/groups` (`ops_groups`). Who: the ops token.
@@ -2368,6 +2701,31 @@ impl Ops<'_> {
             format!("ops/job-nodes/{}/attestation", route::segment(id)),
         );
         route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Whether joint accounts are on.
+    ///
+    /// `GET /ops/joint-accounts` (`ops_joint_accounts_get`). Who: the ops token.
+    pub async fn joint_accounts_get(self) -> Result<JointSetting> {
+        let req = Request::new(Method::GET, "ops/joint-accounts");
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Turn joint accounts on or off.
+    ///
+    /// `POST /ops/joint-accounts` (`ops_joint_accounts_set`). Who: the ops token.
+    ///
+    /// Operator: answers `428 OPERATOR_SIGNATURE_REQUIRED` first where governance gives the decision to the operator; `operator` signs the statement it names, without it the refusal is returned.
+    pub async fn joint_accounts_set(
+        self,
+        allowed: bool,
+        operator: Option<&OperatorSigner<'_>>,
+    ) -> Result<Map<String, Value>> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "allowed", &allowed)?;
+        let body = Value::Object(fields);
+        let req = Request::new(Method::POST, "ops/joint-accounts").json(body);
+        route::json(self.client.transport(), req, None, operator, false).await
     }
 
     /// Manage a package.
@@ -2818,14 +3176,10 @@ impl Ops<'_> {
     pub async fn restore(
         self,
         app: &str,
-        backup: Option<&str>,
-        recovery: Option<OpsRestoreRequestRecovery>,
+        body: OpsRestoreRequest,
         operator: Option<&OperatorSigner<'_>>,
     ) -> Result<AppRestored> {
-        let mut fields = Map::new();
-        route::put_some(&mut fields, "backup", backup)?;
-        route::put_some(&mut fields, "recovery", recovery)?;
-        let body = Value::Object(fields);
+        let body = route::value(&body)?;
         let req = Request::new(
             Method::POST,
             format!("ops/apps/{}/restore", route::segment(app)),
@@ -3670,11 +4024,13 @@ impl Orgs<'_> {
         package: &str,
         version: &str,
         migrate: Option<&str>,
+        without_restore_point: Option<bool>,
         passkey: Option<&mut dyn Passkey>,
     ) -> Result<UpgradeRunPage> {
         let mut fields = Map::new();
         route::put(&mut fields, "version", &version)?;
         route::put_some(&mut fields, "migrate", migrate)?;
+        route::put_some(&mut fields, "withoutRestorePoint", without_restore_point)?;
         let body = Value::Object(fields);
         let req = Request::new(
             Method::POST,
@@ -3892,11 +4248,13 @@ impl Orgs<'_> {
         org: &str,
         allow_guests: Option<bool>,
         allow_public_links: Option<bool>,
+        allow_embedding: Option<bool>,
         passkey: Option<&mut dyn Passkey>,
     ) -> Result<OrgSettingsSet> {
         let mut fields = Map::new();
         route::put_some(&mut fields, "allowGuests", allow_guests)?;
         route::put_some(&mut fields, "allowPublicLinks", allow_public_links)?;
+        route::put_some(&mut fields, "allowEmbedding", allow_embedding)?;
         let body = Value::Object(fields);
         let req = Request::new(
             Method::POST,

@@ -28,6 +28,8 @@ class AppUpgradeBody:
             request sent again with it approves exactly that request.
         migrate (Union[Unset, str]):
         move_lineage (Union[Unset, bool]):
+        without_restore_point (Union[Unset, bool]):
+        joint_account (Union[Unset, str]):
     """
 
     bundle: Union[Unset, str] = UNSET
@@ -37,6 +39,8 @@ class AppUpgradeBody:
     confirm: Union[Unset, "Confirm"] = UNSET
     migrate: Union[Unset, str] = UNSET
     move_lineage: Union[Unset, bool] = UNSET
+    without_restore_point: Union[Unset, bool] = UNSET
+    joint_account: Union[Unset, str] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -58,6 +62,10 @@ class AppUpgradeBody:
 
         move_lineage = self.move_lineage
 
+        without_restore_point = self.without_restore_point
+
+        joint_account = self.joint_account
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update({})
@@ -75,6 +83,10 @@ class AppUpgradeBody:
             field_dict["migrate"] = migrate
         if move_lineage is not UNSET:
             field_dict["moveLineage"] = move_lineage
+        if without_restore_point is not UNSET:
+            field_dict["withoutRestorePoint"] = without_restore_point
+        if joint_account is not UNSET:
+            field_dict["jointAccount"] = joint_account
 
         return field_dict
 
@@ -102,6 +114,10 @@ class AppUpgradeBody:
 
         move_lineage = d.pop("moveLineage", UNSET)
 
+        without_restore_point = d.pop("withoutRestorePoint", UNSET)
+
+        joint_account = d.pop("jointAccount", UNSET)
+
         app_upgrade_body = cls(
             bundle=bundle,
             package=package,
@@ -110,6 +126,8 @@ class AppUpgradeBody:
             confirm=confirm,
             migrate=migrate,
             move_lineage=move_lineage,
+            without_restore_point=without_restore_point,
+            joint_account=joint_account,
         )
 
         app_upgrade_body.additional_properties = d

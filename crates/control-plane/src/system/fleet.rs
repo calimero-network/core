@@ -5,10 +5,11 @@
 //! is one call to a function of its own, in the order of the arms, and each
 //! refusal of this area's own rules is a named [`Rejection`] below.
 //!
-//! This area owns its tables ([`Fleet`]): the nodes, their pools and epochs, the price table, the cluster's and each payer's quotas and the operator's key.
+//! This area owns its tables ([`Fleet`]): the nodes, their pools and epochs, the price table, whether joint accounts are on, the cluster's and each payer's quotas and the operator's key.
 //!
 //! Design: [Areas own their tables](https://github.com/calimero-network/core/blob/master/docs/design/control-plane-code.md#3-areas-own-their-tables)
 
+use super::cluster_version::Feature;
 #[allow(
     clippy::wildcard_imports,
     reason = "the arms moved here from `system.rs` read its items"
@@ -54,13 +55,17 @@ pub struct Fleet {
     /// The operator's prices; left out until set.
     #[serde(default, skip_serializing_if = "rows::skip::none")]
     pub price_table: Tracked<Option<PriceTable>>,
+    /// Whether accounts may make joint accounts; left out, which is off, until the operator says.
+    #[serde(default, skip_serializing_if = "rows::skip::none")]
+    pub joint_accounts_allowed: Tracked<Option<bool>>,
     #[serde(deserialize_with = "number_keys")]
     pub nodes: Tracked<BTreeMap<u64, NodeRecord>>,
     /// Nodes the operator removed (`RemoveNode`): registered again only by
     /// the operator (`/ops/nodes`).
     #[serde(default)]
     pub removed_nodes: Tracked<std::collections::BTreeSet<u64>>,
-    /// Nodes being drained for their removal (`DrainNode`): placement picks none of them, and
+    /// Nodes being drained for their removal (`DrainNode`): placement picks none of them, an app
+    /// may be moved onto the others however few they are, and
     /// the tenant and session groups that vote on one move off it. Registering the node again
     /// or removing it ends the drain.
     #[serde(default, skip_serializing_if = "rows::skip::empty_set")]
@@ -116,11 +121,18 @@ where
 }
 
 impl Fleet {
+    /// Goes up with every registration and removal of a node.
+    #[must_use]
+    pub fn version(&self) -> u64 {
+        self.node_epoch.values().sum()
+    }
+
     /// Read `store`: each field as it holds it ([`SystemState::attach`]).
     pub(super) fn attach(&mut self, store: &rows::Store) {
         self.org_quotas = TrackedMap::load(store, "org_quotas");
         self.pools = Tracked::load(store, "pools");
         self.price_table = Tracked::load(store, "price_table");
+        self.joint_accounts_allowed = Tracked::load(store, "joint_accounts_allowed");
         self.nodes = Tracked::load(store, "nodes");
         self.removed_nodes = Tracked::load(store, "removed_nodes");
         self.draining_nodes = Tracked::load(store, "draining_nodes");
@@ -134,6 +146,8 @@ impl Fleet {
         self.org_quotas.flush("org_quotas", store);
         self.pools.flush("pools", store);
         self.price_table.flush("price_table", store);
+        self.joint_accounts_allowed
+            .flush("joint_accounts_allowed", store);
         self.nodes.flush("nodes", store);
         self.removed_nodes.flush("removed_nodes", store);
         self.draining_nodes.flush("draining_nodes", store);
@@ -147,6 +161,8 @@ impl Fleet {
         self.org_quotas.write_all("org_quotas", out);
         self.pools.write("pools", out);
         self.price_table.write("price_table", out);
+        self.joint_accounts_allowed
+            .write("joint_accounts_allowed", out);
         self.nodes.write("nodes", out);
         self.removed_nodes.write("removed_nodes", out);
         self.draining_nodes.write("draining_nodes", out);
@@ -171,6 +187,21 @@ const ADDRESS_TAKEN: Rejection =
 const NODE_KEEPS_A_REPLICA: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "an app still keeps a replica on that node; move it first",
+);
+/// A node drained with apps on it while every other replica node is on its way out.
+const NO_NODE_STAYS: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "no other replica node would be left to take the apps",
+);
+/// A node removed on a check of the other nodes that a later registration or removal outdated.
+const FLEET_CHANGED: Rejection = Rejection::new(
+    RejectionKind::FleetChanged,
+    "FLEET_CHANGED: another node was registered or removed meanwhile; try again",
+);
+/// A node removed while a group founded with its vote is not formed.
+const GROUP_NOT_FORMED: Rejection = Rejection::new(
+    RejectionKind::FleetChanged,
+    "FLEET_CHANGED: a group that starts with that node's vote is not formed yet; try again",
 );
 /// A node removed that the fleet does not hold.
 const NO_SUCH_NODE: Rejection = Rejection::new(RejectionKind::Rejected, "no such node");
@@ -211,13 +242,13 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
                 *a == register_node_args(node)
             })
         }
-        SystemCmd::RemoveNode { id, proof } => {
+        SystemCmd::RemoveNode { id, proof, .. } => {
             proofs.operator_signed(proof, "__remove_node", &|a| *a == json!({ "id": id }))
         }
         // The removal's own signature, judged as `RemoveNode` judges it but not spent: the
         // `RemoveNode` that ends this removal spends it, so the operator signs once.
-        SystemCmd::DrainNode { id, proof } => {
-            let (statement, _unspent) = proofs.fresh(proofs.operator(proof)?)?;
+        SystemCmd::DrainNode { id, proof, .. } => {
+            let (statement, _unspent) = proofs.fresh_operator(proof)?;
             proofs.states(&statement, "cluster", "__remove_node", &|args| {
                 args == &json!({ "id": id })
             })?;
@@ -241,6 +272,11 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
         SystemCmd::SetPriceTable { table, proof } => {
             proofs.operator_signed(proof, "__set_price_table", &|a| {
                 *a == json!({ "table": table })
+            })
+        }
+        SystemCmd::SetJointAccounts { allowed, proof } => {
+            proofs.operator_signed(proof, "__set_joint_accounts", &|a| {
+                *a == json!({ "allowed": allowed })
             })
         }
         _ => Ok(None),
@@ -267,8 +303,16 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
     match cmd {
         SystemCmd::RegisterNode { node, .. } => register_node(state, node),
         SystemCmd::SetPriceTable { table, .. } => set_price_table(state, table),
-        SystemCmd::RemoveNode { id, .. } => remove_node(state, id),
-        SystemCmd::DrainNode { id, .. } => drain_node(state, id),
+        SystemCmd::SetJointAccounts { allowed, .. } => {
+            *state.fleet.joint_accounts_allowed = Some(allowed);
+            Ok(Value::Null)
+        }
+        SystemCmd::RemoveNode {
+            id, fleet_version, ..
+        } => remove_node(state, id, fleet_version),
+        SystemCmd::DrainNode {
+            id, before_moves, ..
+        } => drain_node(state, id, before_moves),
         SystemCmd::SetJobNodeSlots { id, epoch, slots } => {
             set_job_node_slots(state, id, epoch, slots)
         }
@@ -366,8 +410,10 @@ fn set_price_table(state: &mut SystemState, table: PriceTable) -> Result<Value, 
     Ok(Value::Null)
 }
 
-/// Remove a node no app keeps a replica on; a new epoch for its id.
-fn remove_node(state: &mut SystemState, id: u64) -> Result<Value, Rejection> {
+/// Remove a node no app keeps a replica on; a new epoch for its id. One removed already stays
+/// as it is, once the cluster version brings [`Feature::RepeatedRemovals`]; from then on any
+/// other goes only on a check made on this very fleet (`checked`).
+fn remove_node(state: &mut SystemState, id: u64, checked: Option<u64>) -> Result<Value, Rejection> {
     if state
         .apps
         .records
@@ -376,7 +422,25 @@ fn remove_node(state: &mut SystemState, id: u64) -> Result<Value, Rejection> {
     {
         return Err(NODE_KEEPS_A_REPLICA);
     }
-    let _gone = state.fleet.nodes.remove(&id).ok_or(NO_SUCH_NODE)?;
+    let judged = state.cluster_brings(Feature::RepeatedRemovals);
+    if judged && state.fleet.removed_nodes.contains(&id) {
+        return Ok(Value::Null);
+    }
+    if !state.fleet.nodes.contains_key(&id) {
+        return Err(NO_SUCH_NODE);
+    }
+    if judged && checked != Some(state.fleet.version()) {
+        return Err(FLEET_CHANGED);
+    }
+    let founds = |(group, voters): (&u64, &Vec<u64>)| {
+        voters.contains(&id)
+            && !state.formed_groups.contains(group)
+            && state.is_family_group(*group)
+    };
+    if judged && state.founding.iter().any(founds) {
+        return Err(GROUP_NOT_FORMED);
+    }
+    let _gone = state.fleet.nodes.remove(&id);
     *state.fleet.node_epoch.entry(id).or_default() += 1;
     let _new = state.fleet.removed_nodes.insert(id);
     let _drained = state.fleet.draining_nodes.remove(&id);
@@ -385,13 +449,17 @@ fn remove_node(state: &mut SystemState, id: u64) -> Result<Value, Rejection> {
 }
 
 /// Mark a registered node draining (`DrainNode`); marking it again changes nothing. Refused,
-/// as its removal would be, while an app keeps a replica on it: a node is drained only on its
-/// way out, so never one that cannot go yet.
-fn drain_node(state: &mut SystemState, id: u64) -> Result<Value, Rejection> {
+/// as its removal would be, while an app keeps a replica on it, unless it is drained so its apps
+/// can move off it (`before_moves`): then only where another replica node stays to take them.
+fn drain_node(state: &mut SystemState, id: u64, before_moves: bool) -> Result<Value, Rejection> {
     if !state.fleet.nodes.contains_key(&id) {
         return Err(NO_SUCH_NODE);
     }
-    if state
+    if before_moves {
+        if !state.staying_nodes().any(|other| other != id) {
+            return Err(NO_NODE_STAYS);
+        }
+    } else if state
         .apps
         .records
         .values()
@@ -420,6 +488,10 @@ fn set_org_quotas(
             .is_some_and(|id| state.accounts.records.contains_key(id))
     {
         return Err(UNKNOWN_ACCOUNT);
+    }
+    // Read for an organization alone: for any other payer it would silently do nothing.
+    if quotas.uncompressed_backups.is_some() && !state.tenant_groups.contains_key(&payer) {
+        return Err(NO_SUCH_ORG);
     }
     if !state.fleet.org_quotas.contains_key(&payer)
         && state.fleet.org_quotas.len() >= MAX_ORG_QUOTAS

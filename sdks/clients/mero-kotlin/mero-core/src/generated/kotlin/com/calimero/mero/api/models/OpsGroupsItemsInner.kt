@@ -23,6 +23,7 @@
 
 package com.calimero.mero.api.models
 
+import com.calimero.mero.api.models.GroupBackup
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -44,6 +45,7 @@ import kotlinx.serialization.Contextual
  * @param learners 
  * @param stateBytes 
  * @param stopped 
+ * @param backup 
  */
 @Serializable
 
@@ -86,7 +88,10 @@ data class OpsGroupsItemsInner (
     val stateBytes: kotlin.Long?,
 
     @SerialName(value = "stopped")
-    val stopped: kotlin.Boolean
+    val stopped: kotlin.Boolean,
+
+    @SerialName(value = "backup")
+    val backup: GroupBackup? = null
 
 ) {
 

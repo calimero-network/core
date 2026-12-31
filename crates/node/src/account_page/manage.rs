@@ -5,7 +5,7 @@
 //! ([`crate::consent_page::page_principal`]).
 //!
 //! `POST /account/manage/{step}`: `begin`/`finish` sign in; with `{ key, .. }`, `model`, `passkey/*`,
-//! `recovery`, `export` and `signout`.
+//! `recovery`, `joint/accept`, `joint/approve`, `export` and `signout`.
 //!
 //! Spec: [The account screens](https://calimero-network.github.io/core/protocol/consent-page/#the-account-screens)
 
@@ -18,13 +18,13 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::{change, confirm_of, Change};
-use crate::api::Principal;
+use crate::api::{manages_each, Principal};
 use crate::consent_page::{
     answered, guarded, inline_page, page_principal, page_script, serve_page,
 };
 use crate::error::ApiError;
 use crate::node::Node;
-use crate::types::{now_secs, OrgRole};
+use crate::types::{now_secs, AppRecord, OrgRole};
 
 pub const MANAGE_TTL: u64 = 15 * 60; // how long a sign-in lasts
 pub const MAX_MANAGE_GRANTS: usize = 1_000; // sign-ins one node holds at once
@@ -191,13 +191,26 @@ async fn keyed(node: &Arc<Node>, step: &str, body: &[u8]) -> Response {
         async {
             let account = p.account()?;
             match step {
-                "model" => Ok(model(node, &account, expires_at)),
+                "model" => {
+                    let mut model = model(node, &account, expires_at);
+                    model["joint"] = joint(node, &account)?;
+                    Ok(model)
+                }
                 "passkey/begin" => change(node, &p, Change::PasskeyBegin, rest).await,
                 "passkey/finish" => change(node, &p, Change::PasskeyFinish, rest).await,
                 "recovery" => change(node, &p, Change::Recovery, rest).await,
                 "passkey/remove" => {
                     let cred = text(&rest, "credentialId")?.to_owned();
                     crate::api::remove_passkey(node, &p, cred, confirm_of(&rest)?).await
+                }
+                "joint/accept" => {
+                    let id = text(&rest, "account")?.to_owned();
+                    crate::api::accept_joint_as(node, &p, id, confirm_of(&rest)?).await
+                }
+                "joint/approve" => {
+                    let which = (text(&rest, "account")?, text(&rest, "action")?);
+                    let confirm = confirm_of(&rest)?;
+                    crate::api::approve_joint_as(node, p.clone(), which, confirm).await
                 }
                 "signout" => {
                     node.account_grants.end(&key);
@@ -236,11 +249,36 @@ fn signed_out() -> ApiError {
     ApiError::unauthenticated("signed out of the account screens; sign in again")
 }
 
+/// The person's joint accounts as the API lists them, each action with its app's name and, where
+/// it hands something to an account, that account's: people choose names, so the page shows the
+/// ids beside them.
+fn joint(node: &Node, account: &str) -> Result<Value, ApiError> {
+    let mut listed = crate::api::joint_accounts_of(node, account)?;
+    let actions = listed
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item["actions"].as_array_mut())
+        .flatten();
+    node.sys(|s| {
+        for action in actions {
+            let named = |id: &Value| id.as_str().map(str::to_owned);
+            let app = named(&action["subject"]);
+            let app = app.and_then(|id| s.apps.records.get(&id).map(|a| a.name.clone()));
+            let to = named(&action["args"]["to"]);
+            let to = to.and_then(|id| s.accounts.records.get(&id).map(|a| a.name));
+            action["appName"] = json!(app);
+            action["toName"] = json!(to);
+        }
+    });
+    Ok(listed)
+}
+
 /// What the screens show: the account, its passkeys, whether a recovery code is set, its
 /// organizations, and the apps it owns or belongs to through one (at most
 /// [`MAX_LISTED_APPS`]), each saying whether the person manages it (and so may export it).
 fn model(node: &Node, account: &str, expires_at: u64) -> Value {
-    node.sys(|s| {
+    let ((apps, names), mut shown) = node.sys(|s| {
         let acc = s.accounts.records.get(account);
         let passkeys: Vec<Value> = acc
             .as_ref()
@@ -277,7 +315,7 @@ fn model(node: &Node, account: &str, expires_at: u64) -> Value {
                 }))
             })
             .collect();
-        let apps: Vec<Value> = s
+        let apps: (Vec<AppRecord>, Vec<Option<String>>) = s
             .apps
             .records
             .values()
@@ -285,24 +323,31 @@ fn model(node: &Node, account: &str, expires_at: u64) -> Value {
             .take(MAX_LISTED_APPS)
             .map(|a| {
                 let org = s.orgs.records.get(&a.org);
-                json!({
-                    "appId": a.app_id,
-                    "name": a.name,
-                    "org": a.org,
-                    "orgName": org.map(|o| o.name.clone()),
-                    "manages": s.manages_app(a, account, org),
-                })
+                (a.clone(), org.map(|o| o.name.clone()))
             })
-            .collect();
-        json!({
+            .unzip();
+        let shown = json!({
             "account": { "id": account, "name": acc.as_ref().map(|a| a.name.clone()) },
             "passkeys": passkeys,
             "recoveryCode": s.recovery.codes.values().any(|a| a == account),
             "orgs": orgs,
-            "apps": apps,
             "expiresAt": expires_at,
+        });
+        (apps, shown)
+    });
+    let manages = manages_each(node, &apps, account);
+    let listed = apps.iter().zip(names).zip(manages);
+    let listed = listed.map(|((a, org_name), manages)| {
+        json!({
+            "appId": a.app_id,
+            "name": a.name,
+            "org": a.org,
+            "orgName": org_name,
+            "manages": manages,
         })
-    })
+    });
+    shown["apps"] = listed.collect();
+    shown
 }
 
 #[cfg(test)]

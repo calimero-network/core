@@ -421,9 +421,9 @@ impl Receipt {
     /// The hash a receipt names for `result`.
     #[must_use]
     pub fn hash_result(result: &serde_json::Value) -> String {
-        use sha2::Digest;
-        let canonical = serde_json_canonicalizer::to_vec(result).unwrap_or_default();
-        hex::encode(sha2::Sha256::digest(&canonical))
+        use ring::digest::{digest, SHA256};
+        let canonical = crate::jcs::to_vec(result).unwrap_or_default();
+        hex::encode(digest(&SHA256, &canonical))
     }
 
     /// Whether this receipt is signed by `key` (an attested receipt key) and

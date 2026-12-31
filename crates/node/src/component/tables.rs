@@ -349,7 +349,7 @@ impl AppTables {
 }
 
 /// The hidden key of `table`'s record at `key`, for a test that writes a row under the tables.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub fn record_key(table: &str, key: &[KeyPart]) -> Vec<u8> {
     let mut parts = vec![KeyPart::Str(table.into()), KeyPart::Str("r".into())];
     parts.extend_from_slice(key);

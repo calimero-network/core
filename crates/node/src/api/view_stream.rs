@@ -2,6 +2,7 @@
 //! the record, the bytes and their SHA-256 ([Byte streams of views](https://calimero-network.github.io/core/protocol/blobs/#byte-streams-of-views)).
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::future::Future;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -14,6 +15,7 @@ use calimero_sealed::file::{StreamPiece, StreamRecord, STREAM_CONTENT_TYPE};
 use futures_util::{stream, StreamExt};
 use ring::digest::{Context, SHA256};
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
 use tokio_stream::wrappers::ReceiverStream;
 use tracing::{debug, warn};
 
@@ -24,7 +26,7 @@ use super::{grants_admit, may_handle_files, parse_blob_id, Principal, Reach};
 use crate::component::blobs::FileSeal;
 use crate::error::ApiError;
 use crate::event_streams::{EventStreams, Full, Shares, StreamSlot};
-use crate::node::{require_caught_up, Node, FORWARD_TIMEOUT};
+use crate::node::{Node, FORWARD_TIMEOUT};
 use crate::system::{ByteCaps, Quotas};
 use crate::types::{AppRecord, Caller};
 
@@ -245,22 +247,25 @@ async fn next(mut s: Sending) -> Option<(Result<Bytes, io::Error>, Sending)> {
             }
         }
     }
+    let chunk = s.rest.split_to(SUB_CHUNK.min(s.rest.len()));
+    s.hasher.update(&chunk);
+    Some((Ok(chunk), s))
+}
+
+/// Whether the stream may still send the chunk it holds, else why it is cut.
+async fn may_send(s: &mut Sending) -> Result<(), &'static str> {
     if let Some(watch) = s.egress.as_mut() {
-        if let Err(why) = watch.keep(&s.node).await {
-            s.done = true;
-            return Some((Err(io::Error::other(why)), s));
-        }
+        watch.keep(&s.node).await?;
+        #[cfg(feature = "testing")]
+        crate::testing::note_egress_sent(&s.node.config.data_dir);
     }
     if let Some(holder) = s.holder.as_mut() {
         let in_flight = s.last.as_ref().map(|(hash, _)| hash.as_str());
         if !holder.keeps(&s.node, in_flight).await {
-            s.done = true;
-            return Some((Err(io::Error::other("the right to export was lost")), s));
+            return Err("the right to export was lost");
         }
     }
-    let chunk = s.rest.split_to(SUB_CHUNK.min(s.rest.len()));
-    s.hasher.update(&chunk);
-    Some((Ok(chunk), s))
+    Ok(())
 }
 
 /// The segment `piece` names: the one the last piece loaded, else read, checked and kept.
@@ -301,8 +306,14 @@ async fn feed(
     let sending = async {
         while let Some((chunk, rest)) = next(s).await {
             s = rest;
-            let failed = chunk.is_err();
-            if !matches!(tokio::time::timeout(idle, tx.send(chunk)).await, Ok(Ok(()))) || failed {
+            let is_piece = !s.done && s.last.is_some();
+            let judged = async {
+                if is_piece {
+                    may_send(&mut s).await.map_err(io::Error::other)?;
+                }
+                chunk
+            };
+            if !hand_on(&tx, idle, judged).await {
                 return false;
             }
         }
@@ -311,6 +322,25 @@ async fn feed(
     if let Ok(true) = tokio::time::timeout(deadline, sending).await {
         let _sent = whole.send(());
     }
+}
+
+/// Sends the chunk `judged` lets go, judging it only once the reader has room for it: the wait
+/// for a slow reader may be long. Whether the stream goes on; a reader that leaves ends the wait.
+async fn hand_on(
+    tx: &mpsc::Sender<Result<Bytes, io::Error>>,
+    idle: Duration,
+    judged: impl Future<Output = Result<Bytes, io::Error>>,
+) -> bool {
+    let Ok(Ok(room)) = tokio::time::timeout(idle, tx.reserve()).await else {
+        return false;
+    };
+    let chunk = tokio::select! {
+        chunk = judged => chunk,
+        () = tx.closed() => return false,
+    };
+    let goes_on = chunk.is_ok();
+    room.send(chunk);
+    goes_on
 }
 
 /// How long a reader may take nothing, and how long a stream of `size` bytes may last.
@@ -375,7 +405,7 @@ fn slot_of(
 fn refusal(full: Full) -> ApiError {
     match full {
         Full::Node => ApiError::busy("this node serves as many streams as it can; try again"),
-        Full::Account => ApiError::at_cap(
+        Full::Account | Full::Visitor => ApiError::at_cap(
             "RATE_LIMITED",
             "this caller has reached its share of streams on this node; close one or try later",
         ),
@@ -443,6 +473,7 @@ async fn answer(
     let (record, content_type, sources) = plan(node, app, parts).await?;
     let origins_free = member && !via.page;
     let egress = !inside || (!origins_free && !sources.is_empty());
+    let asked = Instant::now();
     if egress {
         let refs = (refs_of(parts)?, sources.as_slice());
         node.egress_stream(app, caller, refs, record.size, inside)
@@ -461,7 +492,7 @@ async fn answer(
     let size = record.size;
     let mut sending = Sending::new(node, app, slot, head, record.pieces);
     sending.raw = raw;
-    sending.egress = egress.then(|| EgressWatch::new(app.clone(), sources, inside));
+    sending.egress = egress.then(|| EgressWatch::new(app.clone(), sources, inside, asked));
     let body = launch(sending, limits);
     if !raw {
         return Ok(([(header::CONTENT_TYPE, STREAM_CONTENT_TYPE)], body).into_response());
@@ -529,7 +560,7 @@ pub(crate) async fn head(
     app: &AppRecord,
     parts: &[Part],
 ) -> Result<Response, ApiError> {
-    require_caught_up(node.org_fresh(&app.org).await)?;
+    node.caught_up_in_org(app).await?;
     let (record, content_type, sources) = plan(node, app, parts).await?;
     if !node.sources_open(&sources).await? {
         return Err(ApiError::not_found("no such stream"));

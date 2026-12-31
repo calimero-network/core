@@ -124,9 +124,10 @@ meroctl --node eu whoami
   a session bound to its package: see [Ship a frontend](/build/guides/frontends/).
 - **API keys** are for scripts and services. An account holder creates one
   with a passkey step-up (`meroctl account api-key create [--instance C]...
-  [--read-only] [--ttl-secs N]`, or `client.auth.apikeyCreate` in mero-js);
-  the key is shown once. `--instance` limits it to some apps and `--read-only`
-  to views.
+  [--package P [--org O]] [--read-only] [--ttl-secs N]`, or `client.auth.apikeyCreate` in mero-js);
+  the key is shown once. `--instance` limits it to some instances, `--package`
+  to one app (all its instances, and it can create more), `--org` with it to one
+  organization, and `--read-only` to views.
 - Sessions refresh themselves: a `401` on a session the client holds the
   refresh token of is refreshed once and the request sent again.
 - `421 WRONG_NODE` means the node runs a release the account's owners have
@@ -203,6 +204,8 @@ meroctl call -i my-kv get --args '{"key":"a"}' --view --min-index 42
   moves to its next node); the Python client leaves such a node for its next one. A call
   that did commit is answered from its record, never run twice. Give your own
   key when the call must not repeat across restarts of your program.
+  A `503` that is left after the retries does not prove that nothing was written: an earlier try may have committed.
+  Send the call again with the same key, or read the state, before you treat it as not done.
 - **Calling an action** (`#[app::action]`) only starts it: the result is
   `{ "actionId": "a.…" }` and the work happens later on the leader
   ([Timers and actions](/build/guides/timers-and-actions/)).
@@ -239,7 +242,7 @@ call` takes `--dev-passkey FILE` on a development cluster.
 | `413 ARGS_TOO_LARGE` | arguments over 512 KiB | `ArgsTooLarge` |
 | `403 FORBIDDEN` | a read-only team member's call that would write, or a credential that may not do this | `CalimeroError` |
 | `429 QUOTA_EXCEEDED` | the app's developer is over its fuel for the day | `QuotaExceeded` |
-| `503` | the node could not serve it now (`NOT_CAUGHT_UP`, no leader, a timeout); the clients retry | `UnavailableError` (`committed`: `false` or `'unknown'`) |
+| `503` | the node could not serve it now (`NOT_CAUGHT_UP`, no leader, a timeout), as during an election; a client sends most calls and views again by itself ([what each client sends again](/protocol/system-group/#one-round-per-request)), the rest is the caller's to send again | `UnavailableError` (`committed`: `false` or `'unknown'`) |
 | `400 RESERVED_METHOD` | a method name starting `__` | `CalimeroError` |
 
 Python raises `CloudError(message, status, code, details)` and Rust returns
@@ -251,7 +254,12 @@ The app's own error codes and fields are in its ABI (`meroctl instance abi`).
 `GET /apps/{app}/events?from=N` is a server-sent event stream: the committed
 events from log index `N`, then live ones, each sent only to the accounts its
 audience names. Read the state with a view, then follow from the view's
-`index + 1`, so you miss nothing and see nothing twice.
+`index + 1`, so you miss nothing and see nothing twice. For live events only,
+pass an `N` past every entry (`Number.MAX_SAFE_INTEGER`). An event of kind
+`events-reset`, with no id, first or later, says the node no longer has some of
+the events the stream had yet to send: read the state again. After a restore or an
+undone upgrade the app's indexes begin again near 1: read the state again when a
+stream ended, and when an event has a lower index than the last one you saw.
 
 <Tabs>
 <TabItem label="mero-js">

@@ -2,20 +2,65 @@
 //! bucket), and the keys the cluster derives per app from its cluster key K_c
 //! (`crate::cluster_key`).
 //!
-//! A backup is the app group's Raft snapshot file as the log wrote it, sealed
+//! A backup is the app group's Raft snapshot file as the log wrote it (the
+//! system group's a compressed copy of its state, [`copy`]), sealed
 //! frame by frame under K_c, beside its manifest ([`Manifest`]): which app,
 //! group and index it holds, the file's SHA-256, and the release and backup
 //! format that wrote it, sealed under a key derived from K_c and bound to the
 //! app and the file name. So a backup opens, and restores, only on a node that
 //! holds this cluster's K_c, and a file moved under another app's name or
-//! swapped for another is refused ([`find`]).
+//! swapped for another is refused ([`find`]). A restore or founding that names no
+//! backup takes the newest only where nothing contradicts it ([`find_newest`]).
+//!
+//! Spec: [Backups](https://calimero-network.github.io/core/protocol/operator/#backups)
 
+use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use calimero_log::store::Sealer;
+use calimero_log::SteadyFile;
 use ring::hmac;
-use serde::{Deserialize, Serialize};
+use tracing::{info, warn};
+
+use crate::system::shard::{session_group, SESSION_SHARDS};
+
+pub(crate) mod brought_back;
+pub mod build;
+pub mod chain;
+mod checked;
+pub(crate) mod clean_up;
+pub mod copy;
+mod found;
+mod manifest;
+pub mod pack;
+mod segments;
+pub(crate) mod uploads;
+
+use checked::Opened;
+pub(crate) use checked::{
+    check_newest, reason, stamp, CheckedGroup, Covered, FileStamp, SegmentsKept, RELIST_AFTER,
+};
+pub use checked::{BackupReport, BehindGroup, Checked, GroupBackup, KeyCopy, PiecesBackup};
+use found::backup_names;
+pub use found::{find, find_in, find_newest, find_unread, latest, Found, Row};
+pub(crate) use found::{instead_of, unread_after};
+pub(crate) use manifest::read_manifest;
+use manifest::{
+    bad, check_release, manifest_aad, manifest_path, manifest_sealer, not_the_one, open_plain,
+    open_sealed, parse_name, ManifestHead, MANIFEST_MAGIC,
+};
+pub use manifest::{
+    file_name, open_manifest, seal_manifest, stored_id, unproven_id, BackupError, Manifest, FORMAT,
+    MANIFEST_SUFFIX, MAX_MANIFEST_BYTES, MAX_NAME_LEN,
+};
+use segments::read_note;
+pub(crate) use segments::{
+    all_waiting, drop_orphans, keep_segment, kept_segment, kept_segments, list_again,
+    listed_segments, note_waiting, opens_whole, waiting_of, SegmentHash, Span, Waiting,
+};
+pub use segments::{segment_name, SEGMENTS};
 
 /// The app's TEE key: what values sealed to the app's TEE (`TeeSecret`, an
 /// `#[app::tee]` run's own state) open with. The cluster is the app's TEE, so
@@ -53,7 +98,15 @@ pub fn app_mac_key(cluster_key: &[u8; 32], app_id: &str) -> [u8; 32] {
 /// signature proves a node of this cluster signed. Its public half names the cluster to job nodes.
 #[must_use]
 pub fn cluster_identity_key(cluster_key: &[u8; 32]) -> ed25519_dalek::SigningKey {
+    #[cfg(feature = "testing")]
+    crate::testing::identity_key_derived();
     ed25519_dalek::SigningKey::from_bytes(&tag(cluster_key, "calimero.cluster-identity.v1"))
+}
+
+/// The id of a cluster's first founding, for logs of a cluster never founded again: 16 bytes, hex.
+#[must_use]
+pub fn first_founding(cluster_key: &[u8; 32]) -> String {
+    hex::encode(&tag(cluster_key, "calimero.backup.first-founding.v1")[..16])
 }
 
 /// `HMAC-SHA256(key, label)`: every key this node derives from another is one.
@@ -62,43 +115,6 @@ pub(crate) fn tag(key: &[u8; 32], label: impl AsRef<[u8]>) -> [u8; 32] {
     let mut out = [0; 32];
     out.copy_from_slice(&tag.as_ref()[..32]);
     out
-}
-
-/// A backup's file name: the index it is at, the app's group, the snapshot.
-#[must_use]
-pub fn file_name(index: u64, group: u64, snapshot_id: &str) -> String {
-    format!("{index:020}.{group}.{snapshot_id}.snap")
-}
-
-/// What a backup did with each group it listed (`Node::backup`, `POST /ops/backup`'s
-/// answer): nothing a backup leaves out is silent
-/// ([operator](https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/operator.mdx#backups)).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BackupReport {
-    /// How many snapshots it wrote (a snapshot the directory holds already is not written again).
-    pub written: usize,
-    /// The subjects (an app id, [`SYSTEM`], a session or tenant subject) whose backup the
-    /// directory now holds, written now or before.
-    pub backed_up: Vec<String>,
-    /// The subjects of the groups the node stopped holding while the backup ran, so it
-    /// backed up none of them.
-    pub skipped: Vec<String>,
-    /// The groups whose backup is behind what the node applied: the snapshot asked for did
-    /// not come in time, so the one before it was taken (or none was there).
-    pub behind: Vec<BehindGroup>,
-}
-
-/// A group [`BackupReport::behind`] names.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BehindGroup {
-    /// Its subject, as [`BackupReport::backed_up`] names it.
-    pub subject: String,
-    /// The index of the snapshot backed up; `None`: the group had no snapshot to back up.
-    pub index: Option<u64>,
-    /// What the node had applied when the backup asked for a fresh snapshot.
-    pub applied: u64,
 }
 
 /// The subject of the system group's backups: `{backup-dir}/system/`, where
@@ -113,10 +129,64 @@ pub fn tenant_subject(org: &str) -> String {
     format!("tenant-{org}")
 }
 
-/// The subject of session group `k`'s backup, beside the system backup.
+/// The subject under which releases before 1.0.0-rc.50 backed session group `k` up.
 #[must_use]
 pub fn session_subject(k: u32) -> String {
     format!("session-{k}")
+}
+
+/// Deletes the backups of the session groups an earlier release left in `dir`, this cluster's. What
+/// does not go is tried again at the next call; no session backup is read, so none does harm.
+pub(crate) fn drop_session_backups(dir: &Path, cluster_key: &[u8; 32]) {
+    let mut gone = 0;
+    for k in 0..SESSION_SHARDS {
+        let subject = session_subject(k);
+        if let Err(e) = drop_backups_of(dir, &subject, session_group(k), cluster_key, &mut gone) {
+            let error_kind = e.kind().to_string();
+            warn!(subject, %error_kind, "an old backup of a session group does not go; it is tried again");
+        }
+    }
+    if gone > 0 {
+        info!(backups = gone, "deleted old backups of session groups");
+    }
+}
+
+/// Deletes the backups of `subject` in `dir` that are of `group` and whose manifest `cluster_key`
+/// opens, counting them in `gone`, then its directory once that is empty. Nothing goes unless the
+/// whole directory lists.
+fn drop_backups_of(
+    dir: &Path,
+    subject: &str,
+    group: u64,
+    cluster_key: &[u8; 32],
+    gone: &mut usize,
+) -> std::io::Result<()> {
+    let at = dir.join(subject);
+    match at.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+        // A link may lead out of the backup directory.
+        Ok(found) if !found.is_dir() => return Ok(()),
+        Ok(_) => {}
+    }
+    for sealed in names(&at)? {
+        let Some(name) = sealed.strip_suffix(MANIFEST_SUFFIX) else {
+            continue;
+        };
+        let of_group = parse_name(name).is_some_and(|(_, of, _)| of == group);
+        if !of_group || !matches!(read_manifest(&at, cluster_key, subject, name), Ok(Some(_))) {
+            continue;
+        }
+        // The manifest last: it says whose the file is if this stops here.
+        uploads::remove(&at.join(name))?;
+        uploads::remove(&aside(&at, name))?;
+        uploads::remove(&at.join(&sealed))?;
+        *gone += 1;
+    }
+    match std::fs::remove_dir(&at) {
+        Err(e) if e.kind() == std::io::ErrorKind::DirectoryNotEmpty => Ok(()),
+        done => done,
+    }
 }
 
 /// Where the cluster key K_c is kept in a backup directory: one file per
@@ -153,8 +223,97 @@ fn plain_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_' || b == b'+')
 }
 
-/// Keep K_c in `dir` wrapped under `storage_key`, the K_r of `release`, once
-/// per release. Answers whether it wrote one.
+/// The subjects with backups in `dir`: each directory but the key's and the code's.
+fn subjects(dir: &Path) -> std::io::Result<Vec<String>> {
+    let mut all = app_names(dir)?;
+    all.retain(|n| !matches!(n.as_str(), KEYS | CODE) && dir.join(n).is_dir());
+    Ok(all)
+}
+
+/// Refuses a backup directory that holds another cluster's backups. It is this cluster's where the
+/// copy `release` kept of the key is this cluster's. Without that copy, or with one that does not
+/// open, this cluster's key opens at least one backup of every subject there. Answers the subjects
+/// of this cluster's directory with none that opens: damaged, or brought here from elsewhere.
+pub fn check_ours(
+    dir: &Path,
+    release: &str,
+    storage_key: &[u8; 32],
+    cluster_key: &[u8; 32],
+) -> eyre::Result<Vec<String>> {
+    let use_empty = "back this cluster up into an empty directory of its own";
+    let kept = dir.join(KEYS).join(release);
+    let (mut ours, mut unknown, mut unopened) = (false, None, Vec::new());
+    if kept.exists() {
+        let bytes = read_at_most(&kept, MAX_KEY_FILE_BYTES)
+            .map_err(|e| naming(&kept, &e))?
+            .unwrap_or_default();
+        match crate::cluster_key::unwrap(storage_key, &bytes) {
+            Ok(k) if k == *cluster_key => ours = true,
+            Ok(_) => eyre::bail!(
+                "{} holds another cluster's backups: {use_empty}",
+                dir.display()
+            ),
+            Err(e) => unknown = Some(e),
+        }
+    }
+    for subject in subjects(dir)? {
+        let at = dir.join(&subject);
+        let names = backup_names(&at)?;
+        let mut opened = names.iter().rev().filter_map(|name| {
+            let _is_a_backup = parse_name(name)?;
+            match read_manifest(&at, cluster_key, &subject, name) {
+                Ok(manifest) => manifest.map(|_| true),
+                Err(e) => Some(!matches!(e, BackupError::Bad(_))),
+            }
+        });
+        match opened.next() {
+            None => continue,
+            Some(newest) if newest || opened.any(|o| o) => unknown = None,
+            Some(_) if ours => unopened.push(subject),
+            Some(_) => eyre::bail!(
+                "no {subject} backup in {} opens with this cluster's key: {use_empty}",
+                dir.display()
+            ),
+        }
+    }
+    if let Some(e) = unknown {
+        eyre::bail!(
+            "the cluster key kept in {} does not open with this node's storage key ({e}), so \
+             whose backups it holds is unknown: {use_empty}",
+            kept.display()
+        );
+    }
+    Ok(unopened)
+}
+
+/// Refuses to back up into `dir` while it holds a backup of `subject`'s group `group` at a higher
+/// index than `applied`, this node's: it is behind, or the directory is another founding's.
+/// A backup without a manifest does not count, as no restore takes it for the newest. At the highest
+/// index it also keeps an older one from being taken.
+pub fn check_none_newer(dir: &Path, subject: &str, group: u64, applied: u64) -> eyre::Result<()> {
+    let at = dir.join(subject);
+    let newest = (backup_names(&at)?.iter())
+        .filter(|name| manifest_path(&at, name).exists())
+        .filter_map(|name| parse_name(name))
+        .filter_map(|(index, of, _)| (of == group).then_some(index))
+        .max();
+    match newest {
+        Some(index) if index > applied => eyre::bail!(
+            "{} holds a {subject} backup at index {index}, newer than what this node has applied \
+             ({applied}): if it is still catching up, it backs up once it did; if the directory \
+             is from before the cluster was restored, give this node a new one",
+            dir.display()
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// Keep K_c in `dir`, checked with [`check_ours`], wrapped under `storage_key`, the K_r of
+/// `release`, once per release, and open the copy kept. Answers whether it wrote one.
+///
+/// # Errors
+/// The copy does not open to `cluster_key`. It is left as it is: it may be another cluster's
+/// only copy.
 pub fn keep_cluster_key(
     dir: &Path,
     release: &str,
@@ -165,17 +324,67 @@ pub fn keep_cluster_key(
         eyre::bail!("release {release:?} cannot name a file");
     }
     let path = dir.join(KEYS);
-    if path.join(release).exists() {
-        return Ok(false);
+    let file = path.join(release);
+    let missing = !file.exists();
+    if missing {
+        #[cfg(feature = "testing")]
+        crate::testing::backup_file_write(dir);
+        crate::cluster_key::write_secret(
+            &path,
+            release,
+            &crate::cluster_key::wrap(storage_key, cluster_key)?,
+        )?;
     }
-    #[cfg(feature = "testing")]
-    crate::testing::backup_file_write(dir);
-    crate::cluster_key::write_secret(
-        &path,
-        release,
-        &crate::cluster_key::wrap(storage_key, cluster_key)?,
-    )?;
-    Ok(true)
+    let kept = read_at_most(&file, MAX_KEY_FILE_BYTES)
+        .map_err(|e| naming(&file, &e))?
+        .and_then(|bytes| crate::cluster_key::unwrap(storage_key, &bytes).ok());
+    if kept != Some(*cluster_key) {
+        eyre::bail!(
+            "{} does not open to this cluster's key with this node's storage key; move it away \
+             and the next backup writes a new copy",
+            file.display()
+        );
+    }
+    Ok(missing)
+}
+
+/// Opens the plain file at `path`: a pipe there would keep whoever reads it waiting.
+#[expect(clippy::disallowed_methods, reason = "opened to read")]
+pub(crate) fn open_file(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let mut options = std::fs::File::options();
+    let file = match brought_back::open(path) {
+        Some(opened) => opened?.into(),
+        None => (options.read(true).custom_flags(libc::O_NONBLOCK)).open(path)?,
+    };
+    if !file.metadata()?.is_file() {
+        let kind = std::io::ErrorKind::InvalidInput;
+        return Err(std::io::Error::new(kind, "it is not a plain file"));
+    }
+    Ok(file)
+}
+
+/// The bytes of the file at `path`, `None` when it holds more than `max`.
+fn read_at_most(path: &Path, max: u64) -> std::io::Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::new();
+    let _n = open_file(path)?.take(max + 1).read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= max).then_some(bytes))
+}
+
+/// `e`, met at `path`, with the path in its text.
+fn naming(path: &Path, e: &std::io::Error) -> std::io::Error {
+    std::io::Error::new(e.kind(), format!("{}: {e}", path.display()))
+}
+
+/// When `dir`'s copy of K_c for `release` was written, Unix seconds.
+#[must_use]
+pub fn key_copy_written_at(dir: &Path, release: &str) -> Option<u64> {
+    let written = std::fs::metadata(dir.join(KEYS).join(release))
+        .and_then(|m| m.modified())
+        .ok()?;
+    let since = written.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(since.as_secs())
 }
 
 /// The cluster key K_c a backup directory keeps, unwrapped with this node's
@@ -192,10 +401,15 @@ pub fn cluster_key_from(dir: &Path, storage_key: &[u8; 32]) -> eyre::Result<[u8;
     {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if !plain_name(&name) || entry.metadata()?.len() > MAX_KEY_FILE_BYTES {
+        if !plain_name(&name) {
             continue;
         }
-        if let Ok(key) = crate::cluster_key::unwrap(storage_key, &std::fs::read(entry.path())?) {
+        let Some(bytes) = read_at_most(&entry.path(), MAX_KEY_FILE_BYTES)
+            .map_err(|e| naming(&entry.path(), &e))?
+        else {
+            continue;
+        };
+        if let Ok(key) = crate::cluster_key::unwrap(storage_key, &bytes) {
             return Ok(key);
         }
         releases.push(name);
@@ -227,17 +441,108 @@ pub fn keep_code(
     #[cfg(feature = "testing")]
     crate::testing::backup_file_write(dir);
     std::fs::create_dir_all(&path)?;
-    let tmp = path.join(format!(".{hash}.tmp"));
-    std::fs::write(&tmp, code_sealer(cluster_key).seal(hash.as_bytes(), bytes)?)?;
-    std::fs::File::open(&tmp)?.sync_all()?;
-    std::fs::rename(&tmp, path.join(hash))?;
-    sync_dir(&path)?;
+    put_file(
+        &path,
+        hash,
+        &code_sealer(cluster_key).seal(hash.as_bytes(), bytes)?,
+    )?;
     Ok(true)
+}
+
+/// Write `name` in `dir` whole or not at all: under a temporary name, made durable, then renamed.
+pub(crate) fn put_file(dir: &Path, name: &str, bytes: &[u8]) -> eyre::Result<()> {
+    put_file_written(dir, name, bytes, None)
+}
+
+/// [`put_file`], and where `at` is given the file says that it was last written then.
+fn put_file_written(
+    dir: &Path,
+    name: &str,
+    bytes: &[u8],
+    at: Option<SystemTime>,
+) -> eyre::Result<()> {
+    let tmp = aside(dir, name);
+    let put =
+        put_aside(dir, name, bytes, at).and_then(|()| Ok(std::fs::rename(&tmp, dir.join(name))?));
+    gone_if_failed(put, &tmp)?;
+    sync_dir(dir)
+}
+
+/// Removes `tmp` where `put` failed: the next try may take another name.
+fn gone_if_failed(put: eyre::Result<()>, tmp: &Path) -> eyre::Result<()> {
+    if put.is_err() {
+        let _gone = std::fs::remove_file(tmp);
+    }
+    put
+}
+
+/// Where `name` of `dir` lies until it gets its name.
+fn aside(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!(".{name}.tmp"))
+}
+
+/// Writes `bytes`, durable, to where `name` waits for its name.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "its callers hold these bytes in memory: a manifest, a key, one segment"
+)]
+fn put_aside(dir: &Path, name: &str, bytes: &[u8], at: Option<SystemTime>) -> eyre::Result<()> {
+    let tmp = aside(dir, name);
+    std::fs::write(&tmp, bytes)?;
+    let file = std::fs::File::options().write(true).open(&tmp)?;
+    if let Some(at) = at {
+        file.set_modified(at)?;
+    }
+    Ok(file.sync_all()?)
+}
+
+/// The names in `dir`, none when nothing is at `dir`.
+///
+/// # Errors
+/// It does not list whole: a name left out would pass for a file that is gone.
+pub(crate) fn names(dir: &Path) -> std::io::Result<Vec<String>> {
+    use std::io::ErrorKind::NotFound;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    match brought_back::open(dir) {
+        None => {}
+        Some(Err(e)) if e.kind() == NotFound => return Ok(Vec::new()),
+        Some(opened) => {
+            let entries = rustix::fs::Dir::new(opened?)?;
+            let name = |name: &std::ffi::CStr| OsStr::from_bytes(name.to_bytes()).to_owned();
+            let mut all = whole(entries.map(|e| Ok(name(e?.file_name()))))?;
+            all.retain(|name| !matches!(name.as_str(), "." | ".."));
+            return Ok(all);
+        }
+    }
+    match std::fs::read_dir(dir) {
+        // A link that leads nowhere is not a directory that was never made.
+        Err(e) if e.kind() == NotFound && dir.symlink_metadata().is_err() => Ok(Vec::new()),
+        entries => whole(entries?.map(|e| Ok(e?.file_name()))),
+    }
+}
+
+/// Those of [`names`] that can be an app's id: a disk mounted at `dir` has a `lost+found`, which
+/// only root reads.
+pub(crate) fn app_names(dir: &Path) -> std::io::Result<Vec<String>> {
+    let of_id = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+    let mut all = names(dir)?;
+    all.retain(|name| name.bytes().all(of_id));
+    Ok(all)
+}
+
+/// The names of `entries` that are text, as every name written here is; an error if one of them is.
+fn whole(
+    entries: impl IntoIterator<Item = std::io::Result<OsString>>,
+) -> std::io::Result<Vec<String>> {
+    (entries.into_iter())
+        .filter_map(|name| name.map(|n| n.into_string().ok()).transpose())
+        .collect()
 }
 
 /// Make the names in `dir` (a file renamed or written into it) durable: a
 /// rename reaches the disk with the directory, not with the file.
-fn sync_dir(dir: &Path) -> eyre::Result<()> {
+pub(crate) fn sync_dir(dir: &Path) -> eyre::Result<()> {
     #[cfg(unix)]
     std::fs::File::open(dir)?.sync_all()?;
     #[cfg(not(unix))]
@@ -249,240 +554,57 @@ fn sync_dir(dir: &Path) -> eyre::Result<()> {
 /// opens under this cluster's key and whose bytes hash to its name.
 pub fn code(dir: &Path, cluster_key: &[u8; 32]) -> eyre::Result<Vec<(String, Vec<u8>)>> {
     let path = dir.join(CODE);
-    let Ok(entries) = std::fs::read_dir(&path) else {
-        return Ok(Vec::new());
+    let entries = match std::fs::read_dir(&path) {
+        Ok(entries) => entries,
+        Err(e) => {
+            warn!(error_kind = ?e.kind(), "the backups' code directory does not list; the apps' code is left out");
+            return Ok(Vec::new());
+        }
     };
     let sealer = code_sealer(cluster_key);
     let mut out = Vec::new();
+    let mut damaged = 0_usize;
     for entry in entries {
         let entry = entry?;
         let hash = entry.file_name().to_string_lossy().into_owned();
-        if !plain_name(&hash) || entry.metadata()?.len() > MAX_CODE_FILE_BYTES {
+        if !plain_name(&hash) {
             continue;
         }
-        let Ok(bytes) = sealer.open(hash.as_bytes(), &std::fs::read(entry.path())?) else {
-            continue;
-        };
-        if hex::encode(ring::digest::digest(&ring::digest::SHA256, &bytes)) == hash {
-            out.push((hash, bytes));
+        let bytes = read_at_most(&entry.path(), MAX_CODE_FILE_BYTES)
+            .map_err(|e| naming(&entry.path(), &e))?
+            .and_then(|sealed| sealer.open(hash.as_bytes(), &sealed).ok())
+            .filter(|b| hex::encode(ring::digest::digest(&ring::digest::SHA256, b)) == hash);
+        match bytes {
+            Some(bytes) => out.push((hash, bytes)),
+            None => damaged += 1,
         }
+    }
+    if damaged > 0 {
+        warn!(
+            files = damaged,
+            "code files of the backups do not open; they are left out"
+        );
     }
     Ok(out)
 }
 
-/// One row of an app's state: `(key, value)`.
-pub type Row = (Vec<u8>, Vec<u8>);
-
-/// The newest snapshot of `app_id` under `dir`: its applied index, and the
-/// rows of the app's state (`(key, value)`, the log's own layout).
-pub fn latest(
-    dir: &Path,
-    cluster_key: &[u8; 32],
-    app_id: &str,
-) -> eyre::Result<Option<(u64, Vec<Row>)>> {
-    let path = dir.join(app_id);
-    if !path.exists() {
-        return Ok(None);
-    }
-    let mut files: Vec<_> = std::fs::read_dir(&path)?
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "snap"))
-        .collect();
-    files.sort();
-    let Some(file) = files.pop() else {
-        return Ok(None);
-    };
-    let name = file
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .ok_or_else(|| eyre::eyre!("bad backup name {}", file.display()))?;
-    let mut parts = name.splitn(3, '.');
-    let (Some(index), Some(group), Some(id)) = (parts.next(), parts.next(), parts.next()) else {
-        eyre::bail!("bad backup name {name}");
-    };
-    let mut rows = Vec::new();
-    calimero_log::read_snapshot_file(cluster_key, group.parse()?, id, &file, |k, v| {
-        rows.push((k.to_vec(), v.to_vec()));
-        Ok(())
-    })?;
-    Ok(Some((index.parse()?, rows)))
-}
-
-/// The backup format this release writes: a snapshot file and its sealed
-/// [`Manifest`]. Format 0 is a snapshot file alone, as releases before
-/// manifests wrote it; this release reads both.
-pub const FORMAT: u32 = 1;
-
-/// What a manifest's file name ends with, beside its snapshot's.
-pub const MANIFEST_SUFFIX: &str = ".manifest";
-
-/// A backup file name's longest form: `{index:020}.{group}.{snapshot}.snap`.
-pub const MAX_NAME_LEN: usize = 160;
-
-/// A manifest is never larger: a few short fields, sealed.
-pub const MAX_MANIFEST_BYTES: u64 = 16 * 1024;
-
-const MANIFEST_MAGIC: &[u8] = b"calimero.backup-manifest.v1\n";
-const MANIFEST_LABEL: &str = "calimero.backup.manifest.v1";
-
-/// What a backup records about itself (sealed beside the snapshot file as
-/// `{name}.manifest`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Manifest {
-    /// The backup format ([`FORMAT`]); a release reads the formats up to its own.
-    pub format: u32,
-    /// The `merod` version that wrote it: a node of an older version does not
-    /// restore it ([`Found::check_release`]).
-    pub merod: String,
-    /// The mero-tee release the writing node attested.
-    pub release: String,
-    pub app: String,
-    pub group: u64,
-    /// The app log's applied index the snapshot is at.
-    pub index: u64,
-    pub snapshot_id: String,
-    /// SHA-256 of the snapshot file, hex.
-    pub sha256: String,
-    /// When it was written, Unix seconds.
-    pub written_at: u64,
-    /// The node that wrote it.
-    pub node: u64,
-}
-
-/// What any manifest says first, whatever its format: read before the rest,
-/// so a newer format is named as such rather than refused as malformed.
-#[derive(Deserialize)]
-struct ManifestHead {
-    format: u32,
-    #[serde(default)]
-    merod: String,
-}
-
-fn manifest_sealer(cluster_key: &[u8; 32]) -> Sealer {
-    Sealer::new(&tag(cluster_key, MANIFEST_LABEL))
-}
-
-fn manifest_aad(app: &str, name: &str) -> Vec<u8> {
-    let mut aad = MANIFEST_MAGIC.to_vec();
-    aad.extend_from_slice(&u32::try_from(app.len()).unwrap_or(u32::MAX).to_be_bytes());
-    aad.extend_from_slice(app.as_bytes());
-    aad.extend_from_slice(name.as_bytes());
-    aad
-}
-
-/// `manifest` sealed for the snapshot file `name` of its app.
-pub fn seal_manifest(
-    cluster_key: &[u8; 32],
-    name: &str,
-    manifest: &Manifest,
-) -> eyre::Result<Vec<u8>> {
-    let plain = serde_json::to_vec(manifest)?;
-    let mut out = MANIFEST_MAGIC.to_vec();
-    out.extend(manifest_sealer(cluster_key).seal(&manifest_aad(&manifest.app, name), &plain)?);
-    Ok(out)
-}
-
-/// Why a backup is not restored.
-#[derive(Debug, thiserror::Error)]
-pub enum BackupError {
-    #[error("no backup of this app named {0} in the backup directory")]
-    NotFound(String),
-    #[error("{0}")]
-    Bad(String),
-    #[error(
-        "this backup was written in backup format {format} (by merod {merod}), which this \
-         release does not read (formats 0 to {FORMAT}); restore it on that release or a newer one"
-    )]
-    UnknownFormat { format: u32, merod: String },
-    #[error(
-        "this backup was written by merod {backup}, newer than this node's {own}: a release \
-         does not restore what a newer one wrote; restore it on {backup} or newer"
-    )]
-    NewerRelease { backup: String, own: String },
-}
-
-impl BackupError {
-    /// The API's error code for it.
-    #[must_use]
-    pub const fn code(&self) -> &'static str {
-        match self {
-            Self::NotFound(_) => "BACKUP_NOT_FOUND",
-            Self::Bad(_) => "BAD_BACKUP",
-            Self::UnknownFormat { .. } => "UNKNOWN_BACKUP_FORMAT",
-            Self::NewerRelease { .. } => "BACKUP_FROM_NEWER_RELEASE",
-        }
-    }
-}
-
-fn bad(e: impl std::fmt::Display) -> BackupError {
-    BackupError::Bad(e.to_string())
-}
-
-/// A backup file found, checked against its manifest.
-#[derive(Clone, Debug)]
-pub struct Found {
-    pub path: PathBuf,
-    /// The snapshot file's name in the app's backup directory.
-    pub name: String,
-    pub index: u64,
-    /// The group the snapshot's frames and rows are sealed for.
-    pub group: u64,
-    pub snapshot_id: String,
-    /// SHA-256 of the file, hex.
-    pub sha256: String,
-    /// `None`: format 0, a backup written before manifests.
-    pub manifest: Option<Manifest>,
-}
-
-impl Found {
-    /// The backup format it was written in.
-    #[must_use]
-    pub fn format(&self) -> u32 {
-        self.manifest.as_ref().map_or(0, |m| m.format)
-    }
-
-    /// Refuse a backup a newer `merod` than `own` wrote: its state may hold
-    /// what this release does not know, and would drop.
-    ///
-    /// # Errors
-    /// [`BackupError::NewerRelease`].
-    pub fn check_release(&self, own: &str) -> Result<(), BackupError> {
-        let Some(m) = &self.manifest else {
-            return Ok(());
-        };
-        let newer = match (
-            semver::Version::parse(&m.merod),
-            semver::Version::parse(own),
-        ) {
-            (Ok(backup), Ok(own)) => backup > own,
-            _ => m.merod != own,
-        };
-        if newer {
-            return Err(BackupError::NewerRelease {
-                backup: m.merod.clone(),
-                own: own.to_owned(),
-            });
-        }
-        Ok(())
-    }
-}
-
-/// Whether `name` can be a backup file's name: no path, the snapshot form.
-fn valid_name(name: &str) -> bool {
-    name.len() <= MAX_NAME_LEN
-        && name.ends_with(".snap")
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
-        && !name.starts_with('.')
+/// How many organizations have a directory of tenant backups in `dir` and are not `known`.
+pub(crate) fn tenants_beside(dir: &Path, known: impl Fn(&str) -> bool) -> usize {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| n.strip_prefix("tenant-").is_some_and(|org| !known(org)))
+        .count()
 }
 
 /// SHA-256 of a file, hex, read in pieces.
 pub fn file_sha256(path: &Path) -> eyre::Result<String> {
+    sha256_of(open_file(path)?)
+}
+
+fn sha256_of(mut file: impl Read) -> eyre::Result<String> {
     let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
-    let mut file = std::fs::File::open(path)?;
     let mut buf = vec![0_u8; 1024 * 1024];
     loop {
         let n = file.read(&mut buf)?;
@@ -494,431 +616,128 @@ pub fn file_sha256(path: &Path) -> eyre::Result<String> {
     Ok(hex::encode(ctx.finish()))
 }
 
-/// Find the backup `name` of `app_id` under `dir` (the newest when `None`),
-/// and check it against its manifest: the manifest opens under this cluster's
-/// key for this app and file name, its format is one this release reads, and
-/// it names the file's index, group, snapshot and SHA-256. A file without a
-/// manifest is format 0, judged by its name alone (the caller checks that its
-/// group is the app's).
-///
-/// # Errors
-/// No such backup, a manifest that does not open or match, or an unknown format.
-pub fn find(
-    dir: &Path,
-    cluster_key: &[u8; 32],
-    app_id: &str,
-    name: Option<&str>,
-) -> Result<Found, BackupError> {
-    let app_dir = dir.join(app_id);
-    let name = match name {
-        Some(n) if !valid_name(n) => {
-            return Err(BackupError::Bad(format!("{n:?} is not a backup file name")))
-        }
-        Some(n) => n.to_owned(),
-        None => {
-            let mut names: Vec<String> = std::fs::read_dir(&app_dir)
-                .map_err(|_| BackupError::NotFound("(any)".into()))?
-                .filter_map(Result::ok)
-                .filter_map(|e| e.file_name().into_string().ok())
-                .filter(|n| valid_name(n))
-                .collect();
-            names.sort();
-            names
-                .pop()
-                .ok_or_else(|| BackupError::NotFound("(any)".into()))?
-        }
-    };
-    let path = app_dir.join(&name);
-    if !path.is_file() {
-        return Err(BackupError::NotFound(name));
-    }
-    let stem = name.trim_end_matches(".snap");
-    let mut parts = stem.splitn(3, '.');
-    let (Some(index), Some(group), Some(snapshot_id)) = (parts.next(), parts.next(), parts.next())
-    else {
-        return Err(BackupError::Bad(format!(
-            "{name:?} is not a backup file name"
-        )));
-    };
-    let index: u64 = index.parse().map_err(bad)?;
-    let group: u64 = group.parse().map_err(bad)?;
-    let sha256 = file_sha256(&path).map_err(bad)?;
-    let manifest_path = app_dir.join(format!("{name}{MANIFEST_SUFFIX}"));
-    if std::fs::metadata(&manifest_path).is_ok_and(|m| m.len() > MAX_MANIFEST_BYTES) {
-        return Err(BackupError::Bad(
-            "the backup's manifest is too large".into(),
-        ));
-    }
-    let manifest = match std::fs::read(&manifest_path) {
-        Ok(bytes) => Some(open_manifest(cluster_key, app_id, &name, &bytes)?),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(bad(e)),
-    };
-    if let Some(m) = &manifest {
-        let matches = m.app == app_id
-            && m.index == index
-            && m.group == group
-            && m.snapshot_id == snapshot_id
-            && m.sha256 == sha256;
-        if !matches {
-            return Err(BackupError::Bad(
-                "the backup file is not the one its manifest names".into(),
-            ));
-        }
-    }
-    let snapshot_id = snapshot_id.to_owned();
-    Ok(Found {
-        path,
-        name,
-        index,
-        group,
-        snapshot_id,
-        sha256,
-        manifest,
-    })
-}
-
-/// Open a manifest sealed for `app_id`'s backup file `name`.
-///
-/// # Errors
-/// It does not open under this cluster's key for that app and name, or names a
-/// format this release does not read.
-pub fn open_manifest(
-    cluster_key: &[u8; 32],
-    app_id: &str,
-    name: &str,
-    bytes: &[u8],
-) -> Result<Manifest, BackupError> {
-    let sealed = bytes
-        .strip_prefix(MANIFEST_MAGIC)
-        .ok_or_else(|| BackupError::Bad("not a backup manifest".into()))?;
-    let plain = manifest_sealer(cluster_key)
-        .open(&manifest_aad(app_id, name), sealed)
-        .map_err(|_| {
-            BackupError::Bad(
-                "the backup's manifest does not open: another cluster wrote it, or it belongs \
-                 to another app or file"
-                    .into(),
-            )
-        })?;
-    let head: ManifestHead = serde_json::from_slice(&plain).map_err(bad)?;
-    if head.format > FORMAT {
-        return Err(BackupError::UnknownFormat {
-            format: head.format,
-            merod: head.merod,
-        });
-    }
-    serde_json::from_slice(&plain).map_err(bad)
-}
-
-/// The snapshot id an app's backup carries for the live snapshot `id`: the backup is that
-/// snapshot written again without the run scopes (`write`), which frames bind to the id.
-#[must_use]
-pub fn stored_id(app: &str, id: &str) -> String {
-    if app == SYSTEM {
-        id.to_owned()
-    } else {
-        format!("{id}-k")
-    }
-}
-
 /// Copy the snapshot file `snapshot` of `manifest.app` into `dir` as a backup, with its manifest
 /// beside it.
-/// Answers whether it wrote one (`false`: that backup is there already).
+/// Answers whether it wrote one (`false`: that backup is there already, and good). One that does
+/// not open is replaced only from a `snapshot` that opens; else that is an error.
 pub fn write(
     dir: &Path,
     cluster_key: &[u8; 32],
     snapshot: &Path,
     manifest: &Manifest,
 ) -> eyre::Result<bool> {
+    let id = stored_id(&manifest.app, &manifest.snapshot_id);
+    write_as(dir, cluster_key, snapshot, manifest, id)
+}
+
+/// [`write()`] a backup of `rows` alone, `(key, value)`. Answers its name.
+///
+/// # Errors
+/// As [`write()`].
+pub fn write_rows(
+    dir: &Path,
+    cluster_key: &[u8; 32],
+    rows: &[(Vec<u8>, Vec<u8>)],
+    manifest: &Manifest,
+) -> eyre::Result<String> {
+    let (id, group) = (&manifest.snapshot_id, manifest.group);
+    let at = dir.join(&manifest.app);
+    std::fs::create_dir_all(&at)?;
+    let rows_at = at.join(format!(".{id}.rows.tmp"));
+    let wrote = calimero_log::write_snapshot_file(cluster_key, group, id, &rows_at, rows)
+        .and_then(|()| write(dir, cluster_key, &rows_at, manifest));
+    let removed = std::fs::remove_file(&rows_at);
+    let _wrote = wrote?;
+    removed?;
+    Ok(file_name(
+        manifest.index,
+        group,
+        &stored_id(&manifest.app, id),
+    ))
+}
+
+/// [`write`], with `id` as the backup's snapshot id.
+fn write_as(
+    dir: &Path,
+    cluster_key: &[u8; 32],
+    snapshot: &Path,
+    manifest: &Manifest,
+    id: String,
+) -> eyre::Result<bool> {
     let path = dir.join(&manifest.app);
     std::fs::create_dir_all(&path)?;
     let live_id = manifest.snapshot_id.clone();
     let mut manifest = manifest.clone();
-    manifest.snapshot_id = stored_id(&manifest.app, &live_id);
+    manifest.snapshot_id = id;
     let name = file_name(manifest.index, manifest.group, &manifest.snapshot_id);
     let out = path.join(&name);
     if out.exists() {
-        return Ok(false);
+        let good = match opens_whole(&path, cluster_key, &manifest.app, &name, false) {
+            Ok(there) => there.is_some(),
+            // Not damaged: a later release reads it.
+            Err(e) => matches!(e.downcast_ref(), Some(BackupError::UnknownFormat { .. })),
+        };
+        if good {
+            return Ok(false);
+        }
+        // Another copy of a snapshot that does not open is no better.
+        calimero_log::read_snapshot_file(
+            cluster_key,
+            manifest.group,
+            &live_id,
+            snapshot,
+            |_, _| Ok(()),
+        )?;
     }
     // The manifest first, the file it names last: a backup is listed only
     // once both are there.
     // Each on the disk before the rename names it: a crash then never leaves a
     // backup listed whose file or manifest is empty or short.
-    let tmp = path.join(format!(".{name}.tmp"));
-    if manifest.app == SYSTEM {
-        let _bytes = std::fs::copy(snapshot, &tmp)?;
-    } else {
-        calimero_log::filter_snapshot_file(
-            cluster_key,
-            manifest.group,
-            &live_id,
-            snapshot,
-            &manifest.snapshot_id,
-            &tmp,
-            |_| false,
-        )?;
-    }
-    // Held here, once the copy is written: two backups of one snapshot meet
-    // on the same temporary file.
+    let tmp = aside(&path, &name);
+    let mut put = || -> eyre::Result<()> {
+        if manifest.app == SYSTEM {
+            let mut from = std::fs::File::open(snapshot)?;
+            let _bytes = std::io::copy(&mut from, &mut SteadyFile::create(&tmp)?)?;
+        } else {
+            calimero_log::filter_snapshot_file(
+                cluster_key,
+                manifest.group,
+                &live_id,
+                snapshot,
+                &manifest.snapshot_id,
+                &tmp,
+                |_| false,
+            )?;
+        }
+        // Held here, once the copy is written: two backups of one snapshot meet
+        // on the same temporary file.
+        #[cfg(feature = "testing")]
+        crate::testing::backup_file_write(dir);
+        std::fs::File::open(&tmp)?.sync_all()?;
+        manifest.sha256 = file_sha256(&tmp)?;
+        let sealed = seal_manifest(cluster_key, &name, &manifest)?;
+        put_file(&path, &format!("{name}{MANIFEST_SUFFIX}"), &sealed)?;
+        Ok(std::fs::rename(&tmp, &out)?)
+    };
+    gone_if_failed(put(), &tmp)?;
     #[cfg(feature = "testing")]
-    crate::testing::backup_file_write(dir);
-    std::fs::File::open(&tmp)?.sync_all()?;
-    manifest.sha256 = file_sha256(&tmp)?;
-    let manifest_path = path.join(format!("{name}{MANIFEST_SUFFIX}"));
-    std::fs::write(
-        &manifest_path,
-        seal_manifest(cluster_key, &name, &manifest)?,
-    )?;
-    std::fs::File::open(&manifest_path)?.sync_all()?;
-    std::fs::rename(&tmp, &out)?;
+    crate::testing::backup_renamed(dir)?;
     sync_dir(&path)?;
     Ok(true)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_app_mac_key_is_fixed_and_differs_per_app_and_cluster() {
-        let key = app_mac_key(&[9; 32], "app-a");
-        assert_eq!(
-            hex::encode(key),
-            "f13458f8e3984d911a3fca52501c1e83c7fa9c3d36568ed2394de6ef83b579d3"
-        );
-        assert_ne!(key, app_mac_key(&[9; 32], "app-b"));
-        assert_ne!(key, app_mac_key(&[8; 32], "app-a"));
+/// Moves the backup `name` and its manifest from the directory `from` into `to`, on the same disk.
+fn move_backup(from: &Path, to: &Path, name: &str) -> eyre::Result<()> {
+    std::fs::create_dir_all(to)?;
+    // The manifest first, as when one is written: a stop between the two leaves it alone, and no
+    // backup without one.
+    let manifest = manifest_path(to, name);
+    std::fs::rename(manifest_path(from, name), &manifest)?;
+    if let Err(e) = std::fs::rename(from.join(name), to.join(name)) {
+        let _gone = std::fs::remove_file(&manifest);
+        return Err(e.into());
     }
-
-    fn manifest(app: &str, name: &str) -> Manifest {
-        let stem = name.trim_end_matches(".snap");
-        let parts: Vec<&str> = stem.splitn(3, '.').collect();
-        Manifest {
-            format: FORMAT,
-            merod: "1.0.0".into(),
-            release: "1.0.0".into(),
-            app: app.into(),
-            group: parts[1].parse().unwrap(),
-            index: parts[0].parse().unwrap(),
-            snapshot_id: parts[2].into(),
-            sha256: String::new(),
-            written_at: 0,
-            node: 1,
-        }
-    }
-
-    /// The rows of a snapshot of group 3: one plain row.
-    fn plain_rows() -> Vec<(Vec<u8>, Vec<u8>)> {
-        vec![(b"h".to_vec(), b"head".to_vec())]
-    }
-
-    /// A backup directory holding `app`'s snapshot `name` of `rows`, written as `write` writes it.
-    fn backed_up_rows(
-        key: &[u8; 32],
-        app: &str,
-        name: &str,
-        rows: &[(Vec<u8>, Vec<u8>)],
-    ) -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
-        let snap = dir.path().join("source.snap");
-        let m = manifest(app, name);
-        calimero_log::write_snapshot_file(key, m.group, &m.snapshot_id, &snap, rows).unwrap();
-        assert!(write(dir.path(), key, &snap, &m).unwrap());
-        assert!(!write(dir.path(), key, &snap, &m).unwrap());
-        dir
-    }
-
-    fn backed_up(key: &[u8; 32], app: &str, name: &str) -> tempfile::TempDir {
-        backed_up_rows(key, app, name, &plain_rows())
-    }
-
-    /// The name an app's backup of the snapshot `name` is stored under.
-    fn stored_name(app: &str, name: &str) -> String {
-        let m = manifest(app, name);
-        file_name(m.index, m.group, &stored_id(app, &m.snapshot_id))
-    }
-
-    #[test]
-    fn a_backup_is_found_with_its_manifest_and_only_under_its_own_name() {
-        let key = [7; 32];
-        let name = stored_name("app", &file_name(42, 3, "42-1-abc"));
-        let dir = backed_up(&key, "app", &file_name(42, 3, "42-1-abc"));
-        let found = find(dir.path(), &key, "app", None).unwrap();
-        assert_eq!((found.index, found.group), (42, 3));
-        assert_eq!(found.snapshot_id, "42-1-abc-k");
-        assert_eq!(found.format(), FORMAT);
-        assert_eq!(
-            find(dir.path(), &key, "app", Some(&name)).unwrap().name,
-            name
-        );
-
-        // Another cluster's key opens no manifest.
-        let e = find(dir.path(), &[8; 32], "app", None).unwrap_err();
-        assert_eq!(e.code(), "BAD_BACKUP", "{e}");
-        // Moved under another app, it is refused.
-        std::fs::rename(dir.path().join("app"), dir.path().join("other")).unwrap();
-        let e = find(dir.path(), &key, "other", None).unwrap_err();
-        assert_eq!(e.code(), "BAD_BACKUP", "{e}");
-        std::fs::rename(dir.path().join("other"), dir.path().join("app")).unwrap();
-        // Another file under its name is refused.
-        std::fs::write(dir.path().join("app").join(&name), b"swapped").unwrap();
-        let e = find(dir.path(), &key, "app", None).unwrap_err();
-        assert_eq!(e.code(), "BAD_BACKUP", "{e}");
-        // Names are file names only.
-        for bad_name in ["../app/x.snap", "x", ".hidden.snap"] {
-            let e = find(dir.path(), &key, "app", Some(bad_name)).unwrap_err();
-            assert_eq!(e.code(), "BAD_BACKUP", "{bad_name}: {e}");
-        }
-        let e = find(
-            dir.path(),
-            &key,
-            "app",
-            Some("00000000000000000001.3.x.snap"),
-        )
-        .unwrap_err();
-        assert_eq!(e.code(), "BACKUP_NOT_FOUND", "{e}");
-    }
-
-    #[test]
-    fn a_system_backup_is_copied_as_it_is() {
-        let key = [7; 32];
-        let name = file_name(4, 1, "4-1-abc");
-        let dir = tempfile::tempdir().unwrap();
-        let snap = dir.path().join("source.snap");
-        std::fs::write(&snap, b"frames").unwrap();
-        assert!(write(dir.path(), &key, &snap, &manifest(SYSTEM, &name)).unwrap());
-        let found = find(dir.path(), &key, SYSTEM, None).unwrap();
-        assert_eq!(found.snapshot_id, "4-1-abc");
-        assert_eq!(std::fs::read(&found.path).unwrap(), b"frames");
-    }
-
-    #[test]
-    fn a_backup_without_a_manifest_is_format_0() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("app")).unwrap();
-        let name = file_name(5, 2, "5-1-abc");
-        std::fs::write(dir.path().join("app").join(&name), b"frames").unwrap();
-        let found = find(dir.path(), &[7; 32], "app", None).unwrap();
-        assert_eq!(found.format(), 0);
-        assert!(found.manifest.is_none());
-        found.check_release("0.0.1").unwrap();
-    }
-
-    #[test]
-    fn a_newer_release_or_format_is_refused_clearly() {
-        let key = [7; 32];
-        let name = file_name(1, 2, "1-1-abc");
-        let dir = backed_up(&key, "app", &name);
-        let found = find(dir.path(), &key, "app", None).unwrap();
-        found.check_release("1.0.0").unwrap();
-        found.check_release("1.2.0").unwrap();
-        let e = found.check_release("1.0.0-rc.15").unwrap_err();
-        assert_eq!(e.code(), "BACKUP_FROM_NEWER_RELEASE", "{e}");
-        assert!(e.to_string().contains("1.0.0"), "{e}");
-
-        let mut future = manifest("app", &name);
-        future.format = FORMAT + 1;
-        future.merod = "9.0.0".into();
-        let sealed = seal_manifest(&key, &name, &future).unwrap();
-        let e = open_manifest(&key, "app", &name, &sealed).unwrap_err();
-        assert_eq!(e.code(), "UNKNOWN_BACKUP_FORMAT", "{e}");
-        assert!(e.to_string().contains("9.0.0"), "{e}");
-    }
-
-    #[test]
-    fn the_cluster_key_is_kept_per_release_and_opens_only_there() {
-        let dir = tempfile::tempdir().unwrap();
-        let k_c = [3; 32];
-        assert!(keep_cluster_key(dir.path(), "1.0.0", &[1; 32], &k_c).unwrap());
-        assert!(!keep_cluster_key(dir.path(), "1.0.0", &[1; 32], &k_c).unwrap());
-        assert!(keep_cluster_key(dir.path(), "1.1.0", &[2; 32], &k_c).unwrap());
-        assert!(keep_cluster_key(dir.path(), "../x", &[2; 32], &k_c).is_err());
-        assert_eq!(cluster_key_from(dir.path(), &[1; 32]).unwrap(), k_c);
-        assert_eq!(cluster_key_from(dir.path(), &[2; 32]).unwrap(), k_c);
-        let e = cluster_key_from(dir.path(), &[9; 32]).unwrap_err();
-        assert!(e.to_string().contains("\"1.0.0\", \"1.1.0\""), "{e}");
-    }
-
-    #[test]
-    fn code_is_kept_sealed_and_read_back_only_when_it_matches_its_hash() {
-        let dir = tempfile::tempdir().unwrap();
-        let bytes = b"\0asm component".to_vec();
-        let hash = hex::encode(ring::digest::digest(&ring::digest::SHA256, &bytes));
-        assert!(keep_code(dir.path(), &[7; 32], &hash, &bytes).unwrap());
-        assert!(!keep_code(dir.path(), &[7; 32], &hash, &bytes).unwrap());
-        let raw = std::fs::read(dir.path().join(CODE).join(&hash)).unwrap();
-        assert!(!raw.windows(9).any(|w| w == b"component"), "sealed on disk");
-        assert_eq!(
-            code(dir.path(), &[7; 32]).unwrap(),
-            vec![(hash.clone(), bytes)]
-        );
-        assert!(
-            code(dir.path(), &[8; 32]).unwrap().is_empty(),
-            "another cluster's"
-        );
-        // Bytes kept under another hash are not taken.
-        assert!(keep_code(dir.path(), &[7; 32], "00ff", b"other").unwrap());
-        assert_eq!(code(dir.path(), &[7; 32]).unwrap().len(), 1);
-    }
-
-    #[test]
-    fn the_manifest_key_matches_its_known_answer() {
-        // HMAC-SHA256([7; 32], "calimero.backup.manifest.v1"), as every node of
-        // every release derives it.
-        assert_eq!(
-            hex::encode(tag(&[7; 32], MANIFEST_LABEL)),
-            "1be60017d3afba7725d99b941761ca8a2797c39a33b0edb3c2ed51613d53570d"
-        );
-        let m = manifest("app", &file_name(1, 2, "1-1-abc"));
-        let mut keys: Vec<String> = serde_json::to_value(&m)
-            .unwrap()
-            .as_object()
-            .unwrap()
-            .keys()
-            .cloned()
-            .collect();
-        keys.sort();
-        assert_eq!(
-            keys,
-            [
-                "app",
-                "format",
-                "group",
-                "index",
-                "merod",
-                "node",
-                "release",
-                "sha256",
-                "snapshotId",
-                "writtenAt"
-            ]
-        );
-    }
-
-    #[test]
-    fn the_file_key_matches_its_known_answer() {
-        assert_eq!(
-            hex::encode(file_key(&[7; 32], "app")),
-            "fd6f5681b66993559e8d5027662473049b1a25fe667a1383454003d7db41fdf6"
-        );
-    }
-
-    #[test]
-    fn the_cluster_identity_matches_its_known_answer() {
-        // HMAC-SHA256([1; 32], "calimero.cluster-identity.v1") as the Ed25519 seed.
-        let key = cluster_identity_key(&[1; 32]);
-        assert_eq!(
-            hex::encode(key.to_bytes()),
-            "e0dbdecf4f52790ed642083a9a60385823234a1334b17efb432568cab988a4db"
-        );
-        assert_eq!(
-            hex::encode(key.verifying_key().to_bytes()),
-            "c0bfb91fd240b8b36345da220f2a4040028c563d3499d01af91919e90fe1990a"
-        );
-        assert_ne!(
-            key.verifying_key(),
-            cluster_identity_key(&[2; 32]).verifying_key()
-        );
-    }
+    sync_dir(to)
 }
+#[cfg(test)]
+pub(crate) mod tests;

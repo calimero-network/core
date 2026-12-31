@@ -6,9 +6,9 @@
     reason = "a test's panic is its report; clippy.toml exempts #[test] fns, not their helpers"
 )]
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Child, Command, Output};
+use std::process::{Child, Command, ExitStatus, Output};
 use std::time::{Duration, Instant};
 
 const CLUSTER_IDENTITY: &str = "c0bfb91fd240b8b36345da220f2a4040028c563d3499d01af91919e90fe1990a"; // a strong point: what `[1; 32]` as cluster key derives
@@ -79,21 +79,32 @@ fn health(port: u16) -> Option<String> {
     out.contains("200 OK").then_some(out)
 }
 
-/// Stop a node the way a terminal does (SIGINT), and wait for it.
-fn interrupt(mut child: Child) {
-    let _ = Command::new("kill")
-        .args(["-INT", &child.id().to_string()])
+fn send(child: &Child, signal: &str) {
+    let sent = Command::new("kill")
+        .args([signal, &child.id().to_string()])
         .status()
         .unwrap();
+    assert!(sent.success(), "kill {signal}");
+}
+
+fn exit_of(mut child: Child) -> ExitStatus {
     let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
-        if child.try_wait().unwrap().is_some() {
-            return;
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
     let _ = child.kill();
-    panic!("merod did not stop on SIGINT");
+    panic!("merod did not stop");
+}
+
+/// Asks for a stop with `signal` (`-INT` as a terminal does, `-TERM` as systemd and Docker do):
+/// the process finishes it and exits with 0, which one ended by the signal does not.
+fn stop_with(signal: &str, child: Child) {
+    send(&child, signal);
+    let status = exit_of(child);
+    assert!(status.success(), "{signal}: {status}");
 }
 
 #[test]
@@ -241,7 +252,7 @@ fn init_config_run_and_inspect_a_node() {
         std::thread::sleep(Duration::from_millis(200));
     };
     assert!(answer.contains("\"node\":1"), "{answer}");
-    interrupt(child);
+    stop_with("-INT", child);
 
     // `inspect` reads the stopped node's store from its data directory.
     let inspected = ok(merod(home.path())
@@ -249,6 +260,136 @@ fn init_config_run_and_inspect_a_node() {
         .output()
         .unwrap());
     assert!(inspected.contains("groups"), "{inspected}");
+}
+
+/// A bootstrapped one-node cluster from flags alone.
+fn one_node(home: &Path, port: u16) -> Command {
+    let url = format!("http://127.0.0.1:{port}");
+    let mut command = merod(home);
+    let _ = command
+        .args(["run", "--dev", "--bootstrap", "--node-id", "1"])
+        .args(["--replicas", "1", "--app-upgrades", "operator"])
+        .args(["--public-url", &url, "--peers", &format!("1={url}")])
+        .args(["--listen", &format!("127.0.0.1:{port}")])
+        .arg("--data-dir")
+        .arg(home.join("data"));
+    command
+}
+
+/// [`one_node`], once it answers `/health`.
+fn running_node(home: &Path, port: u16) -> Child {
+    let child = one_node(home, port).spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while health(port).is_none() {
+        assert!(Instant::now() < deadline, "merod never answered /health");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    child
+}
+
+/// Signals a process the moment it prints a line with `said`: it stops cleanly.
+fn stop_once_it_says(said: &str, command: &mut Command) {
+    let mut child = command
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    while !line.contains(said) {
+        line.clear();
+        assert_ne!(out.read_line(&mut line).unwrap(), 0, "never said {said:?}");
+    }
+    // Read on, so that it never waits for a full pipe.
+    let rest = std::thread::spawn(move || std::io::copy(&mut out, &mut std::io::sink()));
+    stop_with("-INT", child);
+    let _read = rest.join().unwrap().unwrap();
+}
+
+/// A node, a job node and a local cluster each stop cleanly on a signal sent as soon as they
+/// say they serve.
+#[test]
+fn a_signal_right_after_the_start_stops_cleanly() {
+    let home = tempfile::tempdir().unwrap();
+    let node = &mut one_node(home.path(), free_port());
+    stop_once_it_says("merod serving", node.env("RUST_LOG", "calimero_node=info"));
+
+    let job = &mut merod(home.path());
+    let _ = job
+        .args(["run", "--job-node", "--dev", "--node-id", "9"])
+        .args(["--cluster-identity", CLUSTER_IDENTITY])
+        .args(["--listen", "127.0.0.1:0"])
+        .arg("--data-dir")
+        .arg(home.path().join("job"));
+    stop_once_it_says("merod serving", job.env("RUST_LOG", "calimero_node=info"));
+
+    let local = &mut merod(home.path());
+    let _ = local
+        .args(["local", "--nodes", "1", "--base-port"])
+        .arg((free_port() - 1).to_string())
+        .arg("--dir")
+        .arg(home.path().join("cluster"));
+    stop_once_it_says("dev-passkey.json", local);
+}
+
+/// A node that waits for its cluster's key, which no peer brings here, ends soon after a signal,
+/// and at once on a second one.
+#[test]
+fn a_signal_during_the_start_ends_it() {
+    let (home, port) = (tempfile::tempdir().unwrap(), free_port());
+    let starting = |signals: &[&str]| {
+        let child = merod(home.path())
+            .args(["run", "--dev", "--node-id", "2"])
+            .args(["--public-url", &format!("http://127.0.0.1:{port}")])
+            .args(["--peers", "1=http://127.0.0.1:1"])
+            .args(["--listen", &format!("127.0.0.1:{port}"), "--data-dir"])
+            .arg(home.path().join("data"))
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+            assert!(Instant::now() < deadline, "merod does not listen");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let asked = Instant::now();
+        for signal in signals {
+            send(&child, signal);
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        (exit_of(child).code(), asked.elapsed())
+    };
+    let (code, took) = starting(&["-TERM"]);
+    assert_eq!(code, Some(143));
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    let (code, took) = starting(&["-TERM", "-INT"]);
+    assert_eq!(code, Some(130));
+    assert!(took < Duration::from_secs(2), "{took:?}");
+}
+
+#[test]
+fn sigterm_stops_a_node_cleanly() {
+    let home = tempfile::tempdir().unwrap();
+    stop_with("-TERM", running_node(home.path(), free_port()));
+}
+
+/// The first signal lets open requests finish; the second does not wait for them.
+#[test]
+fn a_second_signal_ends_a_stopping_node_at_once() {
+    let home = tempfile::tempdir().unwrap();
+    let port = free_port();
+    let child = running_node(home.path(), port);
+    // A request whose body never comes keeps the server draining.
+    let mut open = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(
+        open,
+        "POST /auth/account-proof HTTP/1.1\r\nHost: 127.0.0.1\r\n\
+         Content-Type: application/json\r\nContent-Length: 9\r\n\r\n"
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    send(&child, "-TERM");
+    std::thread::sleep(Duration::from_millis(300));
+    send(&child, "-INT");
+    assert_eq!(exit_of(child).code(), Some(130));
 }
 
 fn free_port() -> u16 {
@@ -410,7 +551,7 @@ fn attest_serve_answers_each_nonce() {
     assert!(status.contains("400"), "{status}");
     let (status, _) = get(port, "/attestation").unwrap();
     assert!(status.contains("404"), "{status}");
-    interrupt(child);
+    stop_with("-INT", child);
 }
 
 /// `--job-node` takes only what a job node uses: a flag that would make it hold
@@ -492,7 +633,7 @@ fn a_job_node_attests_its_job_key_and_has_no_receipts() {
 
     assert!(data.join("scratch").is_dir());
     assert!(!data.join("raft").exists() && !data.join("cluster.key").exists());
-    interrupt(child);
+    stop_with("-TERM", child);
 }
 
 /// A job node needs the identity of the cluster whose work it takes, as 32 bytes of hex.
@@ -686,7 +827,9 @@ fn local_answers_cors_for_its_origins_and_takes_the_rp_id_and_apps_domain() {
     }
     let allowed = cors_allows(port, "http://localhost:8080");
     let default = cors_allows(port, "http://localhost:5173");
-    interrupt(child);
+    // It answers before it is up, and a signal ends it without a clean stop until then.
+    send(&child, "-TERM");
+    let _status = exit_of(child);
     assert!(allowed, "http://localhost:8080 was refused CORS");
     assert!(!default, "--origins replaces the defaults");
 

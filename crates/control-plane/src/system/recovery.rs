@@ -277,7 +277,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             proof,
             ..
         } => {
-            let (statement, used) = proofs.fresh(proofs.operator(proof)?)?;
+            let (statement, used) = proofs.fresh_operator(proof)?;
             let stated = import_holder_args(holder, slice_sha256, apps);
             proofs.states(&statement, "cluster", "__recover_holder", &|args| {
                 *args == stated
@@ -388,7 +388,7 @@ fn authorize_backup_key(
     proof: &Value,
 ) -> Result<Option<String>, Rejection> {
     let (statement, used) = if *holder == BackupHolder::Operator {
-        proofs.fresh(proofs.operator(proof)?)?
+        proofs.fresh_operator(proof)?
     } else {
         proofs.fresh(proofs.consent_of(actor, proof)?)?
     };
@@ -418,8 +418,9 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             public_key,
             actor,
             at,
+            standing,
             ..
-        } => set_backup_key(state, holder, public_key, actor, at),
+        } => set_backup_key(state, holder, public_key, (actor, standing.as_deref()), at),
         SystemCmd::SetAccountRecoveryKey {
             account,
             recovery_key,
@@ -478,13 +479,16 @@ fn set_backup_key(
     state: &mut SystemState,
     holder: BackupHolder,
     public_key: String,
-    actor: AccountId,
+    (actor, standing): (AccountId, Option<&crate::types::Org>),
     at: u64,
 ) -> Result<Value, Rejection> {
     if !backup_key_fits(&public_key) {
         return Err(BAD_BACKUP_KEY.into());
     }
-    if !state.may_set_backup_key(&holder, &actor) {
+    if matches!(&holder, BackupHolder::Org(org) if state.outlived(org, standing)) {
+        return Err(NO_SUCH_ORG);
+    }
+    if !state.may_set_backup_key(&holder, &actor, standing) {
         return Err(NOT_BACKUP_HOLDER.into());
     }
     let key = BackupKey {
@@ -495,6 +499,15 @@ fn set_backup_key(
     };
     let _prev = state.recovery.backup_keys.insert(holder.key(), key);
     Ok(Value::Null)
+}
+
+/// Forget `org`'s backup key once a joint account owns it: its earlier owner holds the private
+/// half, and nobody may set another. Files already written stay readable with it.
+pub(super) fn forget_joint_backup_key(state: &mut SystemState, org: &str) {
+    if state.joint_owns(state.orgs.records.get(org)) {
+        let holder = BackupHolder::Org(org.to_owned()).key();
+        let _gone = state.recovery.backup_keys.remove(&holder);
+    }
 }
 
 /// Set an account's recovery code, one per account, never one another account holds; with
@@ -902,6 +915,11 @@ fn finish_recovery(
             reassigned.push(id.clone());
         }
     }
+    for (_, waiting) in state.apps.waiting_moves.iter_mut() {
+        if waiting.to == org && previous.contains(&waiting.judged.app.owner) {
+            waiting.judged.app.owner.clone_from(&actor);
+        }
+    }
     for app in &reassigned {
         state.forget_app_origins(app);
         state.forget_operator_grants(&Grantee::App(app.clone()));
@@ -1011,13 +1029,19 @@ fn import_holder(
     for app in apps {
         let mut record = slice.apps[&app.app_id].clone();
         record.lineage = pins.remove(&app.app_id).flatten();
+        record.moved_with = None; // its run stays behind
+        record.unrestored = false;
         let group = state.apps.next_group.max(1) + 1;
         *state.apps.next_group = group;
         record.group = group;
         record.replicas = app.replicas;
+        record.moving = None;
+        record.replicas_epoch = 0;
         record.restore = Some(crate::types::PendingRestore {
             seed: Some(seed),
             source: Some(app.source),
+            use_backup_secrets: false,
+            secrets_as_of: None,
         });
         groups.push(json!({ "app": app.app_id, "group": group }));
         let _prev = state.apps.records.insert(app.app_id, record);
@@ -1270,6 +1294,8 @@ fn add_imported_accounts(state: &mut SystemState, incoming: &[&SliceAccount]) {
             passkey_sites: imported_sites(imported),
             // A deployment of the cluster it came from names nothing here.
             deployment: None,
+            // A joint account's organization has no backup to import it from.
+            joint: None,
         };
         for credential in &imported.passkeys {
             let _prev = state

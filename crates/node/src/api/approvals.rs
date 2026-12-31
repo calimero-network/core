@@ -50,7 +50,7 @@ pub(crate) async fn set_release_approval(
     // capability was revoked or who left is refused at once; `apply` asks
     // again.
     if let crate::system::ReleaseScope::Org { org } = &scope {
-        crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
+        crate::node::require_caught_up(node.org_fresh_from(p.sys_index, org).await)?;
         let (member, approves) = node.sys_with_org(org, |s, o| {
             (
                 o.is_some_and(|o| o.role(&account).is_some()),
@@ -84,7 +84,7 @@ pub(crate) async fn set_release_approval(
         json!({ "version": body.version })
     };
     let consent = consent(node, p, &subject, method, &args, body.confirm).await?;
-    let standing = scope_standing(node, &scope, &account).await;
+    let standing = scope_standing(node, &scope, &account).await?;
     Ok(Json(
         node.sys_write(&SystemCmd::SetReleaseApproval {
             scope,
@@ -173,7 +173,8 @@ pub(crate) async fn set_outbound_approval(
         body.confirm,
     )
     .await?;
-    let (standings, reads_version) = outbound_judgment(node, &scope, &body.package, &account).await;
+    let (standings, reads_version) =
+        outbound_judgment(node, &scope, &body.package, &account).await?;
     Ok(Json(
         node.sys_write(&SystemCmd::SetOutboundApproval {
             scope,
@@ -197,20 +198,20 @@ async fn outbound_judgment(
     scope: &crate::system::ReleaseScope,
     package: &str,
     account: &str,
-) -> (Vec<crate::types::Org>, Option<String>) {
+) -> Result<(Vec<crate::types::Org>, Option<String>), ApiError> {
     let mut orgs = node.sys(|s| s.release_serving_orgs(package));
     if let crate::system::ReleaseScope::Org { org } = scope {
         let _new = orgs.insert(org.clone());
     }
     let me = [account];
-    let standings = futures_util::future::join_all(orgs.iter().map(|o| node.standing(o, &me)))
-        .await
+    let standings = futures_util::future::try_join_all(orgs.iter().map(|o| node.standing(o, &me)))
+        .await?
         .into_iter()
         .flatten()
         .map(|b| *b)
         .collect();
     let reads_version = outbound_release_fresh(node, package, account).map(|v| v.version);
-    (standings, reads_version)
+    Ok((standings, reads_version))
 }
 
 /// What an outbound approval is refused for before any passkey: a package with no release
@@ -261,10 +262,10 @@ pub(crate) async fn approve_at_sign_in(
         )
         .await?;
     }
-    let _fresh = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     let scope = crate::system::ReleaseScope::Org { org };
     outbound_approvable(node, &scope, &package, account)?;
-    let (standings, reads_version) = outbound_judgment(node, &scope, &package, account).await;
+    let (standings, reads_version) = outbound_judgment(node, &scope, &package, account).await?;
     Ok(Json(
         node.sys_write(&SystemCmd::SetOutboundApproval {
             scope,
@@ -312,10 +313,10 @@ async fn scope_standing(
     node: &Node,
     scope: &crate::system::ReleaseScope,
     account: &str,
-) -> Option<Box<crate::types::Org>> {
+) -> Result<Option<Box<crate::types::Org>>, ApiError> {
     match scope {
         crate::system::ReleaseScope::Org { org } => node.standing(org, &[account]).await,
-        crate::system::ReleaseScope::Cluster => None,
+        crate::system::ReleaseScope::Cluster => Ok(None),
     }
 }
 
@@ -332,7 +333,7 @@ pub(crate) const CONSENT_PAGE_REQUIRED: &str = "CONSENT_PAGE_REQUIRED";
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct EgressBody {
-    /// `false` turns egress off: at once, from any signed-in client of an owner or admin.
+    /// `false` turns egress off, from any signed-in client of an owner or admin.
     /// `true` turns it back on: only through the consent page (`setEgress`), else `403
     /// CONSENT_PAGE_REQUIRED`.
     pub(crate) egress: bool,
@@ -344,7 +345,7 @@ pub(crate) struct EgressBody {
 /// (`SystemCmd::SetEgress`): its owner or an admin, with a passkey over `org:<org> /
 /// __set_egress / { app, egress }`, as approving outbound hosts takes one. Off, no outbound
 /// request leaves the cluster for the apps it covers, whatever their releases declare and
-/// whatever was approved, from their next request on; the organization approves no new
+/// whatever was approved, once the node that runs them has the change; the organization approves no new
 /// outbound host while its own switch is off. On again is a red change: the consent page
 /// alone runs it (`Principal::consent_page`), so the person sees what it lets out. `404` to
 /// anyone outside the organization (or for an app not in it), `403` to a member below admin.
@@ -356,7 +357,7 @@ pub(crate) async fn set_egress(
     body: EgressBody,
 ) -> ApiResult {
     let account = p.account()?;
-    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     let (member, admin, app_in_org) = node.sys_with_org(&org, |s, o| {
         (
             o.is_some_and(|o| o.role(&account).is_some()),
@@ -394,7 +395,7 @@ pub(crate) async fn set_egress(
         body.confirm,
     )
     .await?;
-    let standing = node.standing(&org, &[&account]).await;
+    let standing = node.standing(&org, &[&account]).await?;
     Ok(Json(
         node.sys_write(&SystemCmd::SetEgress {
             org,
@@ -427,21 +428,12 @@ pub(super) async fn app_set_egress(
 ) -> ApiResult {
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
-    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     let app_id = node.canonical_app_id(&app_id);
-    let org_rec = node
-        .sys(|s| s.apps.records.get(&app_id).map(|a| a.org.clone()))
-        .and_then(|o| node.org_of(&o));
-    let org = node
-        .sys(|s| {
-            s.apps
-                .records
-                .get(&app_id)
-                .filter(|a| s.may_reach(a, Some(&account), org_rec.as_ref()))
-                .map(|a| a.org.clone())
-        })
-        .ok_or_else(|| ApiError::not_found("no such app"))?;
-    set_egress(&node, &p, org, Some(app_id), body).await
+    let app = node.app_caught_up(&app_id, p.sys_index).await?;
+    if !super::reaches(&node, &app, Some(&account), None) {
+        return Err(ApiError::not_found("no such app"));
+    }
+    set_egress(&node, &p, app.org, Some(app_id), body).await
 }
 
 #[derive(Deserialize)]
@@ -551,6 +543,7 @@ async fn set_release_deadline(
 /// release's end-of-new-work deadline. Users see the rules before they rely
 /// on them.
 async fn releases_public(State(node): State<Arc<Node>>) -> ApiResult<Json<ClusterReleases>> {
+    // As this node has it when it cannot catch up: refuses nobody, and answers without a majority.
     node.sys_fresh().await;
     Ok(Json(node.sys(|s| ClusterReleases {
         governance: s.governance(),

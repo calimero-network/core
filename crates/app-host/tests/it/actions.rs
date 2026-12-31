@@ -1,5 +1,6 @@
 //! Actions, outbound HTTP and the run's wall-clock deadline in host calls.
 
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
 use std::time::Duration;
@@ -253,6 +254,33 @@ fn a_host_call_past_the_runs_deadline_ends_it_timed_out() {
     assert_eq!(out.http.len(), 1);
 }
 
+/// A run cut while it waits in a host call ends there, so the guest does not act on the answer it
+/// did not get, and nothing it asks for after that is sent.
+#[test]
+fn a_host_call_of_a_run_that_was_cut_ends_it() {
+    struct CutMeanwhile(Arc<AtomicBool>, AtomicU32);
+    impl HttpHost for CutMeanwhile {
+        fn send(&self, _request: &HttpRequest) -> Result<HttpResponse, String> {
+            let _before = self.1.fetch_add(1, Ordering::Relaxed);
+            self.0.store(true, Ordering::Release);
+            Err("the node is shutting down".to_owned())
+        }
+    }
+    let state = base(&[]);
+    let cut = Arc::<AtomicBool>::default();
+    let host = Arc::new(CutMeanwhile(Arc::clone(&cut), AtomicU32::new(0)));
+    let mut run = core_for(&state, &inv(InvocationKind::Action))
+        .with_http(Arc::clone(&host) as Arc<dyn HttpHost>)
+        .with_cut(cut);
+    assert!(run.http_send(&get("https://enrich.test/v1")).is_err());
+    assert!(run.http_send(&get("https://enrich.test/v2")).is_err());
+    assert_eq!(
+        host.1.load(Ordering::Relaxed),
+        1,
+        "nothing is sent once cut"
+    );
+}
+
 #[test]
 fn started_actions_leave_only_with_an_ok_run() {
     let state = base(&[]);
@@ -272,6 +300,50 @@ fn started_actions_leave_only_with_an_ok_run() {
         Usage::default(),
     );
     assert!(out.actions.is_empty());
+}
+
+/// A run attempted on an async worker makes no call that waits or reaches outside: each is
+/// refused before its host hears of it, so running again in full makes it once.
+#[test]
+fn an_attempt_ends_before_a_call_that_waits_reaches_its_host() {
+    let state = base(&[]);
+    let http = Arc::new(Slow {
+        delay: Duration::ZERO,
+        sent: std::sync::Mutex::new(0),
+    });
+    let far = Instant::now() + Duration::from_secs(60);
+    let request = get("https://api.example.com/v1/x");
+    let host =
+        |kind| core_for(&state, &inv(kind)).with_http(Arc::clone(&http) as Arc<dyn HttpHost>);
+    let mut attempt = host(InvocationKind::Call).with_attempt(far);
+    assert!(attempt.http_send(&request).is_err());
+    assert_eq!(*http.sent.lock().unwrap(), 0);
+    let mut full = host(InvocationKind::Call);
+    assert!(full.http_send(&request).unwrap().is_ok());
+    assert_eq!(*http.sent.lock().unwrap(), 1);
+
+    let runner = Arc::new(Runner::default());
+    let mut action = host(InvocationKind::Action)
+        .with_action(Arc::clone(&runner) as Arc<dyn ActionHost>)
+        .with_attempt(far);
+    assert!(action.action_call("m", b"{}").is_err());
+    assert!(runner.calls.lock().unwrap().is_empty());
+}
+
+/// An attempt makes light calls until its time is up, then none; a run in full has no such
+/// time.
+#[test]
+fn an_attempt_makes_no_host_call_from_its_time_on() {
+    let run = || core_for(&base(&[]), &inv(InvocationKind::Call));
+    let now = Instant::now();
+    assert_eq!(
+        run()
+            .with_attempt(now + Duration::from_secs(60))
+            .begin_call(),
+        Ok(())
+    );
+    assert!(run().with_attempt(now).begin_call().is_err());
+    assert_eq!(run().begin_call(), Ok(()));
 }
 
 /// Records what an action asked of the node.

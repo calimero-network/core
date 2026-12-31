@@ -173,6 +173,9 @@ pub enum UpgradeCmd {
         cascade: bool,
         #[arg(long)]
         migrate: Option<String>,
+        /// Go on where no restore point can be taken: the upgrade cannot be undone then.
+        #[arg(long)]
+        without_restore_point: bool,
         /// The organization owner's passkey, approving the whole run.
         #[arg(long)]
         dev_passkey: Option<PathBuf>,
@@ -348,6 +351,7 @@ pub async fn run(cmd: GroupCmd, env: &Env) -> eyre::Result<Value> {
             group,
             cascade,
             migrate,
+            without_restore_point,
             dev_passkey,
         }) => {
             let body = OrgUpgradeRequest {
@@ -356,6 +360,7 @@ pub async fn run(cmd: GroupCmd, env: &Env) -> eyre::Result<Value> {
                 team: group,
                 cascade: Some(cascade),
                 migrate,
+                without_restore_point: without_restore_point.then_some(true),
                 operator_proof: None,
             };
             let mut pk = DevPasskey::load(dev_passkey.as_deref())?;

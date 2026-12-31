@@ -18,7 +18,6 @@ import com.calimero.mero.api.models.RecoveryStartBody
 import com.calimero.mero.api.models.ViewsRequest
 import com.calimero.mero.crypto.DeviceSigner
 import com.calimero.mero.crypto.Hex
-import com.calimero.mero.crypto.fromBase64
 import com.calimero.mero.crypto.randomBytes
 import com.calimero.mero.http.MeroCallFactory
 import com.calimero.mero.http.NetworkException
@@ -39,7 +38,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
-import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -67,6 +66,7 @@ import okio.Buffer
 import okio.BufferedSource
 import java.io.IOException
 import java.net.URLEncoder
+import java.nio.ByteBuffer
 import java.util.concurrent.TimeUnit
 
 /** How a [CalimeroClient] reaches and trusts a cluster (mero-js `CalimeroClientOptions`). */
@@ -669,11 +669,7 @@ class CalimeroClient(
                 } catch (e: OperatorSignatureRequired) {
                     val signer = stepUp.operator ?: throw e
                     if (binary || sent?.containsKey("operatorProof") == true) throw e
-                    val proof =
-                        buildJsonObject {
-                            put("nonce", e.nonce)
-                            put("signature", Hex.encode(signer.sign(fromBase64(e.statement))))
-                        }
+                    val proof = operatorProof(signer, e)
                     val version = e.version?.takeIf { sent?.containsKey("version") != true }
                     mapOf<String, JsonElement>("operatorProof" to proof) + listOfNotNull(version?.let { "version" to it })
                 }
@@ -701,6 +697,24 @@ class CalimeroClient(
             if (!response.isSuccessful) throw refusal(response)
             response
         }
+
+    /**
+     * The `operatorProof` for the statement [required] names. The nonce is made here and not taken
+     * from the node: it names the expiry, a day from this device's clock.
+     */
+    private suspend fun operatorProof(
+        signer: DeviceSigner,
+        required: OperatorSignatureRequired,
+    ): JsonObject {
+        val stated = listOf("cluster", "subject", "method", "args").map { required.details.string(it) ?: throw required }
+        val expires = TimeUnit.MILLISECONDS.toSeconds(System.currentTimeMillis()) + TimeUnit.DAYS.toSeconds(1)
+        val nonce = b64url(randomBytes(16) + ByteBuffer.allocate(Long.SIZE_BYTES).putLong(expires).array())
+        val message = (listOf("calimero.operator.v1") + stated + nonce).joinToString("") { "$it\u0000" }
+        return buildJsonObject {
+            put("nonce", nonce)
+            put("signature", Hex.encode(signer.sign(message.encodeToByteArray())))
+        }
+    }
 
     /** A passkey's `confirm` for a `412`'s [challenge]: `{ challengeId, assertion }`. A declined prompt is [ConfirmCancelled]. */
     private suspend fun assertionFor(
@@ -1187,14 +1201,15 @@ class CalimeroClient(
     /**
      * The events after the one whose id was [after] (`<index>:<seq>`, [CloudEvent.id]), then live:
      * how a stream that dropped picks up where it stopped. The node replays from that log index,
-     * and the events of that entry up to [after] are left out.
+     * and the events of that entry up to [after] are left out. An app restored since counts its
+     * entries from 1 again: its events have lower indexes, and an `events-reset` may come first.
      */
     fun events(
         app: String,
         after: String,
     ): Flow<CloudEvent> {
         val last = requireNotNull(EventPosition.parse(after)) { "not an event id (<index>:<seq>): $after" }
-        return events(app, last.index).filter { e -> e.position?.let { it > last } ?: true }
+        return events(app, last.index).dropWhile { e -> e.position?.let { it.index == last.index && it <= last } ?: false }
     }
 
     /** A server-sent event stream on [path], sealed like every other answer. Cancelling the collector closes it. */

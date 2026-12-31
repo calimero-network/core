@@ -7,6 +7,7 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from ..models.account_page_create_body_mode import AccountPageCreateBodyMode
+from typing import cast
 from typing import Union
 
 T = TypeVar("T", bound="AccountPageCreateBody")
@@ -24,6 +25,7 @@ class AccountPageCreateBody:
         invite (Union[Unset, str]):
         name (Union[Unset, str]):
         deployment (Union[Unset, str]):
+        opens (Union[Unset, list[str]]):
     """
 
     package: str
@@ -34,6 +36,7 @@ class AccountPageCreateBody:
     invite: Union[Unset, str] = UNSET
     name: Union[Unset, str] = UNSET
     deployment: Union[Unset, str] = UNSET
+    opens: Union[Unset, list[str]] = UNSET
 
     def to_dict(self) -> dict[str, Any]:
         package = self.package
@@ -52,6 +55,10 @@ class AccountPageCreateBody:
 
         deployment = self.deployment
 
+        opens: Union[Unset, list[str]] = UNSET
+        if not isinstance(self.opens, Unset):
+            opens = self.opens
+
         field_dict: dict[str, Any] = {}
 
         field_dict.update(
@@ -69,6 +76,8 @@ class AccountPageCreateBody:
             field_dict["name"] = name
         if deployment is not UNSET:
             field_dict["deployment"] = deployment
+        if opens is not UNSET:
+            field_dict["opens"] = opens
 
         return field_dict
 
@@ -91,6 +100,8 @@ class AccountPageCreateBody:
 
         deployment = d.pop("deployment", UNSET)
 
+        opens = cast(list[str], d.pop("opens", UNSET))
+
         account_page_create_body = cls(
             package=package,
             return_to=return_to,
@@ -100,6 +111,7 @@ class AccountPageCreateBody:
             invite=invite,
             name=name,
             deployment=deployment,
+            opens=opens,
         )
 
         return account_page_create_body

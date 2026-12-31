@@ -44,6 +44,30 @@ impl Statement {
         }
     }
 
+    /// [`Self::new`] for the operator: its nonce also names the time (Unix seconds) the statement
+    /// expires at ([`operator_nonce`]).
+    #[must_use]
+    pub fn for_operator(subject: &str, method: &str, args: &Value, expires_at: u64) -> Self {
+        Self {
+            nonce: operator_nonce(expires_at),
+            ..Self::new(subject, method, args)
+        }
+    }
+
+    /// When an operator's statement expires, as its nonce says.
+    ///
+    /// # Errors
+    /// When the nonce is not one [`operator_nonce`] makes.
+    pub fn expires_at(&self) -> Result<u64, &'static str> {
+        Some(&self.nonce)
+            .filter(|n| !n.contains('='))
+            .and_then(|n| from_b64url(n).ok())
+            .and_then(|n| <[u8; OPERATOR_NONCE_BYTES]>::try_from(n).ok())
+            .and_then(|n| n.last_chunk().copied())
+            .map(u64::from_be_bytes)
+            .ok_or("an operator statement's nonce is base64url of 16 random bytes and its expiry")
+    }
+
     /// The challenge a passkey signs for it.
     ///
     /// # Errors
@@ -85,6 +109,19 @@ impl Statement {
 /// What the operator's signature covers before the statement.
 pub const OPERATOR_DOMAIN: &[u8] = b"calimero.operator.v1\0";
 
+/// How long the operator has to sign a statement a node made, and to send it.
+pub const OPERATOR_STATEMENT_SECS: u64 = 24 * 60 * 60;
+
+/// 16 random bytes, then the expiry (Unix seconds, big-endian).
+const OPERATOR_NONCE_BYTES: usize = 24;
+
+/// A fresh nonce for an operator's statement that expires at `expires_at` (Unix seconds).
+#[must_use]
+pub fn operator_nonce(expires_at: u64) -> String {
+    let random = calimero_identity::random::<16>();
+    calimero_identity::b64url(&[&random[..], &expires_at.to_be_bytes()].concat())
+}
+
 /// A person's consent as the log carries it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Consent {
@@ -124,6 +161,10 @@ pub struct OperatorProof {
     #[serde(flatten)]
     pub statement: Statement,
     pub signature: String,
+    /// When the node that logs it took it (Unix seconds, its clock). Outside what the operator
+    /// signs; 0 (an earlier release logged it): unknown.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub at: u64,
 }
 
 /// The operator's verify key, and the cluster its signatures name.
@@ -181,14 +222,16 @@ fn verify_signed(
 }
 
 /// Check that `proof` is the operator's signature over its own statement,
-/// and answer the statement and what marks it used.
+/// and answer the proof and what marks it used. `expires`: its nonce must name its expiry
+/// ([`crate::system::cluster_version::Feature::OperatorStatements`]).
 ///
 /// # Errors
 /// A proof that is missing, malformed or not the operator's.
 pub fn verify_operator(
     proof: &Value,
     key: Option<&OperatorKey>,
-) -> Result<(Statement, String), &'static str> {
+    expires: bool,
+) -> Result<(OperatorProof, String), &'static str> {
     let key = key.ok_or("no operator key is registered: the operator's decisions need one")?;
     let proof: OperatorProof = serde_json::from_value(proof.clone())
         .map_err(|_| "the operator's decision carries no signature")?;
@@ -198,7 +241,18 @@ pub fn verify_operator(
     UnparsedPublicKey::new(&ED25519, &public)
         .verify(&message, &signature)
         .map_err(|_| "the operator's signature does not verify")?;
-    Ok((proof.statement, used(b"operator", &message)))
+    if expires {
+        let _at = proof.statement.expires_at()?;
+    }
+    Ok((proof, used(b"operator", &message)))
+}
+
+/// What marks a joint account's action done, whichever of its members approved it.
+///
+/// # Errors
+/// When the nonce is not base64url.
+pub fn joint_used(action: &Statement) -> Result<String, &'static str> {
+    Ok(used(b"joint", &action.challenge()?))
 }
 
 /// What marks a proof used: a hash of what it signed.
@@ -413,6 +467,41 @@ pub fn refresh_use_message(
         new_key,
         session,
         &expires_at.to_string(),
+        &now.to_string(),
+    ] {
+        m.extend_from_slice(part.as_bytes());
+        m.push(0);
+    }
+    m
+}
+
+/// What opening another app's session signs before its fields.
+const OPEN_APP_DOMAIN: &[u8] = b"calimero.open-app.v1\0";
+
+/// The bytes opening another app's session signs with the key of the token `from`
+/// ([`sign_refresh_use`]): `"calimero.open-app.v1\0"`, then `from`, the new token's hash and
+/// key, the session, the app, its origin and registration (empty for none), its holder key, the
+/// expiry and `now` (decimal Unix seconds), each followed by a zero byte.
+///
+/// Spec: [Sessions that open other apps](https://calimero-network.github.io/core/protocol/identities/#sessions-that-open-other-apps)
+#[must_use]
+pub fn open_app_message(
+    from: &str,
+    hash: &str,
+    record: &crate::types::RefreshRecord,
+    now: u64,
+) -> Vec<u8> {
+    let mut m = OPEN_APP_DOMAIN.to_vec();
+    for part in [
+        from,
+        hash,
+        &record.key,
+        &record.session,
+        record.app.as_deref().unwrap_or_default(),
+        record.origin.as_deref().unwrap_or_default(),
+        &record.registration,
+        record.holder.as_deref().unwrap_or_default(),
+        &record.expires_at.to_string(),
         &now.to_string(),
     ] {
         m.extend_from_slice(part.as_bytes());

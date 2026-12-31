@@ -69,7 +69,7 @@ async fn the_app_lists_page_by_cursor() {
     for n in 0..2 {
         let _link = alice
             .apps()
-            .public_link_create(&apps[0], Some("link"), None, None, Some(&mut pk))
+            .public_link_create(&apps[0], Some("link"), None, None, None, Some(&mut pk))
             .await
             .unwrap();
         let _invite = alice

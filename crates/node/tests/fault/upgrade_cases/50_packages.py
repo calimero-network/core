@@ -591,6 +591,17 @@ not_covered("Packages", "Origins a release's page may connect to (`frontend.conn
             "stored nowhere else; `app_host`'s `a_page_connects_to_what_its_release_declares_and_nothing_else` covers the "
             "header and `calimero-bundle`'s frontend tests the manifest rules")
 
+not_covered("Packages", "Pages a release's frontend marks as ones other websites may frame (`frontend.embed`, "
+            "`PackageVersion::frontend_embed`)",
+            "the suite's packages carry no frontend, so no release of it marks a page; the instance's websites and the "
+            "organization's `allowEmbedding`, which need no frontend, are the `embed-sites` case; "
+            "`tests/it/cluster/frontends.rs`'s "
+            "`a_marked_page_is_framed_on_its_instance_route_by_the_owners_sites_while_its_org_allows` serves a "
+            "marked page, `app_host`'s `only_a_marked_page_on_an_instance_route_is_framed_by_its_owners_sites` "
+            "covers the header, `calimero-bundle`'s frontend and update tests the manifest rules and `embedAdded`, "
+            "and `framed_pages_need_embed_pages` and `an_import_carrying_framed_pages_needs_embed_pages` the gate on "
+            "the install and the import")
+
 not_covered("Packages", "One compile running or waiting per account at install and raw bundle upload (`429 TOO_MANY_COMPILES`)",
             "a node-local admission limit that stores nothing and logs nothing, so a roll carries no data of it to read "
             "back; `tests/it/slow_compile.rs`'s `one_account_filling_the_compile_queue_leaves_room_for_another` covers it")
@@ -599,3 +610,14 @@ not_covered("Packages", "A release whose component imports `wasi:sockets` instal
             "which imports a component may have is decided by the engine at install and stores nothing beyond the "
             "release the suite's packages already carry, so a roll has no new data of it to read back; the engine test "
             "`a_component_importing_sockets_installs_and_every_socket_call_is_refused` covers it")
+
+not_covered("Packages", "A restore or an undo that keeps an app's present secret values, or takes the backup's "
+            "(`useBackupSecrets`)",
+            "the suite's packages declare no secret, and what the seeding node keeps lives only from the restore's start "
+            "to its end; the choice is on the restore's log entry and record only once the cluster version brings "
+            "`presentSecrets`. "
+            "`tests/it/component_cluster/restored_secrets.rs` covers both, and the choice below that version")
+not_covered("Packages", "An upgrade recorded late, with the restore point the app's group names (`namedRestorePoints`)",
+            "it takes an answer lost between the app's group and its record, which no client request brings about; "
+            "`tests/auto_updates.rs` and `tests/it/undo.rs` lose it, also for a switch an earlier release logged. "
+            "Upgrades and undos before and after the roll are `restore-points-undo`'s")

@@ -73,7 +73,7 @@ async fn org_policy(
     let p = person(&node, &headers).await?;
     p.beyond_instance(&node)?;
     let account = p.account()?;
-    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     if !node.sys_with_org(&org, |_, o| o.and_then(|o| o.role(&account)).is_some()) {
         return Err(ApiError::not_found("no such organization"));
     }
@@ -91,7 +91,6 @@ async fn org_policy_set(
     Json(body): Json<UpgradePolicyBody>,
 ) -> ApiResult {
     let p = holder(&node, &headers).await?;
-    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     set_upgrade_policy(&node, &p, &org, None, body.policy, body.confirm).await
 }
 
@@ -109,11 +108,12 @@ pub(crate) async fn set_upgrade_policy(
     confirm: Option<ConfirmBody>,
 ) -> ApiResult {
     let actor = p.account()?;
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, org).await)?;
     approver_of(node, org, &actor)?;
     check_policy(policy.as_ref())?;
     let args = crate::system::upgrade_policy_args(app, policy.as_ref());
     let consent = org_consent(node, p, org, "__set_upgrade_policy", &args, confirm).await?;
-    let standing = node.standing(org, &[&actor]).await;
+    let standing = node.standing(org, &[&actor]).await?;
     Ok(Json(
         node.sys_write(&SystemCmd::SetUpgradePolicy {
             org: org.to_owned(),
@@ -263,7 +263,7 @@ pub(crate) async fn approve_upgrade(
                 .chain(first_by.as_deref())
                 .collect::<Vec<_>>(),
         )
-        .await;
+        .await?;
     let pending = node.sys_with_org(&app.org, |s, o| {
         s.orgs
             .records
@@ -319,7 +319,7 @@ async fn org_updates(
     let (limit, after) = (q.limit()?, q.after()?.unwrap_or_default());
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
-    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     approver_of(&node, &org, &account)?;
     let mut apps: Vec<crate::types::AppRecord> = node.sys(|s| {
         s.apps

@@ -68,8 +68,10 @@ import traceback
 import urllib.error
 import urllib.request
 import uuid
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Cases import `upgrade_path` for `Case` and `case`: the running script is that module.
@@ -80,6 +82,7 @@ import suite  # noqa: E402
 import upgrade_relay  # noqa: E402
 from rollout import Fleet, wait  # noqa: E402
 from rv2 import ROOT, HttpError, PackageRegistry  # noqa: E402
+from users import Users  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target")
@@ -91,6 +94,11 @@ FROM_RELEASE = "2.3.1000"
 TO_RELEASE = "2.3.1001"
 UPLOAD_TRIES = 5
 BUILD_WAIT_S = 1800  # the most the roll waits for this tree's build
+ROLL_APPS = 8  # theirs: enough for one that suits `calls_follow_a_moved_app`
+ROLL_PEOPLE = 4  # who read and write while the cluster is rolled
+SLOWEST_SHOWN = 3  # their slowest requests, printed
+MOVED_CALLS = 200  # at most at once while an app moves
+MOVED_CALL_EVERY_S = 0.1
 PHASES: dict[str, float] = {}  # seconds each phase took, in run order
 JOBS = 8  # case groups that run at once within a phase (UPGRADE_JOBS, --jobs; 1 runs them one by one)
 SEED_JOBS = 3  # ... while this tree builds beside the seed: the build is the longest step, so the seed leaves it CPU
@@ -167,9 +175,8 @@ class Account(suite.Account):
     def cli(self, *args, node=None):
         target = node or self.order(about=args)[0]
         self._carry_session(self.c.url(target))
-        out = self.c.cli(target, *args, home=self.home)
-        self.session_url = self.c.url(target)
-        return out
+        self.session_url = self.c.url(target)  # also when the command fails: it may have refreshed
+        return self.c.cli(target, *args, home=self.home)
 
     def _carry_session(self, url):
         path = self.home / "meroctl" / "sessions.json"
@@ -177,7 +184,8 @@ class Account(suite.Account):
             return
         sessions = json.loads(path.read_text())
         if self.session_url in sessions:
-            sessions[url] = sessions[self.session_url]
+            # Moved, not copied: a refresh may spend the token, and a spent copy ends the session.
+            sessions[url] = sessions.pop(self.session_url)
             path.write_text(json.dumps(sessions, indent=2))
 
     def order(self, node=None, about=None):
@@ -508,6 +516,161 @@ def restart_from_disk(w, node):
         w.wait(f"node {node} back in {app}'s group", lambda a=app: w.fleet.app_status(node, a), 60)
 
 
+class Asked(NamedTuple):
+    """One request of a person at work."""
+
+    seconds: float
+    at: float
+    who: int
+    node: int
+    what: str
+    failure: str | None  # what the person saw instead of an answer
+
+    def __str__(self):
+        at = time.strftime("%H:%M:%S", time.localtime(self.at))
+        return (f"{self.seconds:.1f} s: person {self.who} at node {self.node}, {at}, {self.what}"
+                + (f": {self.failure}" if self.failure else ""))
+
+
+def people_at_work(w) -> tuple[Users, list[Asked]]:
+    """People who read and write apps of their own on the old cluster, for a roll to happen under,
+    and every request of theirs."""
+    owner = w.account("roll-owner")
+    package, version = w.registry.publish(w.fixtures["kv_from"])
+    owner.raw("post", "packages/install", {"package": package, "version": version})
+    apps = [owner.raw("post", "apps", {"name": f"roll-{i}", "package": package, "version": version})["appId"]
+            for i in range(ROLL_APPS)]
+    old, asked = w.members(), []
+    answering = set(old)
+
+    def answers(node):
+        """Whether `node` has answered a person once: one that just joined refuses its first requests."""
+        if node not in answering:
+            try:
+                owner.view(apps[0], "get", {"key": "none"}, node=node)
+                answering.add(node)
+            except Exception:  # noqa: BLE001 -- asked again before the next request
+                return False
+        return True
+
+    def near(who):
+        """Every other person goes to the new nodes once one answers, the rest to the old nodes while
+        there are any."""
+        up = w.members()
+        before, after = [i for i in up if i in old], [i for i in up if i not in old]
+        nodes = ([i for i in after if answers(i)] or before or after) if who % 2 else (before or after)
+        return nodes[who // 2 % len(nodes)]
+
+    def ask(who, what, request):
+        node, at, t0, failure = near(who), time.time(), time.monotonic(), None
+        try:
+            return request(node)
+        except Exception as e:  # noqa: BLE001 -- whatever a person would see
+            failure = f"{type(e).__name__}: {str(e)[:160]}"
+            raise
+        finally:
+            asked.append(Asked(time.monotonic() - t0, at, who, node, what, failure))
+
+    def write(who, app, key, value):
+        ask(who, f"set {key} of {app}", lambda node: owner.call(app, "set", {"key": key, "value": value}, node=node))
+
+    def read(who, app, key):
+        return ask(who, f"get {key} of {app}", lambda node: owner.view(app, "get", {"key": key}, node=node))["result"]
+
+    return Users(apps, ROLL_PEOPLE, write, read), asked
+
+
+def calls_follow_a_moved_app(w, apps, old, new, results):
+    """Calls that a new node passes on while their app moves off every node that held it are answered.
+
+    The replica that node asks first is stopped, so a call is under way for longer than the move
+    takes. The node judges calls itself only while it holds the organization and not the app: on
+    three nodes every new node becomes a replica of every app, so this needs more."""
+    t0, fleet, owner = time.time(), w.fleet, w.account("roll-owner")
+    held, *others = apps
+    via, targets = new[0], new[1:4]
+    org = fleet.holders.org_of(f"apps/{held}")
+
+    def role(node):
+        """`node`'s part in the organization's group."""
+        groups = upgrade_relay.pages(fleet, "ops/groups", node, "groups")
+        return next((g["role"] for g in groups if g["family"] == "tenant" and g["key"] == org), "none")
+
+    rollout.move(fleet, held, new[:3], say)
+    w.wait(f"node {via} holds the organization of {held}", lambda: role(via) != "none")
+    leads = {fleet.system()["leader"], *(n for n in old if role(n) == "leader")}
+    replicas = {a["app"]: a["replicas"] for a in fleet.placement()["apps"]}
+    # Best an app asked for first at a node that leads neither the cluster nor the organization.
+    app = min((a for a in others if set(replicas[a]) <= set(old)), key=lambda a: replicas[a][0] in leads)
+    stopped, up = replicas[app][:2]
+    owner.view(app, "get", {"key": "none"}, node=via)  # it has the app's component from here on
+
+    def call(n):
+        try:
+            owner.call(app, "set", {"key": f"moved-{n}", "value": str(n)}, node=via)
+            return None
+        except Exception as e:  # noqa: BLE001 -- whatever a person would see
+            return f"call {n}: {type(e).__name__}: {str(e)[:160]}"
+
+    def answered(other):
+        owner.call(other, "set", {"key": "moved", "value": "1"}, node=up)
+        return True
+
+    say(f"   node {via} is asked for {app} while it moves from {replicas[app]} to {targets}, node {stopped} stopped")
+    fleet.pause(stopped)
+    try:
+        # What the stopped node led is led by others first: only an app's leader moves it.
+        w.wait(f"{app} takes writes without node {stopped}", lambda: answered(app))
+        w.wait(f"node {via} answers without node {stopped}",
+               lambda: owner.view(held, "get", {"key": "none"}, node=via))
+        with ThreadPoolExecutor(max_workers=MOVED_CALLS) as pool:
+            moving, calls = pool.submit(rollout.move, fleet, app, targets, say, node=up), []
+            while not moving.done():
+                calls.append(pool.submit(call, len(calls)))
+                time.sleep(MOVED_CALL_EVERY_S)
+            moving.result()
+            under_way = sum(not c.done() for c in calls)
+            failed = [f for f in (c.result() for c in calls) if f]
+    finally:
+        fleet.resume(stopped)
+    for other in others:  # the stopped node may have led it
+        w.wait(f"{other} takes writes again", lambda a=other: answered(a))
+    error = f"{len(failed)} of {len(calls)} calls did not follow {app}: {failed[:3]}" if failed else None
+    if not under_way:
+        error = f"none of {len(calls)} calls was under way once {app} had moved, so none was tested"
+    say(f"   {len(calls)} calls while {app} moved, {under_way} under way once it had, {len(failed)} failed")
+    results.append({"case": "calls-follow-a-moved-app", "step": w.phase, "status": "fail" if error else "pass",
+                    "seconds": round(time.time() - t0, 1), "error": error})
+
+
+def people_served(w, people, asked, results):
+    """What the roll cost the people working through it: no acknowledged write is lost, whichever
+    release took it, and this tree's nodes fail nobody twice: refused, cut off or left waiting. The
+    release rolled from is published and cannot change, so what its nodes did is reported, not failed."""
+    t0 = time.time()
+    lost = people.verify(lambda app, key: w.account("roll-owner").view(app, "get", {"key": key})["result"])
+    say(f"   people at work: {people.answered} answers, {len(people.failures)} failures; {people.failures[:5]}")
+    for a in sorted(asked, key=lambda a: a.seconds, reverse=True)[:SLOWEST_SHOWN]:
+        say(f"   people at work: slowest: {a}")
+    ours, theirs = Counter(), Counter()
+    for a in asked:
+        if a.failure:
+            (ours if w.fleet.release.get(a.node) == TO_RELEASE else theirs)[a.who] += 1
+    if theirs:
+        say(f"   people at work: failed by nodes of {w.fixtures['from_version']}, by person: {dict(theirs)} "
+            "(that release's, reported)")
+    error = f"acknowledged writes lost: {lost[:5]}" if lost else None
+    ours_at = [a.at for a in asked if not a.failure and w.fleet.release.get(a.node) == TO_RELEASE]
+    theirs_at = [a.at for a in asked if w.fleet.release.get(a.node) != TO_RELEASE]
+    if min(ours_at, default=time.time()) > max(theirs_at, default=0):
+        error = "this tree's nodes answered nobody while the old ones were up"
+    if max(ours.values(), default=0) > 1:
+        error = (f"requests failed by this tree's nodes, by person: {dict(ours)}; "
+                 f"{[str(a) for a in asked if a.failure and w.fleet.release.get(a.node) == TO_RELEASE][:5]}")
+    results.append({"case": "people-at-work", "step": w.phase, "status": "fail" if error else "pass",
+                    "seconds": round(time.time() - t0, 1), "error": error})
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--from-dir", required=True,
@@ -595,6 +758,11 @@ def main(argv=None):
 
         def mixed():
             run_relayed(w, cases, "mixed", results)
+            if args.nodes > 3:
+                people.stop()  # a stopped node would hold them up too
+                w.phase = "rollout"
+                calls_follow_a_moved_app(w, people.apps, old_ids, new_ids, results)
+                people.__enter__()
 
         w.phase = "build"
         say("== waiting for the build of this tree")
@@ -602,8 +770,11 @@ def main(argv=None):
         w.this_tree()
         PHASES["build wait"] = round(time.time() - t, 1)
         w.phase = "rollout"
-        timings = rollout.roll_forward(fleet, new_merod, TO_RELEASE, new_ids, log=say, on_mixed=mixed,
-                                       approve=w.approve_release)
+        people, asked = people_at_work(w)
+        with people:
+            timings = rollout.roll_forward(fleet, new_merod, TO_RELEASE, new_ids, log=say, on_mixed=mixed,
+                                           approve=w.approve_release)
+        people_served(w, people, asked, results)
         # Clients move to this tree's meroctl; the job node is replaced as the replicas were.
         fleet.meroctl = new_meroctl
         # The pair a cloud roll has between its steps: new replicas, the old job node still registered.

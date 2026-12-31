@@ -15,6 +15,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use calimero_sealed::client::{SealedRefusal, SealedTransport};
 use futures_util::{Stream, StreamExt};
@@ -55,6 +56,33 @@ pub enum Credential {
     Authorization(HeaderValue),
     /// None.
     Anonymous,
+}
+
+/// What the operator's signature covers before the statement, and how long one is good for.
+const OPERATOR_DOMAIN: &[u8] = b"calimero.operator.v1\0";
+const OPERATOR_STATEMENT: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// `sign`'s `operatorProof` over the statement a `428` states in `details`. The nonce is made here
+/// and not taken from the node: it names the expiry, a day from this device's clock.
+fn operator_proof(details: &Value, sign: &OperatorSigner<'_>) -> Result<Value> {
+    let expires = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_err(eyre::Report::from)?
+        + OPERATOR_STATEMENT;
+    let random = calimero_identity::random::<16>();
+    let expires = expires.as_secs().to_be_bytes();
+    let nonce = calimero_identity::b64url(&[&random[..], &expires].concat());
+    let mut message = OPERATOR_DOMAIN.to_vec();
+    for part in ["cluster", "subject", "method", "args"] {
+        let part = details[part]
+            .as_str()
+            .ok_or_else(|| eyre::eyre!("the node states no `{part}` to sign"))?;
+        message.extend_from_slice(part.as_bytes());
+        message.push(0);
+    }
+    message.extend_from_slice(nonce.as_bytes());
+    message.push(0);
+    Ok(json!({ "nonce": nonce, "signature": hex::encode(sign(&message)) }))
 }
 
 /// One request to a node route.
@@ -366,6 +394,9 @@ impl Route {
     }
 }
 
+/// Told of the session each refresh opened ([`Transport::on_refresh`]).
+type OnRefresh = Box<dyn Fn(&Session) + Send + Sync>;
+
 /// The credential a transport's requests carry, shared with the channels it opens to the apps'
 /// leaders, so a sign-in, a refresh or a `forget` holds for every node it talks to.
 #[derive(Default)]
@@ -377,6 +408,7 @@ struct Held {
     /// One refresh at a time: requests that got a `401` together refresh once
     /// (a refresh token presented twice ends the session).
     refreshing: tokio::sync::Mutex<()>,
+    on_refresh: std::sync::OnceLock<OnRefresh>,
 }
 
 /// The leaders a transport learned ([`LEADER_HEADER`]): each app's route, and one channel per
@@ -411,6 +443,7 @@ impl Transport {
     /// When `base` is not a URL or the HTTP client cannot be built.
     pub fn connect(base: &str, policy: Policy) -> eyre::Result<Self> {
         let http = reqwest::Client::builder()
+            .connect_timeout(crate::CONNECT_TIMEOUT)
             .timeout(std::time::Duration::from_secs(60))
             .build()?;
         Self::with_http(base, policy, http)
@@ -534,6 +567,13 @@ impl Transport {
     /// The session held now (a refresh replaces it).
     pub async fn session(&self) -> Option<Session> {
         self.held.session.read().await.clone()
+    }
+
+    /// Hand each session a refresh opens to `kept`, before anything else is sent with it: the
+    /// refresh may have spent the token before, so whoever stores the session stores this one.
+    /// Set once; a later one is ignored.
+    pub fn on_refresh(&self, kept: impl Fn(&Session) + Send + Sync + 'static) {
+        let _set = self.held.on_refresh.set(Box::new(kept));
     }
 
     /// Send `req` and answer the node's response, whatever its status. With
@@ -801,7 +841,8 @@ impl Transport {
     /// first: a `412 CONFIRM_REQUIRED` with `passkey`'s assertion over the
     /// node's challenge (`confirm: { challengeId, assertion }`), and a `428
     /// OPERATOR_SIGNATURE_REQUIRED` with `operator`'s signature over the
-    /// statement it names (`operatorProof: { nonce, signature }`), each into
+    /// statement it names, under a nonce made here
+    /// (`operatorProof: { nonce, signature }`), each into
     /// the same JSON body, sent again. Without the one a refusal asks for, the
     /// refusal is returned. Each is answered once: a challenge is single-use.
     ///
@@ -828,15 +869,7 @@ impl Transport {
                 }
                 (Some("OPERATOR_SIGNATURE_REQUIRED"), _, Some(sign)) if !signed => {
                     signed = true;
-                    let message = base64::Engine::decode(
-                        &base64::engine::general_purpose::STANDARD,
-                        details["message"].as_str().unwrap_or_default(),
-                    )
-                    .map_err(eyre::Report::from)?;
-                    (
-                        "operatorProof",
-                        json!({ "nonce": details["nonce"], "signature": hex::encode(sign(&message)) }),
-                    )
+                    ("operatorProof", operator_proof(&details, sign)?)
                 }
                 _ => return Err(e),
             };
@@ -889,6 +922,9 @@ impl Transport {
             .json(json!({ "refreshToken": current.refresh_token }));
         let resp = self.send_once(&req, token.as_deref()).await?;
         let s: Session = serde_json::from_value(answer(resp).await?).map_err(eyre::Report::from)?;
+        if let Some(kept) = self.held.on_refresh.get() {
+            kept(&s);
+        }
         self.use_session(s.clone()).await;
         Ok(s)
     }
@@ -1258,6 +1294,12 @@ mod tests {
         assert_eq!(t.session().await.unwrap().session_token, "s0");
 
         // Without `confirm`, the same `401` is an expired session: refreshed, sent again.
+        let (told, sent) = (std::sync::Arc::default(), std::sync::Arc::clone(&log));
+        let kept: std::sync::Arc<std::sync::Mutex<Vec<_>>> = std::sync::Arc::clone(&told);
+        t.on_refresh(move |s| {
+            let sent = sent.lock().unwrap().len();
+            kept.lock().unwrap().push((s.refresh_token.clone(), sent));
+        });
         let _e = t
             .json(Request::new(Method::POST, "auth/apikeys").json(json!({ "label": "k" })))
             .await
@@ -1271,6 +1313,40 @@ mod tests {
                 "auth/apikeys"
             ]
         );
+        // The new session was handed out before the request was sent again.
+        assert_eq!(*told.lock().unwrap(), [("r3".to_owned(), 3)]);
+    }
+
+    /// The operator's signature is over the statement the node states, under a nonce of this
+    /// client's own: it expires a day from this clock, whatever expiry the node's nonce names.
+    #[test]
+    fn an_operator_statement_is_signed_under_a_nonce_of_the_clients_own() {
+        use calimero_node::proof::Statement;
+        let args = json!({ "org": "o", "replicas": [1, 2] });
+        let named = Statement::for_operator("app", "__set_replicas", &args, u64::MAX);
+        let details = json!({
+            "subject": named.subject, "method": named.method, "args": named.args,
+            "nonce": named.nonce, "cluster": "c", "message": "AAEC",
+        });
+        let now = calimero_node::types::now_secs();
+        let proof = super::operator_proof(&details, &<[u8]>::to_vec).unwrap();
+        let signed = Statement {
+            nonce: proof["nonce"].as_str().unwrap().to_owned(),
+            ..named
+        };
+        assert_eq!(
+            proof["signature"],
+            hex::encode(signed.operator_message("c"))
+        );
+        let day = calimero_node::proof::OPERATOR_STATEMENT_SECS;
+        let expires = signed.expires_at().unwrap();
+        assert!((now + day..=now + day + 5).contains(&expires), "{expires}");
+
+        for part in ["cluster", "subject", "method", "args"] {
+            let mut without = details.clone();
+            let _gone = without.as_object_mut().unwrap().remove(part);
+            let _said = super::operator_proof(&without, &<[u8]>::to_vec).expect_err(part);
+        }
     }
 
     #[tokio::test]

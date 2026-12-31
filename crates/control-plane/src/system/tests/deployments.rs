@@ -302,6 +302,7 @@ fn deployer_grants_carry_the_operators_signature_then_the_owners_passkey() {
         serde_json::to_value(crate::proof::OperatorProof {
             statement,
             signature: hex::encode(signature.to_bytes()),
+            at: 0,
         })
         .unwrap()
     };
@@ -3192,6 +3193,56 @@ fn a_grantees_use_adds_up_per_month_and_starts_over_when_it_turns() {
     assert_eq!(SecretLimits::default().reached(&used), None);
 }
 
+/// Under `perOrg` an organization keeps a row though the secret is granted to a deployment
+/// alone, for the patterns `perOrg` names. The rows of a past month go when the next one
+/// starts, so they do not outlive the organizations. Entries that use it need its feature.
+#[test]
+fn an_organization_the_secret_is_not_granted_to_keeps_its_use_under_per_org() {
+    use crate::system::cluster_version::Feature;
+    use crate::system::Grantee;
+    let mut m = deploying(super::Deployments::Open);
+    let limits = json!({ "perOrg": { "requests": 10, "units": { "tokens_in:*": 100 } } });
+    let cmd = set_limited(1, limits);
+    assert_eq!(
+        cmd.features(),
+        vec![Feature::OperatorSecretLimits, Feature::SecretLimitsPerOrg]
+    );
+    let _ok = m.run_unproven(cmd).unwrap();
+    let (org, other) = (
+        Grantee::Org(ORG.into()),
+        Grantee::Org("CCCCCCCCCCCCCCCCCCCCCC".into()),
+    );
+    let app = Grantee::App(APP.into());
+    let out = m
+        .run_unproven(SystemCmd::NoteOperatorSecretUse {
+            uses: vec![
+                spent(&org, 202_612, 1, &[("tokens_in:*", 40), ("x", 1)]),
+                spent(&other, 202_612, 2, &[]),
+                spent(&app, 202_612, 1, &[]),
+            ],
+        })
+        .unwrap();
+    assert_eq!(out["counted"], 2, "an instance has no line of its own here");
+    let used = m.state.secret_use("API_KEY", Some(&org), 202_612);
+    assert_eq!(used.units, [("tokens_in:*".to_owned(), 40)].into());
+
+    // A grant of its own that ends leaves the count: a deployment's grant still reaches it.
+    let version = *m.state.deployments.operator_secrets_version;
+    let grant = grant_cmd("API_KEY", org.clone(), version + 1, Value::Null);
+    let _ok = m.run_unproven(grant).unwrap();
+    let revoke = revoke_cmd("API_KEY", org.clone(), version + 2, Value::Null);
+    let _ok = m.run_unproven(revoke).unwrap();
+    assert_eq!(m.state.secret_use("API_KEY", Some(&org), 202_612), used);
+
+    let _ok = m
+        .run_unproven(SystemCmd::NoteOperatorSecretUse {
+            uses: vec![spent(&org, 202_701, 1, &[])],
+        })
+        .unwrap();
+    let rows = &m.state.deployments.operator_secret_use["API_KEY"];
+    assert_eq!(rows.keys().collect::<Vec<_>>(), [&format!("org:{ORG}")]);
+}
+
 /// A secret's total adds up what every run that carried it spent, whoever it reached it
 /// through: its note names no grantee, so no grant's revocation drops it and a grant the
 /// per-grantee limits never name still counts. It starts over when the month turns, and its
@@ -4119,4 +4170,41 @@ fn an_owner_does_not_mark_an_instance_out_of_its_cap() {
         .is_quota());
     let _ok = m.run_unproven(set(json!({ "title": "mine" }))).unwrap();
     assert_eq!(m.state.apps.records["i1"].metadata["title"], "mine");
+}
+
+/// Every row a secret value is in is one a compressed backup keeps apart.
+#[test]
+fn the_rows_that_hold_secret_values_are_told_by_their_keys() {
+    const PLAIN: &str = "a-plain-secret-value";
+    let value = || crate::secrets::SecretValue(PLAIN.into());
+    let mut state = SystemState::default();
+    let own = crate::secrets::InstanceSecret {
+        value: value(),
+        fingerprint: String::new(),
+        set_by: String::new(),
+        set_at: 1,
+    };
+    let _new =
+        (state.deployments.deployment_secrets).insert("d".into(), [("KEY".to_owned(), own)].into());
+    let operators = crate::system::OperatorSecret {
+        value: value(),
+        fingerprint: String::new(),
+        set_at: 1,
+        packages: BTreeSet::new(),
+        signers: BTreeSet::new(),
+        hosts: BTreeSet::new(),
+        grants: BTreeSet::new(),
+        limits: Default::default(),
+    };
+    let _new = (state.deployments.operator_secrets).insert("KEY".into(), operators);
+    let rows = state.to_rows().unwrap();
+    let holds = |v: &[u8]| v.windows(PLAIN.len()).any(|w| w == PLAIN.as_bytes());
+    let secret: Vec<_> = rows.iter().filter(|(_, v)| holds(v)).collect();
+    assert_eq!(secret.len(), 2);
+    assert!(secret
+        .iter()
+        .all(|(k, _)| crate::system::holds_secret_values(k)));
+    assert!(!rows
+        .iter()
+        .all(|(k, _)| crate::system::holds_secret_values(k)));
 }

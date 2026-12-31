@@ -1,7 +1,7 @@
 //! The files of a component app on the node: the provider a run reads and writes them through,
 //! and their bytes on the app's replicas (pushed before the entry that marks them is proposed).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -11,8 +11,9 @@ use calimero_app_host::{
     NewSegment, ReadError, FILE_CORRUPT, FILE_FAILED, JOIN_BAD_PART, JOIN_NO_PARTS, NO_SUCH_FILE,
 };
 use calimero_log::NodeId;
+use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use ring::digest::{Context, SHA256};
-use serde_json::json;
+use serde_json::{json, Value};
 use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
@@ -30,7 +31,14 @@ use crate::system::SystemCmd;
 const FETCH_WAIT: Duration = Duration::from_secs(5);
 /// The longest a call waits for its files to be taken: inside one forward, so the client's
 /// idempotency key makes a retry safe.
-const PUSH_WAIT: Duration = Duration::from_secs(4);
+pub(super) const PUSH_WAIT: Duration = Duration::from_secs(4);
+/// How long a push waits in all for replicas still taking a segment that a majority holds.
+const LATE_WAIT: Duration = Duration::from_secs(1);
+/// The longest a push waits to learn its targets' releases, once per peer: one that never answers
+/// leaves the rest of the push's wait for the others.
+const RELEASE_WAIT: Duration = Duration::from_secs(2);
+/// How long the next pushes of an app do not wait for a replica that was late with one.
+const LATE_FOR: Duration = Duration::from_secs(5);
 /// The longest a logged entry waits for its new files to be charged to the quota: charge and
 /// push together stay inside one forward.
 const CHARGE_WAIT: Duration = Duration::from_millis(800);
@@ -139,6 +147,8 @@ pub(super) struct Stored {
     pub segments: Vec<String>,
     /// Plaintext bytes charged for them.
     pub charged: u64,
+    /// The call units the entry adds to the app's usage book.
+    pub call_units: u64,
     /// The segments are a compute run's outputs, which another leader may have registered: deleted
     /// only once the blob records are known ([`Node::delete_unmarked_outputs`]).
     pub outputs: bool,
@@ -156,15 +166,37 @@ pub(crate) struct Probes {
     pub run_kicks: std::sync::atomic::AtomicU64,
     pub blob_puts_seen: std::sync::atomic::AtomicU64,
     pub conflict_next_call: std::sync::atomic::AtomicBool,
+    pub oversize_usage: std::sync::atomic::AtomicBool,
     /// How many times a leader asked an app whether a sweep is due.
     pub sweep_scans: std::sync::atomic::AtomicU64,
     /// How many runs this node made for entries it was to log.
     pub logged_runs: std::sync::atomic::AtomicU64,
+    /// How many of those were attempted on the async worker.
+    pub attempts: std::sync::atomic::AtomicU64,
+    /// How many attempts on the applied state were cut and run again off it.
+    pub attempts_cut: std::sync::atomic::AtomicU64,
+    /// How many attempts built ahead of the log were.
+    pub attempts_cut_ahead: std::sync::atomic::AtomicU64,
+    /// How many attempts built ahead of the log finished.
+    pub attempts_kept_ahead: std::sync::atomic::AtomicU64,
+    /// The error of the last attempt cut.
+    pub last_cut: std::sync::Mutex<serde_json::Value>,
+    /// What to run once between the next cut attempt and its run in full.
+    pub on_cut: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// What caps an attempt.
+    pub attempt_limits: std::sync::Mutex<super::AttemptLimits>,
+    /// How many times this node went to delete segments.
+    pub segment_deletes: std::sync::atomic::AtomicU64,
+    /// The wall time of each call run this node finished.
+    pub call_runs: std::sync::Mutex<Vec<std::time::Duration>>,
     /// While set, every run final this node logs conflicts.
     pub conflict_finals: std::sync::atomic::AtomicBool,
+    pub never_placed: std::sync::atomic::AtomicBool,
     /// Names a bogus source in the next call's publish marks, as a faulty leader would.
     pub forge_next_publish: std::sync::atomic::AtomicBool,
     pub run_open_cap: std::sync::atomic::AtomicUsize,
+    /// How long a backup pass copies file bytes, in ms.
+    pub segment_copy_ms: std::sync::atomic::AtomicU64,
     /// Fails the next mark commit: 1 before it is proposed, 2 after it applied, 3 after
     /// another upload committed under the same key.
     pub commit_fault: std::sync::atomic::AtomicU8,
@@ -174,6 +206,25 @@ pub(crate) struct Probes {
     pub replica_behind: std::sync::atomic::AtomicBool,
     /// While set, this node does not send the hand-over command after an app transfer.
     pub hand_over_lost: std::sync::atomic::AtomicBool,
+    /// `Node::hold_confirmed`: 0 off, 1 asked for, 2 while a request waits.
+    pub confirmed_held: std::sync::atomic::AtomicU8,
+    /// The next read of an organization's standing answers `503`.
+    pub standings_lag: std::sync::atomic::AtomicBool,
+    /// While set, the upgrade runs this node drives begin no further pass (`Node::hold_runs`).
+    pub runs_held: std::sync::atomic::AtomicBool,
+    /// Passes after which an upgrade run went back to apps it found behind (`Node::run_passes`).
+    pub run_passes: std::sync::atomic::AtomicU64,
+    /// While set, this node seeds no organization's group it leads (`Node::hold_seeds`).
+    pub seeds_held: std::sync::atomic::AtomicBool,
+    /// The next `UpgradeApp` this node writes answers `503` once it committed.
+    pub upgrade_answer_lost: std::sync::atomic::AtomicBool,
+    /// Whether the next upgrade loses the answer of its app's group, which switched.
+    #[cfg(feature = "testing")]
+    pub switch_answer_lost: std::sync::atomic::AtomicBool,
+    /// The writes `Node::write_routed` brought to their group.
+    pub routed_writes: std::sync::atomic::AtomicU64,
+    /// The next `UpgradeApp` this node writes is sent again once it committed.
+    pub upgrade_sent_twice: std::sync::atomic::AtomicBool,
     /// While set, this node's system reads fail.
     pub system_outage: std::sync::atomic::AtomicBool,
     /// While set, this node answers `internal/read-index` `404`, as a release before the route.
@@ -181,6 +232,10 @@ pub(crate) struct Probes {
     /// While set, this node's read-index requests to other groups' leaders wait in their
     /// queues unsent (`Node::hold_leader_indexes`).
     pub leader_indexes_held: std::sync::atomic::AtomicBool,
+    /// How long an upgrade run retries (`Node::retry_runs_for`), in ms; as in production at `u64::MAX`.
+    pub run_retry_ms: std::sync::atomic::AtomicU64,
+    /// The longest an event stream tries to judge (`Node::end_event_streams_after`).
+    pub events_judged_ms: std::sync::atomic::AtomicU64,
     /// Wakes the senders [`Probes::leader_indexes_held`] holds once it is lifted.
     pub leader_indexes_go: tokio::sync::Notify,
     /// While set, the leader's delivery round waits before each job delivery.
@@ -204,8 +259,18 @@ pub(crate) struct Probes {
     pub upload_op_wait: std::sync::Mutex<Duration>,
     /// How long creating an app waits for its `init` to commit.
     pub app_start_wait: std::sync::Mutex<Duration>,
-    /// How long a replica move waits for its voter change to commit.
-    pub move_voters_wait: std::sync::Mutex<Duration>,
+    /// How long a replica move may hold the app's writes.
+    pub move_hold_limit: std::sync::Mutex<Duration>,
+    /// How long a replica move waits for a leader it removes to lead no more.
+    pub move_lead_on_wait: std::sync::Mutex<Duration>,
+    /// How long a replica move waits for a node that gets no further.
+    pub move_join_stall: std::sync::Mutex<Duration>,
+    /// The step a replica move stops at (`Node::stop_move_at`), and whether it fails there.
+    pub move_stop: std::sync::Mutex<Option<(&'static str, bool)>>,
+    /// The step a replica move is held at now.
+    pub move_held: std::sync::Mutex<Option<&'static str>>,
+    /// How long a call, a view, an app's upgrade and a replica move here try before they give up.
+    pub request_wait: std::sync::Mutex<Duration>,
     /// Fails the next segment a body session stores.
     pub segment_store_fault: std::sync::atomic::AtomicBool,
     /// Fails the next barrier a failed mark commit asks for, leaving its outcome unknown.
@@ -214,6 +279,12 @@ pub(crate) struct Probes {
     pub push_hold: std::sync::Mutex<Option<Hold>>,
     /// Holds the next blob deletion on this node between its checks and its delete.
     pub deletion_hold: std::sync::Mutex<Option<Hold>>,
+    /// Holds the next xcall whose person this node judges, once the grant was read.
+    pub caller_hold: std::sync::Mutex<Option<Hold>>,
+    /// Holds the next call this node runs, once it caught up and before it judges the caller.
+    pub judge_hold: std::sync::Mutex<Option<Hold>>,
+    /// Where a test stops the next logged call, after its last check and before its proposal.
+    pub propose_hold: std::sync::Mutex<Option<Hold>>,
     /// While set, a development (mock) job node is held to the scratch rule a TDX one is.
     pub strict_job_scratch: std::sync::atomic::AtomicBool,
     /// Organizations this node reads from their tenant group's leader although it holds a
@@ -258,18 +329,44 @@ impl Default for Probes {
             run_kicks: std::sync::atomic::AtomicU64::new(0),
             blob_puts_seen: std::sync::atomic::AtomicU64::new(0),
             conflict_next_call: std::sync::atomic::AtomicBool::new(false),
+            oversize_usage: std::sync::atomic::AtomicBool::new(false),
             sweep_scans: std::sync::atomic::AtomicU64::new(0),
             logged_runs: std::sync::atomic::AtomicU64::new(0),
+            attempts: std::sync::atomic::AtomicU64::new(0),
+            attempts_cut: std::sync::atomic::AtomicU64::new(0),
+            attempts_cut_ahead: std::sync::atomic::AtomicU64::new(0),
+            attempts_kept_ahead: std::sync::atomic::AtomicU64::new(0),
+            last_cut: std::sync::Mutex::default(),
+            on_cut: std::sync::Mutex::default(),
+            attempt_limits: std::sync::Mutex::default(),
+            segment_deletes: std::sync::atomic::AtomicU64::new(0),
+            call_runs: std::sync::Mutex::new(Vec::new()),
             conflict_finals: std::sync::atomic::AtomicBool::new(false),
+            never_placed: std::sync::atomic::AtomicBool::new(false),
             forge_next_publish: std::sync::atomic::AtomicBool::new(false),
             run_open_cap: std::sync::atomic::AtomicUsize::new(MAX_RUN_OPEN_BYTES),
+            segment_copy_ms: std::sync::atomic::AtomicU64::new(
+                crate::node::SEGMENT_COPY_PER_PASS.as_millis() as u64,
+            ),
             commit_fault: std::sync::atomic::AtomicU8::new(0),
             limits: std::sync::Mutex::new(crate::node::ComputeLimits::default()),
             replica_behind: std::sync::atomic::AtomicBool::new(false),
             hand_over_lost: std::sync::atomic::AtomicBool::new(false),
+            confirmed_held: std::sync::atomic::AtomicU8::new(0),
+            standings_lag: std::sync::atomic::AtomicBool::new(false),
+            runs_held: std::sync::atomic::AtomicBool::new(false),
+            run_passes: std::sync::atomic::AtomicU64::new(0),
+            seeds_held: std::sync::atomic::AtomicBool::new(false),
+            upgrade_answer_lost: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "testing")]
+            switch_answer_lost: std::sync::atomic::AtomicBool::new(false),
+            routed_writes: std::sync::atomic::AtomicU64::new(0),
+            upgrade_sent_twice: std::sync::atomic::AtomicBool::new(false),
             system_outage: std::sync::atomic::AtomicBool::new(false),
             read_index_route_gone: std::sync::atomic::AtomicBool::new(false),
             leader_indexes_held: std::sync::atomic::AtomicBool::new(false),
+            run_retry_ms: std::sync::atomic::AtomicU64::new(u64::MAX),
+            events_judged_ms: std::sync::atomic::AtomicU64::new(u64::MAX),
             leader_indexes_go: tokio::sync::Notify::new(),
             deliveries_held: std::sync::atomic::AtomicBool::new(false),
             deliveries_go: tokio::sync::Notify::new(),
@@ -283,11 +380,19 @@ impl Default for Probes {
             ),
             upload_op_wait: std::sync::Mutex::new(super::uploads::PART_FORWARD_TIMEOUT),
             app_start_wait: std::sync::Mutex::new(crate::api::apps::APP_START_WAIT),
-            move_voters_wait: std::sync::Mutex::new(crate::node::APP_WRITE_TIMEOUT),
+            move_hold_limit: std::sync::Mutex::new(crate::api::ops::HOLD_WRITES_WITHIN),
+            move_lead_on_wait: std::sync::Mutex::new(crate::api::ops::LEAD_ON_WITHIN),
+            move_join_stall: std::sync::Mutex::new(crate::node::restore::JOIN_WAIT),
+            move_stop: std::sync::Mutex::new(None),
+            move_held: std::sync::Mutex::new(None),
+            request_wait: std::sync::Mutex::new(crate::node::APP_WRITE_TIMEOUT),
             segment_store_fault: std::sync::atomic::AtomicBool::new(false),
             barrier_fault: std::sync::atomic::AtomicBool::new(false),
             push_hold: std::sync::Mutex::new(None),
             deletion_hold: std::sync::Mutex::new(None),
+            caller_hold: std::sync::Mutex::new(None),
+            judge_hold: std::sync::Mutex::new(None),
+            propose_hold: std::sync::Mutex::new(None),
             strict_job_scratch: std::sync::atomic::AtomicBool::new(false),
             orgs_read_remotely: std::sync::Mutex::new(std::collections::BTreeSet::new()),
         }
@@ -309,40 +414,285 @@ pub(crate) fn files_unavailable() -> ApiError {
     .with_details(json!({ "retryAfter": 1 }))
 }
 
+/// The voter sets a push counted its majorities over.
+pub type VoterSets = Vec<BTreeSet<NodeId>>;
+
+/// Voter sets a peer names; none when they cannot be read, so the files are sent again.
+pub(in crate::node) fn readable_voters<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<VoterSets>, D::Error> {
+    let named: Value = serde::Deserialize::deserialize(d)?;
+    Ok(serde_json::from_value(named).ok())
+}
+
+/// The voters this node pushed segments to, by app and segment, until an entry lists them.
+#[derive(Default)]
+pub(in crate::node) struct Placed(std::sync::Mutex<HashMap<(String, String), VoterSets>>);
+
+impl Placed {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<(String, String), VoterSets>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn note(&self, app_id: &str, hash: &str, voters: VoterSets) {
+        let _prev = self
+            .lock()
+            .insert((app_id.to_owned(), hash.to_owned()), voters);
+    }
+
+    fn on(&self, app_id: &str, hash: &str, voters: &VoterSets) -> bool {
+        self.lock().get(&(app_id.to_owned(), hash.to_owned())) == Some(voters)
+    }
+
+    /// Forgets the segments `keep` does not name.
+    pub(in crate::node) fn retain(&self, keep: impl Fn(&str) -> bool) {
+        self.lock().retain(|(_, hash), _| keep(hash));
+    }
+}
+
+/// What a node did with the segments of one push.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Answers {
+    taken: usize,
+    refused: usize,
+    unanswered: usize,
+}
+
+/// The replicas late with a push of an app, each until when it counts as late, in one leader term.
+#[derive(Default)]
+struct LateInTerm {
+    term: u64,
+    until: BTreeMap<NodeId, Instant>,
+}
+
+/// The replicas late with a push, by app.
+#[derive(Default)]
+pub(in crate::node) struct LateReplicas(std::sync::Mutex<HashMap<String, LateInTerm>>);
+
+impl LateReplicas {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, LateInTerm>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn known(&self, app_id: &str, term: u64) -> BTreeSet<NodeId> {
+        let now = Instant::now();
+        let all = self.lock();
+        (all.get(app_id).filter(|late| late.term == term).into_iter())
+            .flat_map(|late| &late.until)
+            .filter(|(_, until)| **until > now)
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// Takes in what a push of `app_id` saw: a replica that took a segment is late no more.
+    fn note(&self, app_id: &str, targets: &Targets) {
+        let now = Instant::now();
+        let mut all = self.lock();
+        let late = all.entry(app_id.to_owned()).or_default();
+        if late.term != targets.term {
+            *late = LateInTerm {
+                term: targets.term,
+                ..LateInTerm::default()
+            };
+        }
+        for (id, _) in targets.answers().iter().filter(|(_, a)| a.taken > 0) {
+            let _was = late.until.remove(id);
+        }
+        (late.until).extend(targets.late().iter().map(|id| (*id, now + LATE_FOR)));
+        all.retain(|_, late| {
+            late.until.retain(|_, until| *until > now);
+            !late.until.is_empty()
+        });
+    }
+}
+
 /// Where a push goes: the app group's voters and learners but this node.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default)]
 struct Targets {
-    voters: Vec<String>,
-    learners: Vec<String>,
-    /// Every voter of the group: this node and the ones with no address included.
-    voter_count: usize,
-    self_voter: bool,
+    me: NodeId,
+    nodes: Vec<(NodeId, String)>,
+    /// The voters, nodes with no address included, as the sets that each need a majority.
+    voter_sets: Vec<BTreeSet<NodeId>>,
+    /// The nodes late with a segment a majority took, asked again only when one is needed.
+    late: std::sync::Mutex<BTreeSet<NodeId>>,
+    /// The nodes late with an earlier push of this term: each segment starts to be sent to them, but
+    /// is not waited for.
+    known_late: BTreeSet<NodeId>,
+    term: u64,
+    /// What each node answered, for the log of a refused push.
+    answers: std::sync::Mutex<BTreeMap<NodeId, Answers>>,
+    /// How long the push waited past its majorities so far, and until when.
+    waited: std::sync::Mutex<(Duration, Option<Instant>)>,
 }
 
 impl Targets {
     fn of(
         me: NodeId,
-        voters: &[NodeId],
+        voter_sets: Vec<BTreeSet<NodeId>>,
         learners: &[NodeId],
         addr: impl Fn(NodeId) -> Option<String>,
     ) -> Self {
-        let others = |ids: &[NodeId]| -> Vec<String> {
-            ids.iter()
-                .filter(|id| **id != me)
-                .filter_map(|id| addr(*id))
-                .collect()
-        };
+        let members: BTreeSet<NodeId> = (voter_sets.iter().flatten())
+            .chain(learners)
+            .copied()
+            .filter(|id| *id != me)
+            .collect();
         Self {
-            voters: others(voters),
-            learners: others(learners),
-            voter_count: voters.len(),
-            self_voter: voters.contains(&me),
+            me,
+            nodes: (members.into_iter())
+                .filter_map(|id| Some((id, addr(id)?)))
+                .collect(),
+            voter_sets,
+            late: std::sync::Mutex::default(),
+            known_late: BTreeSet::new(),
+            term: 0,
+            answers: std::sync::Mutex::default(),
+            waited: std::sync::Mutex::default(),
         }
     }
 
-    /// Whether `taken` voters other than this node holding a file make a majority of the voters.
-    fn is_majority(&self, taken: usize) -> bool {
-        (usize::from(self.self_voter) + taken) * 2 > self.voter_count
+    /// Whether this node and `taken` holding a file make a majority of every voter set.
+    fn is_majority(&self, taken: &BTreeSet<NodeId>) -> bool {
+        !self.voter_sets.is_empty()
+            && self.voter_sets.iter().all(|set| {
+                let held = set
+                    .iter()
+                    .filter(|id| **id == self.me || taken.contains(id));
+                held.count() * 2 > set.len()
+            })
+    }
+
+    /// The voters this push sends nothing: no address, or not cleared to hold the app.
+    fn left_out(&self) -> BTreeSet<NodeId> {
+        (self.voter_sets.iter().flatten().copied())
+            .filter(|id| *id != self.me && !self.nodes.iter().any(|(n, _)| n == id))
+            .collect()
+    }
+
+    fn waited(&self) -> std::sync::MutexGuard<'_, (Duration, Option<Instant>)> {
+        self.waited
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Counts a wait from `since` until now, once for segments that waited together.
+    fn note_wait(&self, since: Instant) {
+        let (mut waited, now) = (self.waited(), Instant::now());
+        let since = waited.1.map_or(since, |until| until.max(since));
+        waited.0 += now.saturating_duration_since(since);
+        waited.1 = Some(now);
+    }
+
+    /// What `push` came to within `wait` of `started`, logged when it was refused.
+    async fn pushed_within(
+        &self,
+        app_id: &str,
+        wait: Duration,
+        started: Instant,
+        push: impl Future<Output = Result<(), ApiError>>,
+    ) -> Result<(), ApiError> {
+        let pushed = tokio::time::timeout_at(started + wait, push).await;
+        let timed_out = pushed.is_err();
+        let pushed = pushed.unwrap_or_else(|_| Err(files_unavailable()));
+        if let Err(e) = &pushed {
+            warn!(
+                app = %app_id,
+                status = e.status,
+                code = %e.code,
+                voters = ?self.voter_sets,
+                left_out = ?self.left_out(),
+                answers = ?self.answers(),
+                timed_out,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                limit_ms = wait.as_millis() as u64,
+                "the replicas did not take a file"
+            );
+        }
+        pushed
+    }
+
+    fn answers(&self) -> std::sync::MutexGuard<'_, BTreeMap<NodeId, Answers>> {
+        self.answers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn late(&self) -> std::sync::MutexGuard<'_, BTreeSet<NodeId>> {
+        self.late
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Sends a segment with `put`, and answers whether a majority took it by itself. A node late
+    /// with an earlier segment is asked only when the others give no majority. The rest, but for
+    /// the nodes known as late, then have what is left of the push's [`LATE_WAIT`], but never the
+    /// time left until `deadline`.
+    async fn send<Fut>(&self, deadline: Instant, put: impl Fn(String) -> Fut) -> bool
+    where
+        Fut: Future<Output = bool>,
+    {
+        let put = |(id, addr): &(NodeId, String)| {
+            let (id, taken) = (*id, put(addr.clone()));
+            async move {
+                self.answers().entry(id).or_default().unanswered += 1;
+                let took = taken.await;
+                let mut answers = self.answers();
+                let of = answers.entry(id).or_default();
+                of.unanswered -= 1;
+                of.taken += usize::from(took);
+                of.refused += usize::from(!took);
+                (id, took)
+            }
+        };
+        let (mut late, in_time): (Vec<_>, Vec<_>) = {
+            let late = self.late();
+            self.nodes.iter().partition(|(id, _)| late.contains(id))
+        };
+        let mut waiting: BTreeSet<NodeId> = in_time.iter().map(|(id, _)| *id).collect();
+        let mut puts: FuturesUnordered<_> = in_time.into_iter().map(&put).collect();
+        let mut taken = BTreeSet::new();
+        let ask_late = Instant::now() + LATE_WAIT;
+        while !self.is_majority(&taken) {
+            let answer = if late.is_empty() {
+                puts.next().await
+            } else {
+                let next = tokio::time::timeout_at(ask_late, puts.next());
+                next.await.unwrap_or(None)
+            };
+            match answer {
+                Some((id, took)) => {
+                    let _asked = waiting.remove(&id);
+                    if took {
+                        let _was = self.late().remove(&id);
+                        let _new = taken.insert(id);
+                    }
+                }
+                None if late.is_empty() => return false,
+                None => puts.extend(late.drain(..).map(&put)),
+            }
+        }
+        waiting.retain(|id| !self.known_late.contains(id));
+        let rest = async {
+            while !waiting.is_empty() {
+                let Some((id, _)) = puts.next().await else {
+                    return;
+                };
+                let _asked = waiting.remove(&id);
+            }
+        };
+        let since = Instant::now();
+        let left = deadline.saturating_duration_since(since) / 2;
+        let wait = LATE_WAIT.saturating_sub(self.waited().0).min(left);
+        let answered = tokio::time::timeout(wait, rest).await;
+        self.note_wait(since);
+        if answered.is_err() {
+            self.late().extend(waiting);
+        }
+        true
     }
 }
 
@@ -637,10 +987,8 @@ impl Files for NodeFiles {
     fn may_send_to(&self, target: &str) -> Result<(), String> {
         let refused = || calimero_app_host::XCALL_BYTES_REFUSED.to_owned();
         let node = self.node.upgrade().ok_or_else(refused)?;
-        match node.sys(|s| super::xcall_bytes_refusal(s, &self.app_id, target)) {
-            None => Ok(()),
-            Some(why) => Err(format!("{}: {why}", refused())),
-        }
+        node.xcall_bytes(&self.app_id, target)
+            .map_err(|e| format!("{}: {}", refused(), e.message))
     }
 
     fn create(&self) -> Result<Box<dyn FileWrite>, FileError> {
@@ -919,13 +1267,30 @@ impl Node {
     }
 
     /// Deletes this node's copy of each of `hashes` that no file of an app hosted here lists,
-    /// nothing pins and only one write stored. A file is named by its content, so another
-    /// writer's segment may not be listed yet: that one is left to the sweep.
+    /// nothing pins, no backup waits to copy, no restore point or kept state lists and only one
+    /// write stored. A file is named by its
+    /// content, so another writer's segment may not be listed yet: that one is left to the sweep.
     pub(crate) fn delete_unheld_segments<'h>(&self, hashes: impl IntoIterator<Item = &'h str>) {
-        let unheld: Vec<&str> = hashes
+        let mut unheld: Vec<&str> = hashes
             .into_iter()
             .filter(|hash| !self.segment_pinned(hash) && !self.holds_segment(hash))
             .collect();
+        // Asked once: while a note does not read, each time reads the backup directory.
+        if unheld.is_empty() || !self.knows_all_waiting() {
+            return;
+        }
+        unheld.retain(|hash| !self.backup_files.waits_for(hash));
+        // Every run ends here, most with no file: nothing to leave the async worker for.
+        if unheld.is_empty() {
+            return;
+        }
+        let for_undo = off_workers(|| self.held_for_undo());
+        unheld.retain(|hash| !for_undo.contains(*hash));
+        if unheld.is_empty() {
+            return;
+        }
+        #[cfg(feature = "testing")]
+        let _n = (self.probes.segment_deletes).fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.disk().delete_segments(unheld, |hash, e| {
             warn!(segment = %hash, error = %e, "file bytes not deleted");
         });
@@ -957,11 +1322,6 @@ impl Node {
         blobs: &[Blob],
         outputs: bool,
     ) -> Result<(), ApiError> {
-        #[cfg(feature = "testing")]
-        let _n = self
-            .probes
-            .file_pushes
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match self.push_blobs(app_id, blobs, PUSH_WAIT).await {
             Ok(()) => Ok(()),
             Err(e) => {
@@ -979,40 +1339,121 @@ impl Node {
         blobs: &[Blob],
         wait: Duration,
     ) -> Result<(), ApiError> {
-        let deadline = Instant::now() + wait;
+        #[cfg(feature = "testing")]
+        let _n = self
+            .probes
+            .file_pushes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let started = Instant::now();
+        let deadline = started + wait;
+        let targets = (self.push_targets(app_id).await).ok_or_else(files_unavailable)?;
         let push = async {
-            let targets =
-                (self.push_targets(app_id, deadline).await).ok_or_else(files_unavailable)?;
             for batch in blobs.chunks(MAX_PUSHING_BLOBS) {
                 let pushed = futures_util::future::join_all(
-                    batch.iter().map(|b| self.push_blob(b, &targets)),
+                    batch.iter().map(|b| self.push_blob(b, &targets, deadline)),
                 )
                 .await;
                 pushed.into_iter().collect::<Result<Vec<()>, ApiError>>()?;
+                for b in batch {
+                    self.placed.note(app_id, &b.id, targets.voter_sets.clone());
+                }
             }
             Ok::<(), ApiError>(())
         };
-        match tokio::time::timeout_at(deadline, push).await {
-            Ok(Ok(())) => {
-                #[cfg(feature = "testing")]
-                self.push_checkpoint().await;
-                Ok(())
+        let pushed = targets.pushed_within(app_id, wait, started, push).await;
+        self.late_replicas.note(app_id, &targets);
+        #[cfg(feature = "testing")]
+        if pushed.is_ok() {
+            self.push_checkpoint().await;
+        }
+        pushed
+    }
+
+    /// Whether this node holds every segment of the files `refs` a delivery to `app` carries, those
+    /// it lacked fetched once from the app's other replicas or a source's: their sender put them on
+    /// the nodes its record named, which the app may have left since.
+    pub(super) async fn hold_refs(&self, app: &crate::types::AppRecord, refs: &[CallBody]) -> bool {
+        let lacks = |h: &&String| !self.engine.has_segment(h).unwrap_or(false);
+        let missing: Vec<(&CallBody, &String)> = (refs.iter())
+            .flat_map(|r| r.mark.segments.iter().map(move |h| (r, h)))
+            .filter(|(_, h)| lacks(h))
+            .collect();
+        let fetch = async {
+            for (r, hash) in missing {
+                let sources = self.sys(|s| {
+                    (r.sources.iter())
+                        .filter_map(|id| s.apps.records.get(id).cloned())
+                        .collect::<Vec<_>>()
+                });
+                let peers: Vec<String> = (std::iter::once(app).chain(&sources))
+                    .flat_map(|a| self.other_replicas(a))
+                    .collect();
+                if self.segment_from(hash, &peers).await.is_err() {
+                    return false;
+                }
             }
-            Ok(Err(e)) => Err(e),
-            Err(_) => Err(files_unavailable()),
+            true
+        };
+        tokio::time::timeout(PUSH_WAIT, fetch)
+            .await
+            .unwrap_or(false)
+    }
+
+    /// Pushes those of `segments` that this node did not push to the voters as they are now: they
+    /// changed since, or another node did. What it pushed before `wait` is over stays pushed.
+    pub(super) async fn place_segments(
+        &self,
+        app_id: &str,
+        segments: &[String],
+        wait: Duration,
+    ) -> Result<(), ApiError> {
+        let blobs: Vec<Blob> = (segments.iter())
+            .filter(|id| !self.is_placed(app_id, std::slice::from_ref(id)))
+            .map(|id| Blob {
+                id: id.clone(),
+                bytes: None,
+            })
+            .collect();
+        if blobs.is_empty() {
+            return Ok(());
+        }
+        self.push_blobs(app_id, &blobs, wait).await
+    }
+
+    /// Records that `voters` took `segments`, as the node that pushed them says.
+    pub(super) fn note_placed(&self, app_id: &str, segments: &[String], voters: &VoterSets) {
+        for hash in segments {
+            self.placed.note(app_id, hash, voters.clone());
         }
     }
 
+    pub(super) fn is_placed(&self, app_id: &str, segments: &[String]) -> bool {
+        #[cfg(feature = "testing")]
+        if !segments.is_empty()
+            && self
+                .probes
+                .never_placed
+                .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return false;
+        }
+        self.hosted(app_id).is_some_and(|g| {
+            let voters = g.voter_sets();
+            (segments.iter()).all(|hash| self.placed.on(app_id, hash, &voters))
+        })
+    }
+
     /// Puts the segments of `marks`, files of `source`, on a majority of `target`'s replicas, from
-    /// this node's store or `source`'s replicas: `503` within [`PUSH_WAIT`], else the sweep
-    /// takes them.
+    /// this node's store or `source`'s replicas, and answers the voter sets that took them: `503`
+    /// within [`PUSH_WAIT`], else the sweep takes them.
     pub(crate) async fn push_marks_to(
         &self,
         source: &str,
         target: &str,
         marks: &[FileMark],
-    ) -> Result<(), ApiError> {
-        let deadline = Instant::now() + PUSH_WAIT;
+    ) -> Result<VoterSets, ApiError> {
+        let started = Instant::now();
+        let deadline = started + PUSH_WAIT;
         let me = self.config.node_id;
         let (group, replicas, source_peers) = self
             .sys(|s| {
@@ -1029,56 +1470,55 @@ impl Node {
                 Some((t.group, replicas, peers))
             })
             .ok_or_else(files_unavailable)?;
-        let voters: Vec<NodeId> = replicas.iter().map(|(id, _)| *id).collect();
+        let voters: BTreeSet<NodeId> = replicas.iter().map(|(id, _)| *id).collect();
+        let allowed = allowed_by(replicas, Instant::now() + RELEASE_WAIT, |addr| async move {
+            self.may_send(&addr, group).await
+        })
+        .await;
+        let targets = Targets::of(me, vec![voters], &[], |id| allowed.get(&id).cloned());
         let push = async {
-            let allowed = allowed_by(replicas, deadline, |addr| async move {
-                self.may_send(&addr, group).await
-            })
-            .await;
-            let targets = Targets::of(me, &voters, &[], |id| allowed.get(&id).cloned());
             for mark in marks {
                 for hash in &mark.segments {
                     let bytes = self.segment_from(hash, &source_peers).await?;
                     let bytes = axum::body::Bytes::from(bytes);
-                    let put = futures_util::future::join_all(
-                        (targets.voters.iter())
-                            .map(|a| self.put_segment_on(a, hash, bytes.clone())),
-                    )
-                    .await;
-                    if !targets.is_majority(put.iter().filter(|r| r.is_ok()).count()) {
-                        return Err(files_unavailable());
-                    }
+                    self.put_on_majority(hash, &bytes, &targets, deadline)
+                        .await?;
                 }
             }
             Ok::<(), ApiError>(())
         };
-        match tokio::time::timeout_at(deadline, push).await {
-            Ok(r) => r,
-            Err(_) => Err(files_unavailable()),
-        }
+        targets
+            .pushed_within(target, PUSH_WAIT, started, push)
+            .await?;
+        Ok(targets.voter_sets)
     }
 
     /// The app group's other voters and learners, as its own Raft membership names them, but
     /// none whose release may not hold the app's data ([`Node::may_send`]); one whose release
-    /// is not learnt by `deadline` is left out.
-    async fn push_targets(&self, app_id: &str, deadline: Instant) -> Option<Targets> {
-        let status = self.hosted(app_id)?.status();
+    /// is not learnt within [`RELEASE_WAIT`] is left out.
+    async fn push_targets(&self, app_id: &str) -> Option<Targets> {
+        let g = self.hosted_even_empty(app_id)?;
+        let (status, voter_sets) = (g.status(), g.voter_sets());
         let group = self.sys(|s| s.apps.records.get(app_id).map(|a| a.group))?;
         let members: Vec<(NodeId, String)> = self.sys(|s| {
-            (status.voters.iter().chain(&status.learners))
+            (voter_sets.iter().flatten().chain(&status.learners))
+                .collect::<BTreeSet<_>>()
+                .into_iter()
                 .filter_map(|id| s.replica_node(id).map(|n| (*id, n.addr.clone())))
                 .collect()
         });
-        let allowed = allowed_by(members, deadline, |addr| async move {
+        let allowed = allowed_by(members, Instant::now() + RELEASE_WAIT, |addr| async move {
             self.may_send(&addr, group).await
         })
         .await;
-        Some(Targets::of(
-            self.config.node_id,
-            &status.voters,
-            &status.learners,
-            |id| allowed.get(&id).cloned(),
-        ))
+        let targets = Targets::of(self.config.node_id, voter_sets, &status.learners, |id| {
+            allowed.get(&id).cloned()
+        });
+        Some(Targets {
+            known_late: self.late_replicas.known(app_id, status.term),
+            term: status.term,
+            ..targets
+        })
     }
 
     /// The bytes of `blob`, stored here: a segment a writer stored is read back.
@@ -1102,7 +1542,12 @@ impl Node {
 
     /// Stores `blob` here and on `targets`. Holds the push
     /// budget for the bytes it sends, one body shared by every target.
-    async fn push_blob(&self, blob: &Blob, targets: &Targets) -> Result<(), ApiError> {
+    async fn push_blob(
+        &self,
+        blob: &Blob,
+        targets: &Targets,
+        deadline: Instant,
+    ) -> Result<(), ApiError> {
         let held = blob.bytes.as_ref().map_or(SEGMENT_BYTES, |b| b.len());
         let _budget = Arc::clone(&self.push_bytes)
             .acquire_many_owned(u32::try_from(held).map_err(|_| files_unavailable())?)
@@ -1114,17 +1559,23 @@ impl Node {
             std::sync::atomic::Ordering::Relaxed,
         );
         let bytes = self.stored_bytes(blob).await?;
-        let id = blob.id.as_str();
-        let (voters, _learners) = futures_util::future::join(
-            futures_util::future::join_all(
-                (targets.voters.iter()).map(|a| self.put_segment_on(a, id, bytes.clone())),
-            ),
-            futures_util::future::join_all(
-                (targets.learners.iter()).map(|a| self.put_segment_on(a, id, bytes.clone())),
-            ),
-        )
-        .await;
-        if targets.is_majority(voters.iter().filter(|r| r.is_ok()).count()) {
+        self.put_on_majority(&blob.id, &bytes, targets, deadline)
+            .await
+    }
+
+    /// Puts segment `id` on `targets`: `503` unless a majority takes it.
+    async fn put_on_majority(
+        &self,
+        id: &str,
+        bytes: &axum::body::Bytes,
+        targets: &Targets,
+        deadline: Instant,
+    ) -> Result<(), ApiError> {
+        let put = |addr: String| {
+            let bytes = bytes.clone();
+            async move { self.put_segment_on(&addr, id, bytes).await.is_ok() }
+        };
+        if targets.send(deadline, put).await {
             Ok(())
         } else {
             Err(files_unavailable())
@@ -1179,11 +1630,14 @@ impl Node {
     }
 
     /// Whether a component app hosted here lists `hash` as a segment of one of its files; true
-    /// when the apps cannot be read, so nothing is deleted on a guess.
+    /// when the apps cannot be read, or one gets its copy or a newer one, so nothing is deleted on a
+    /// guess.
     pub(crate) fn holds_segment(&self, hash: &str) -> bool {
-        self.apps.read().map_or(true, |apps| {
-            apps.values()
-                .any(|g| g.read_local(|m, _| m.holds_segment(hash)))
+        let Ok(apps) = (self.apps.read()).map(|a| a.values().cloned().collect::<Vec<_>>()) else {
+            return true;
+        };
+        apps.iter().any(|g| {
+            g.applied() == 0 || g.installing() || g.read_local(|m, _| m.holds_segment(hash))
         })
     }
 
@@ -1273,6 +1727,11 @@ impl Node {
                 Err(_) => {
                     // Closing first leaves one owner for a charge that lands in the gap.
                     counted.close();
+                    warn!(
+                        app = %app_id,
+                        limit_ms = CHARGE_WAIT.as_millis() as u64,
+                        "new files were not counted against the quota in time"
+                    );
                     if let Ok(Ok(())) = counted.try_recv() {
                         self.refund_files_later(app_id, bytes);
                     }

@@ -33,7 +33,7 @@ use calimero_identity::{b64url, from_b64url, random};
 use tokio::sync::{broadcast, mpsc};
 
 use super::calls::not_reserved;
-use super::internal::{caller_may_hold_app, peer};
+use super::internal::{caller_may_hold_app, request_peer};
 use crate::app::Changed;
 use crate::system::effects::SysEffect;
 use crate::watch::{
@@ -62,6 +62,7 @@ fn principal_of(holder: &Holder) -> Principal {
         issuer_release: holder.issuer_release.clone(),
         consent_page: false,
         sys_index: None,
+        joint_member: None,
     }
 }
 
@@ -109,7 +110,7 @@ pub(super) fn local_stream(
     resume: Option<&str>,
     last: Option<u64>,
 ) -> Result<Option<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
-    let Some(g) = node.hosted(app_id) else {
+    let Some(g) = node.hosted_even_empty(app_id) else {
         return Ok(None);
     };
     let kept = resume
@@ -143,7 +144,7 @@ pub(super) fn local_stream(
                 .map(|g| g.read_local(|m, _| m.effects.subscribe()));
             let _task = tokio::spawn(drive(
                 Arc::clone(node),
-                Arc::clone(&stream),
+                (Arc::clone(&stream), g.id()),
                 changes,
                 system,
                 session,
@@ -211,10 +212,10 @@ fn frame(n: Notice) -> Event {
 /// system entry, judges the holder again and marks the views that read the directory), runs
 /// what is due (the first change at once, then at most once per watch interval, or at once
 /// when a client resumes), and forgets the stream once it has been without a client for
-/// [`crate::watch::RESUME_GRACE`] or the app leaves this node.
+/// [`crate::watch::RESUME_GRACE`], the app leaves `group` here or the node stops.
 async fn drive(
     node: Arc<Node>,
-    stream: Arc<WatchStream>,
+    (stream, group): (Arc<WatchStream>, u64),
     mut changes: broadcast::Receiver<Arc<Changed>>,
     mut system: broadcast::Receiver<Arc<(u64, SysEffect)>>,
     mut session: Option<broadcast::Receiver<Arc<(u64, SysEffect)>>>,
@@ -237,21 +238,21 @@ async fn drive(
                 Err(broadcast::error::RecvError::Closed) => break,
             },
             effect = system.recv() => match effect {
-                Ok(effect) => system_changed(&node, &stream, &effect.1),
+                Ok(effect) => system_changed(&node, &stream, &effect.1).await,
                 // Fallen behind: anything may have changed.
                 Err(broadcast::error::RecvError::Lagged(_)) => {
-                    system_changed(&node, &stream, &SysEffect::All);
+                    system_changed(&node, &stream, &SysEffect::All).await;
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             },
             // Views read root's state: from the session group only an ended session counts.
             effect = session_effect(&mut session) => match effect {
                 Ok(effect) if effect.1 == SysEffect::Access => {
-                    system_changed(&node, &stream, &SysEffect::Access);
+                    system_changed(&node, &stream, &SysEffect::Access).await;
                 }
                 Ok(_) => {}
                 Err(broadcast::error::RecvError::Lagged(_)) => {
-                    system_changed(&node, &stream, &SysEffect::Access);
+                    system_changed(&node, &stream, &SysEffect::Access).await;
                 }
                 // The group left this node: root's copy judges the session from now on.
                 Err(broadcast::error::RecvError::Closed) => session = None,
@@ -262,6 +263,10 @@ async fn drive(
                 }
             }
             () = stream.wake.notified() => {}
+            () = node.stopping.cancelled() => break,
+        }
+        if (node.hosted_even_empty(&stream.app)).is_none_or(|g| g.id() != group) {
+            break;
         }
         next = flush(&node, &stream).await;
     }
@@ -278,29 +283,32 @@ async fn session_effect(
     }
 }
 
-/// Whether this replica's system state still admits the holder to the app
-/// (`Principal::admitted_on`), their session not revoked where it lives (its session group
-/// when this node hosts it, and root's copy).
-fn admitted_here(node: &Node, stream: &WatchStream, principal: &Principal) -> bool {
-    let org = node
-        .sys(|s| s.apps.records.get(&stream.app).map(|a| a.org.clone()))
-        .and_then(|o| node.org_of(&o));
+/// Whether this replica's copies still admit the holder to the app (`Principal::admitted_on`),
+/// their session not revoked where it lives (its session group when this node hosts it, and
+/// root's copy). They may be behind either way, so a "no" only asks [`holder_access`].
+fn seems_admitted(node: &Node, stream: &WatchStream, principal: &Principal) -> bool {
+    let Some(app) = node.app_here(&stream.app) else {
+        return false;
+    };
+    let org = node.org_of(&app.org);
     let revoked = principal.session.as_ref().is_some_and(|c| {
         let revoked = |s: &SystemState| s.sessions.is_revoked(&c.session);
         node.session_sys(&c.session, revoked)
     });
-    !revoked && node.sys(|s| principal.admitted_on(s, &stream.app, now_secs(), org.as_ref()))
+    !revoked && principal.admitted_on(node, &app, org.as_ref())
 }
 
 /// An applied system entry: unless it is [`SysEffect::Quiet`] (a token refreshed, a sign
-/// count), a holder this replica's system state no longer admits loses every watch at once
-/// (the next frame would judge it on fresh state anyway); the views that read a system fact
-/// it may change run again ([`crate::watch::system_touches`]).
-fn system_changed(node: &Node, stream: &WatchStream, effect: &SysEffect) {
+/// count), a holder no longer admitted loses every watch at once (the next frame would judge
+/// them anyway); the views that read a system fact it may change run again
+/// ([`crate::watch::system_touches`]).
+async fn system_changed(node: &Node, stream: &WatchStream, effect: &SysEffect) {
     if *effect == SysEffect::Quiet {
         return;
     }
-    if !admitted_here(node, stream, &principal_of(&stream.holder)) {
+    if !seems_admitted(node, stream, &principal_of(&stream.holder))
+        && matches!(holder_access(node, stream).await, Err(Access::Lost))
+    {
         if let Some(out) = stream.out() {
             for sub in stream.subs() {
                 end(node, stream, &out, sub, EndReason::AccessLost);
@@ -330,9 +338,7 @@ async fn flush(node: &Arc<Node>, stream: &Arc<WatchStream>) -> Option<std::time:
     if due.is_empty() {
         return stream.next_due();
     }
-    // The holder is judged once per flush; each view's gate once per view. Taken before
-    // the judgement, so an entry applied during it makes each frame judge again.
-    let judged_at = node.system.read_local(|_, applied| applied);
+    // The holder is judged once per flush and before answers are sent; each view's gate once per view.
     let app = match holder_access(node, stream).await {
         Ok(app) => app,
         Err(Access::Lost) => {
@@ -355,46 +361,61 @@ async fn flush(node: &Arc<Node>, stream: &Arc<WatchStream>) -> Option<std::time:
     }
     let out = &out;
     let gates = &gates;
-    futures_util::stream::iter(due)
-        .for_each_concurrent(concurrent_reruns(), |d| async move {
-            match gates.get(&d.view) {
-                Some(Access::Granted) => refresh(node, stream, out, d, judged_at).await,
-                Some(Access::Lost) => end(node, stream, out, d.sub, EndReason::AccessLost),
-                _ => stream.remark(&d.sub, d.index, false),
-            }
-        })
-        .await;
+    let (ran, mut waiting) = mpsc::unbounded_channel();
+    let runs = async move {
+        let ran = &ran;
+        futures_util::stream::iter(due)
+            .for_each_concurrent(concurrent_reruns(), |d| async move {
+                match gates.get(&d.view) {
+                    Some(Access::Granted) => {
+                        if let Some(changed) = refresh(node, stream, out, d).await {
+                            let _ = ran.send(changed);
+                        }
+                    }
+                    Some(Access::Lost) => end(node, stream, out, d.sub, EndReason::AccessLost),
+                    _ => stream.remark(&d.sub, d.index, false),
+                }
+            })
+            .await;
+    };
+    // The views go on running while a batch is judged: those that finish meanwhile are the next.
+    let sends = async {
+        let mut batch = Vec::new();
+        while waiting.recv_many(&mut batch, MAX_WATCHES_PER_STREAM).await > 0 {
+            send_judged(node, stream, out, std::mem::take(&mut batch)).await;
+        }
+    };
+    let ((), ()) = tokio::join!(runs, sends);
     stream.next_due()
+}
+
+/// A watch's new answer, not sent yet.
+struct Ran {
+    sub: String,
+    index: u64,
+    answer: Option<Arc<Result<Value, Value>>>, // none over MAX_PUSHED_ANSWER_BYTES: the client reads it
 }
 
 enum Access {
     Granted,
     Lost,
-    /// Could not be judged now (the bundle could not be read): try again next interval.
+    /// Could not be judged now (this node is behind, or could not read the bundle): try again
+    /// next interval.
     Unknown,
 }
 
-/// Whether the stream's holder is still admitted to the app on the cluster's latest system
-/// state (as `/events` judges its streams: an ended session, a removed passkey, a revoked or
-/// expired API key, a session bound to another package): the app's record if so.
+/// Whether the stream's holder is still admitted to the app, judged as `/events` judges its
+/// streams ([`fresh_app`]: an ended session, a removed passkey, a revoked or expired API key, a
+/// session bound to another package): the app's record if so.
 async fn holder_access(
     node: &Node,
     stream: &WatchStream,
 ) -> Result<crate::types::AppRecord, Access> {
-    let principal = principal_of(&stream.holder);
-    if !node.sys_caught_up().await {
-        return Err(Access::Unknown);
+    match fresh_app(node, Some(&principal_of(&stream.holder)), &stream.app).await {
+        Ok(Some((app, _))) => Ok(app),
+        Ok(None) => Err(Access::Lost),
+        Err(Behind) => Err(Access::Unknown),
     }
-    let org = node
-        .sys(|s| s.apps.records.get(&stream.app).map(|a| a.org.clone()))
-        .and_then(|o| node.org_of(&o));
-    if !node.sys(|s| principal.admitted_on(s, &stream.app, now_secs(), org.as_ref()))
-        || !session_live(node, &principal).await
-    {
-        return Err(Access::Lost);
-    }
-    node.sys(|s| s.apps.records.get(&stream.app).cloned())
-        .ok_or(Access::Lost)
 }
 
 /// Whether the admitted holder may still call `view`: their API key's methods name it and
@@ -442,8 +463,8 @@ fn refuses(e: &ApiError) -> bool {
 }
 
 /// Runs the watch's view again as the holder (or takes the answer another watch of the same
-/// view, arguments and caller got from the same state), keeps what it read, and sends its
-/// answer if it differs from the one the client holds. A view that can no longer be watched
+/// view, arguments and caller got from the same state), keeps what it read, and gives its
+/// answer back if it differs from the one the client holds. A view that can no longer be watched
 /// (refused, or reading past the read-set caps) ends the watch; a trap or timeout tries
 /// again after the interval; a run the node's budget refuses waits a longer one.
 async fn refresh(
@@ -451,10 +472,10 @@ async fn refresh(
     stream: &WatchStream,
     out: &mpsc::Sender<Notice>,
     d: Due,
-    judged_at: u64,
-) {
+) -> Option<Ran> {
     let Some(g) = node.hosted(&stream.app) else {
-        return;
+        stream.remark(&d.sub, d.index, false);
+        return None;
     };
     let runs = &node.watches.runs;
     let version = (
@@ -486,10 +507,12 @@ async fn refresh(
                 if !runs.take() {
                     let _ = runs.stats.deferred.fetch_add(1, Ordering::Relaxed);
                     crate::metrics::live_view(crate::metrics::LiveView::Deferred);
-                    return stream.defer(&d.sub, d.index);
+                    stream.defer(&d.sub, d.index);
+                    return None;
                 }
-                let Some(run) = run_view(node, &g, stream, out, &d, version).await else {
-                    return;
+                let run = match run_view(node, &g, stream, out, &d, version).await {
+                    Ok(run) => run,
+                    Err(refused) => return refused,
                 };
                 // An answer too large to push is not kept for others: each client reads
                 // it itself, and the node holds no copy of it.
@@ -514,34 +537,50 @@ async fn refresh(
     if !stream.answer_changed(&d.sub, &run.answer) {
         let _ = runs.stats.unchanged.fetch_add(1, Ordering::Relaxed);
         crate::metrics::live_view(crate::metrics::LiveView::Unchanged);
-        return;
+        return None;
     }
-    let (index, seq) = (run.last_entry.max(d.index), stream.next_seq());
-    // The holder is judged again before each frame, on a system state at least as new as
-    // the one the run read, unless none applied since the flush judged them: a removal
-    // committed while the flush waited sends nothing.
-    if node.system.read_local(|_, applied| applied) != judged_at
-        && !admitted_here(node, stream, &principal_of(&stream.holder))
-    {
-        end(node, stream, out, d.sub.clone(), EndReason::AccessLost);
-        return;
-    }
-    let notice = if answer_bytes(&run.answer) > MAX_PUSHED_ANSWER_BYTES {
-        Notice::Changed {
-            sub: d.sub.clone(),
-            index,
-            seq,
+    Some(Ran {
+        index: run.last_entry.max(d.index),
+        sub: d.sub,
+        answer: (answer_bytes(&run.answer) <= MAX_PUSHED_ANSWER_BYTES)
+            .then(|| Arc::clone(&run.answer)),
+    })
+}
+
+/// Sends the answers of views that have run, once their holder is judged on rounds begun after the
+/// last of them: a removal committed before those rounds sends nothing.
+async fn send_judged(
+    node: &Node,
+    stream: &WatchStream,
+    out: &mpsc::Sender<Notice>,
+    batch: Vec<Ran>,
+) {
+    let judged = holder_access(node, stream).await;
+    for Ran { sub, index, answer } in batch {
+        match judged {
+            Ok(_) => {}
+            Err(Access::Lost) => {
+                end(node, stream, out, sub, EndReason::AccessLost);
+                continue;
+            }
+            Err(_) => {
+                stream.remark(&sub, index, true);
+                continue;
+            }
         }
-    } else {
-        Notice::Result {
-            sub: d.sub.clone(),
-            index,
-            seq,
-            answer: run.answer.clone(),
+        let (again, seq) = (sub.clone(), stream.next_seq());
+        let notice = match answer {
+            None => Notice::Changed { sub, index, seq },
+            Some(answer) => Notice::Result {
+                sub,
+                index,
+                seq,
+                answer: Result::clone(&answer),
+            },
+        };
+        if out.try_send(notice).is_err() {
+            stream.remark(&again, index, true);
         }
-    };
-    if out.try_send(notice).is_err() {
-        stream.remark(&d.sub, index, true);
     }
 }
 
@@ -552,8 +591,9 @@ fn answer_bytes(answer: &Result<Value, Value>) -> usize {
     }
 }
 
-/// Runs the view for watch `d` within the node's concurrent runs; `None` once it has dealt
-/// with an outcome no other watch may share (the watch ended or was marked again).
+/// Runs the view for watch `d` within the node's concurrent runs; an error once it has dealt
+/// with an outcome no other watch may share (the watch ended or was marked again), with what is
+/// left to tell the watcher.
 async fn run_view(
     node: &Arc<Node>,
     g: &calimero_log::Group<AppMachine>,
@@ -561,7 +601,7 @@ async fn run_view(
     out: &mpsc::Sender<Notice>,
     d: &Due,
     version: (u64, u64),
-) -> Option<Arc<SharedRun>> {
+) -> Result<Arc<SharedRun>, Option<Ran>> {
     let req = ViewRequest {
         strong: false,
         ..ViewRequest::new(
@@ -572,7 +612,13 @@ async fn run_view(
         )
     };
     let run = {
-        let _permit = node.watches.runs.permits.acquire().await.ok()?;
+        let _permit = node
+            .watches
+            .runs
+            .permits
+            .acquire()
+            .await
+            .map_err(|_| None)?;
         let _ = node
             .watches
             .runs
@@ -586,11 +632,11 @@ async fn run_view(
         Ok(run) => run,
         Err(e) if refuses(&e) => {
             end(node, stream, out, d.sub.clone(), EndReason::ViewRefused);
-            return None;
+            return Err(None);
         }
         Err(_) => {
             stream.remark(&d.sub, d.index, false);
-            return None;
+            return Err(None);
         }
     };
     let held = &stream.holder;
@@ -603,20 +649,19 @@ async fn run_view(
     ))
     .await;
     if let Err(e) = logged {
-        refused_refresh(stream, out, d, &e);
-        return None;
+        return Err(refused_refresh(stream, d, &e));
     }
     let answer = match run.answer.status {
         Status::Ok => Ok(run.answer.result),
         Status::AppError => Err(run.answer.error),
         _ => {
             stream.remark(&d.sub, d.index, false);
-            return None;
+            return Err(None);
         }
     };
     let Some(read_set) = run.read_set else {
         stream.remark(&d.sub, d.index, false);
-        return None;
+        return Err(None);
     };
     if read_set.unbounded().is_some() {
         end(
@@ -626,11 +671,11 @@ async fn run_view(
             d.sub.clone(),
             EndReason::ReadSetUnbounded,
         );
-        return None;
+        return Err(None);
     }
-    Some(Arc::new(SharedRun {
+    Ok(Arc::new(SharedRun {
         version,
-        answer,
+        answer: Arc::new(answer),
         read_set,
         last_entry: run.last_entry,
         opened: !run.answer.opened.is_empty(),
@@ -643,27 +688,16 @@ fn told(e: &ApiError) -> bool {
     matches!(e.status, 404 | 429)
 }
 
-/// A refresh the egress log refused is told to the watcher as an error answer, once; the watch
-/// tries again after its interval.
-fn refused_refresh(stream: &WatchStream, out: &mpsc::Sender<Notice>, d: &Due, e: &ApiError) {
+/// A refresh the egress log refused, for the watcher as an error answer, once; the watch tries
+/// again after its interval.
+fn refused_refresh(stream: &WatchStream, d: &Due, e: &ApiError) -> Option<Ran> {
     stream.remark(&d.sub, d.index, false);
-    if !told(e) {
-        return;
-    }
     let answer = Err(json!({ "code": e.code, "message": e.message }));
-    if !stream.answer_changed(&d.sub, &answer) {
-        return;
-    }
-    let (sub, index, seq) = (d.sub.clone(), d.index, stream.next_seq());
-    let notice = Notice::Result {
-        sub,
-        index,
-        seq,
-        answer,
-    };
-    if out.try_send(notice).is_err() {
-        stream.remark(&d.sub, index, true);
-    }
+    (told(e) && stream.answer_changed(&d.sub, &answer)).then(|| Ran {
+        sub: d.sub.clone(),
+        index: d.index,
+        answer: Some(Arc::new(answer)),
+    })
 }
 
 /// Forgets a watch and tells the client (if it is still there to hear it).
@@ -798,7 +832,7 @@ pub(super) async fn internal_watch_add(
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Json(add): Json<AddWatch>,
 ) -> ApiResult {
-    let caller = peer(&node, &headers, key).await?;
+    let caller = request_peer(&node, &headers, key).await?;
     caller_may_hold_app(&node, &caller, &add.app).await?;
     Ok(Json(add_local(&node, add).await?))
 }
@@ -810,7 +844,7 @@ pub(super) async fn internal_watch_remove(
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Json(remove): Json<RemoveWatch>,
 ) -> ApiResult {
-    let caller = peer(&node, &headers, key).await?;
+    let caller = request_peer(&node, &headers, key).await?;
     caller_may_hold_app(&node, &caller, &remove.app).await?;
     Ok(Json(remove_local(&node, &remove)?))
 }
@@ -845,9 +879,9 @@ async fn add_local(node: &Arc<Node>, add: AddWatch) -> Result<Value, ApiError> {
         .stream(&add.stream)
         .filter(|s| s.app == add.app && s.holder.same_credential(&add.holder))
         .ok_or_else(no_stream)?;
-    let g = node
-        .hosted(&add.app)
-        .ok_or_else(|| ApiError::unavailable("the app is no longer hosted here"))?;
+    let g = node.hosted(&add.app).ok_or_else(|| {
+        ApiError::unavailable("this node has no copy of the app to read now; retry")
+    })?;
     let app = node.app(&add.app).await?;
     let prepared = node.prepared_for(&node.running_bundle(&app)).await?;
     let Some(method) = prepared.abi.methods.get(&add.view) else {

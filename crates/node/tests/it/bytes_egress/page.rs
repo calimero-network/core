@@ -1,4 +1,4 @@
-//! A session on the app's own page exports nothing, and its streams are judged like any caller's.
+//! A session on the app's own page, or a key held to the app, exports nothing, and its streams are judged like any caller's.
 
 use super::*;
 
@@ -13,6 +13,14 @@ async fn a_session_on_the_apps_own_page_exports_nothing_and_an_insiders_stream_i
         status_of(&page, Method::POST, export).await,
         404,
         "a page exports no file"
+    );
+    let scope = json!({ "package": PACKAGE });
+    let key = common::with_key(w.c.client(0), &w.alice, &mut w.alice_pk, scope).await;
+    let export = format!("apps/{}/export/{}", w.app, w.file);
+    assert_eq!(
+        status_of(&key, Method::POST, export).await,
+        404,
+        "nor does a key held to the app"
     );
     let log = w
         .alice

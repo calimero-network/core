@@ -1,8 +1,11 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import type { Governance } from '../client/approvals.js';
 import { hex } from '../crypto/internal.js';
 import {
+  SIGNING_LABEL,
   backupPublicKey,
   holderRecoveryBody,
   newBackupKeyPair,
@@ -14,6 +17,11 @@ import {
 } from './backup-files.js';
 import binding from './rust-binding.json';
 import fixture from './rust-fixture.json';
+
+// Core's cases of which file is the newest, read where core keeps them (crates/client/tests/fixtures).
+const order = JSON.parse(
+  readFileSync(fileURLToPath(new URL('../../../../../crates/client/tests/fixtures/recovery-order.json', import.meta.url)), 'utf8'),
+) as { name: string; files: object[]; newest: number }[];
 
 const fromHexStr = (s: string) => new Uint8Array(s.match(/../g)!.map((b) => parseInt(b, 16)));
 
@@ -51,6 +59,25 @@ describe('recovery files sealed by a node', () => {
     await expect(
       holderRecoveryBody({ kind: 'org', id: 'other' }, listed, fromHexStr(fixture.secret)),
     ).rejects.toThrow(/not org:other/);
+  });
+
+  it.each(order)('takes as the newest $name', async ({ files, newest }) => {
+    const pair = (await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify'])) as CryptoKeyPair;
+    const signingKey = hex(new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey)));
+    const listed = async (name: string, fields: object) => {
+      const header = JSON.stringify({ ...JSON.parse(fixture.header), signingKey, ...fields });
+      const signed = new Uint8Array([...SIGNING_LABEL, ...new TextEncoder().encode(header)]);
+      const signature = hex(new Uint8Array(await crypto.subtle.sign('Ed25519', pair.privateKey, signed)));
+      return { name, header, signature };
+    };
+    const all = await Promise.all([
+      ...files.map((f, i) => listed(`app-a.${i}`, { kind: 'app', app: 'a', ...f })),
+      ...files.map((f, i) => listed(`holder.${i}`, { kind: 'holder', ...f })),
+      listed('app-b.0', { kind: 'app', app: 'b', group: 9, index: 99, writtenAt: 999 }),
+    ]);
+    const body = await holderRecoveryBody({ kind: 'org', id: 'org-1' }, all, fromHexStr(fixture.secret));
+    expect(body.apps.map((a) => a.file)).toEqual([`app-a.${newest}`, 'app-b.0']);
+    expect(body.slice.file).toBe(`holder.${newest}`);
   });
 });
 

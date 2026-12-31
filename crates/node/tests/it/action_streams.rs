@@ -9,12 +9,13 @@
 use std::time::Duration;
 
 use calimero_client::types::OrgRole;
-use calimero_client::Client;
+use calimero_client::{Client, Request};
 use calimero_identity::testing::SoftAuthenticator;
 use futures_util::{Stream, StreamExt};
+use reqwest::Method;
 use serde_json::{json, Value};
 
-use crate::component_cluster::eventually;
+use crate::component_cluster::{eventually, strong_view};
 use crate::egress::approved_app_binding;
 use crate::harness::{signed_up, typed, wire, Cluster};
 
@@ -202,6 +203,34 @@ async fn only_the_starter_watches_and_a_revoked_credential_stops_watching() {
     );
 }
 
+/// A streamed answer whose node stops ends as on a lost connection where another node passes it on,
+/// though that one cannot catch up with the cluster just then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_answer_cut_by_a_stop_does_not_look_finished() {
+    let (mut c, alice, mut pk, _org, app) = streaming_app().await;
+    let id = start_stream(&alice, &app, &"cut ".repeat(50), 100, 4_000).await;
+    let leader = c.app_leader(&app).expect("a leader");
+    let other = (leader + 1) % 3;
+    let on = c.client(other);
+    let _s = on.sign_in(&mut pk).await.unwrap();
+    let path = format!("apps/{app}/actions/{id}/stream");
+    let mut stream = on
+        .transport()
+        .send(Request::new(Method::GET, path))
+        .await
+        .unwrap();
+    let _first = stream.chunk().await.unwrap().unwrap();
+    let passing_on = &c.nodes[other].as_ref().unwrap().node;
+    passing_on.set_system_outage(true);
+    tokio::time::sleep(Duration::from_millis(1_100)).await; // the next item would be judged
+
+    // The stream is cut early in the stop, which then waits for the action's run.
+    let _stopping = tokio::spawn(c.nodes[leader].take().unwrap().stop());
+    let read = tokio::time::timeout(calimero_node::STOP_WAIT, crate::common::drain(stream));
+    let (_, finished) = read.await.expect("still open");
+    assert!(!finished, "ended as if finished");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_node_that_knows_no_leader_answers_a_retryable_unavailable() {
     let (mut c, _alice, mut pk, _org, app) = streaming_app().await;
@@ -210,7 +239,7 @@ async fn a_node_that_knows_no_leader_answers_a_retryable_unavailable() {
     let on = c.client(kept);
     let _s = on.sign_in(&mut pk).await.unwrap();
     for i in (0..3).filter(|i| *i != kept) {
-        c.stop(i).await;
+        c.crash(i).await;
     }
     let node = &c.nodes[kept].as_ref().unwrap().node;
     crate::harness::poll::eventually(
@@ -231,4 +260,35 @@ async fn a_node_that_knows_no_leader_answers_a_retryable_unavailable() {
         .err()
         .expect("refused");
     assert_eq!(e.code(), Some("UNAVAILABLE"), "{e}");
+}
+
+/// A stop ends a run whose answer it no longer logs: one that waits for its upstream does not hold
+/// the node's store, and the next leader makes the run again, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_stop_does_not_wait_for_an_action_that_runs() {
+    let (mut c, alice, mut pk, _org, app) = streaming_app().await;
+    let prompt = "w".repeat(20);
+    // The echoed body is 54 characters: 8.6 s, within the 10 s an action has.
+    let id = start_stream(&alice, &app, &prompt, 1, 160).await;
+    let leader = c.app_leader(&app).expect("a leader");
+    let node = std::sync::Arc::clone(&c.nodes[leader].as_ref().unwrap().node);
+    crate::harness::poll::until(crate::harness::poll::EVENTUALLY, "the action runs", || {
+        node.runs_an_action(&app)
+    })
+    .await;
+    drop(node);
+    let began = tokio::time::Instant::now();
+    c.stop(leader).await;
+    let took = began.elapsed();
+
+    let on = c.client((leader + 1) % 3);
+    let _s = on.sign_in(&mut pk).await.unwrap();
+    // The run made again takes as long as the first would have.
+    let again = Duration::from_secs(40);
+    let answered = crate::harness::poll::eventually(again, "enrichment", || async {
+        let answer = strong_view(&on, &app, "enrichment", json!({ "key": id })).await;
+        answer.is_string().then_some(()).ok_or(answer)
+    });
+    answered.await;
+    assert!(took < calimero_node::STOP_WAIT / 2, "{took:?}");
 }

@@ -150,12 +150,12 @@ async fn a_unit_upgrade_answers_a_release_its_owner_may_not_use_as_a_missing_one
 
     let missing = bob
         .apps()
-        .upgrade_unit(&app, "0.9.0", None)
+        .upgrade_unit(&app, "0.9.0", None, None)
         .await
         .unwrap_err();
     let private = bob
         .apps()
-        .upgrade_unit(&app, "0.2.0", None)
+        .upgrade_unit(&app, "0.2.0", None, None)
         .await
         .unwrap_err();
     assert_eq!(
@@ -165,7 +165,7 @@ async fn a_unit_upgrade_answers_a_release_its_owner_may_not_use_as_a_missing_one
     assert!(!private.to_string().contains("topsecret"), "{private}");
     let signed = bob
         .apps()
-        .upgrade_unit(&app, "0.2.0", Some(&mut b))
+        .upgrade_unit(&app, "0.2.0", None, Some(&mut b))
         .await
         .unwrap_err();
     assert_eq!(
@@ -271,11 +271,10 @@ async fn stale_offers(c: &Cluster) -> (Client, SoftAuthenticator, String, String
         (notes, "0.1.0", unit.clone()),
         (notes, "0.2.0", unit.clone()),
     ] {
-        let tag = format!("{p}{v}");
         let _ = alice
             .packages()
             .upload(
-                mpk_using(p, v, &variant(&kv_wasm(), &tag), &key, &[], uses),
+                mpk_using(p, v, &variant(&kv_wasm(), v), &key, &[], uses),
                 Some(&acme),
             )
             .await
@@ -342,12 +341,12 @@ async fn an_offer_that_no_longer_serves_moves_no_instance() {
     assert!(run_apps(&run, "failed").contains(&json!(single)), "{run}");
     let stale = bob
         .apps()
-        .upgrade_unit(&instance, "0.2.0", Some(&mut b))
+        .upgrade_unit(&instance, "0.2.0", None, Some(&mut b))
         .await
         .unwrap_err();
     let missing = bob
         .apps()
-        .upgrade_unit(&instance, "0.9.0", Some(&mut b))
+        .upgrade_unit(&instance, "0.9.0", None, Some(&mut b))
         .await
         .unwrap_err();
     assert_eq!(stale.code(), Some("OUTSIDE_DEPLOYMENT"), "{stale}");

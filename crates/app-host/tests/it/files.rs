@@ -161,6 +161,22 @@ fn writes_are_logged_kinds_only_and_a_file_opens_only_in_a_compute_run() {
     denied(h.files_open(&id));
 }
 
+/// An attempt opens no file: each opening may wait on a disk or another node.
+#[test]
+fn an_attempt_opens_makes_and_joins_no_file() {
+    let files = MemoryFiles::default();
+    let id = files.insert(b"hello");
+    let far = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut attempt = call_host(&files).with_attempt(far);
+    denied(attempt.files_create());
+    denied(attempt.files_join(std::slice::from_ref(&id)));
+    denied(attempt.bytes_open(&id));
+    let mut full = call_host(&files);
+    full.files_create().unwrap().unwrap();
+    full.files_join(std::slice::from_ref(&id)).unwrap().unwrap();
+    full.bytes_open(&id).unwrap().unwrap();
+}
+
 #[test]
 fn write_finish_then_read_back_in_chunks_to_the_end() {
     let files = MemoryFiles::default();
@@ -1158,13 +1174,14 @@ fn the_ref_a_job_delivered_is_known_to_the_call_of_the_job_delivery_method_only(
             "plain": { "kind": "call" },
         }
     }))
+    .map(Arc::new)
     .unwrap();
     let call_of = |method: &str| {
         let inv = Invocation {
             method: method.into(),
             ..inv(InvocationKind::Call)
         };
-        host(inv, Arc::new(files.clone())).with_compute(abi.clone(), Arc::new(NoRuns))
+        host(inv, Arc::new(files.clone())).with_compute(Arc::clone(&abi), Arc::new(NoRuns))
     };
     assert_eq!(call_of("onDelivered").bytes_received(), vec![id]);
     assert!(call_of("plain").bytes_received().is_empty());

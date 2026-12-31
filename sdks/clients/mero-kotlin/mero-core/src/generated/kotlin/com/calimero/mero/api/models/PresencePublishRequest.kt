@@ -33,6 +33,7 @@ import kotlinx.serialization.Contextual
  *
  * @param seq 
  * @param state 
+ * @param to 
  */
 @Serializable
 
@@ -42,7 +43,10 @@ data class PresencePublishRequest (
     val seq: kotlin.Long,
 
     @SerialName(value = "state")
-    val state: kotlin.String? = null
+    val state: kotlin.String? = null,
+
+    @SerialName(value = "to")
+    val to: kotlin.collections.List<kotlin.String>? = null
 
 ) {
 

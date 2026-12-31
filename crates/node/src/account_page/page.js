@@ -11,12 +11,11 @@
   // A sign-up's confirmation, waiting for one more click.
   var confirming = null;
   // The admission the deployment's gate sent the person back with (`#admission=…&expires=…`),
-  // read once and taken off the address bar.
+  // taken off the address bar once the page has loaded.
   var admission = (function () {
     var q = new URLSearchParams(location.hash.replace(/^#/, ""));
     var sig = q.get("admission"), exp = Number(q.get("expires"));
     if (!sig || !exp) return null;
-    history.replaceState(null, "", location.pathname);
     return { signature: sig, expiresAt: exp };
   })();
   // The gate still to pass before a passkey is made.
@@ -69,16 +68,14 @@
   }
   function create(b) {
     var o = b.options;
-    return passkeyPrompt(function () {
-      return navigator.credentials.create({ publicKey: {
-        challenge: b64urlToBytes(o.challenge),
-        rp: o.rp,
-        user: { id: b64urlToBytes(o.user.id), name: o.user.name, displayName: o.user.displayName },
-        pubKeyCredParams: o.pubKeyCredParams,
-        timeout: o.timeout,
-        attestation: o.attestation,
-        authenticatorSelection: o.authenticatorSelection,
-      } });
+    return passkeyPrompt("create", {
+      challenge: b64urlToBytes(o.challenge),
+      rp: o.rp,
+      user: { id: b64urlToBytes(o.user.id), name: o.user.name, displayName: o.user.displayName },
+      pubKeyCredParams: es256First(o.pubKeyCredParams),
+      timeout: o.timeout,
+      attestation: o.attestation,
+      authenticatorSelection: o.authenticatorSelection,
     }).then(function (cred) {
       var finish = { challengeId: b.challengeId, registration: {
         attestationObject: bytesToB64url(cred.response.attestationObject),
@@ -128,7 +125,7 @@
   }
   function finished() {
     document.querySelector(".sheet").classList.add("finished");
-    ["who", "lede", "name-box", "actions", "meta"].forEach(function (k) { $(k).hidden = true; });
+    ["who", "lede", "opens", "name-box", "actions", "meta"].forEach(function (k) { $(k).hidden = true; });
     $("done").hidden = false;
     $("headline").textContent = signUp() ? "Account created" : "Signed in";
     $("status").textContent = "Returning you to the app…";
@@ -189,7 +186,7 @@
   }
   function offerSetup(body) {
     setup = { key: body.setup.key, redirect: body.redirect };
-    ["lede", "name-box", "actions", "meta"].forEach(function (k) { $(k).hidden = true; });
+    ["lede", "opens", "name-box", "actions", "meta"].forEach(function (k) { $(k).hidden = true; });
     $("headline").textContent = "Account created";
     var name = (model.app && (model.app.name || model.app.package)) || "the app";
     $("lede").textContent = "Before you go back to " + name + ", add a way back into your account. You can do this later too.";
@@ -232,6 +229,12 @@
       $("go-label").textContent = "Sign in with a passkey";
     }
     $("lede").hidden = false;
+    // What the passkey approves with the sign-in: every app, by its package too.
+    var opens = (m.opens || []).map(function (o) { return o.name ? o.name + " (" + o.package + ")" : o.package; });
+    if (opens.length) {
+      $("opens").textContent = name + " can then also open " + opens.join(", ") + " in this browser, without your passkey again.";
+      $("opens").hidden = false;
+    }
     $("returns").textContent = "Returns to " + hostOf(app.returnOrigin);
     var at = new Date(m.expiresAt * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
     $("expires").textContent = "Open until " + at;
@@ -243,12 +246,15 @@
   $("go").addEventListener("click", go);
   $("cancel").addEventListener("click", cancel);
   $("name").addEventListener("change", function () { if (!confirming && !gated()) begin().catch(function () {}); });
-  fetch(base + "/model", { credentials: "omit" })
-    .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.message || r.status); return j; }); })
-    .then(function (m) { render(m); if (!gated()) return begin(); })
+  loadModel(base + "/model")
+    .then(function (m) {
+      if (admission) history.replaceState(null, "", location.pathname);
+      render(m);
+      if (!gated()) return begin();
+    })
     .catch(function (e) {
       document.querySelectorAll(".host").forEach(function (h) { h.textContent = location.host; });
-      if (!model) $("headline").textContent = "Nothing to do here";
+      if (!model) notLoaded(e, "Nothing to do here");
       $("status").textContent = failure(e);
     });
 })();

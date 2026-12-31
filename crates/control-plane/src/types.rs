@@ -117,7 +117,7 @@ pub enum Grant {
     /// A public link: the holders of its token call the instance's
     /// `#[app::public]` methods as anonymous visitors (`Caller::Visitor`), nothing else. It
     /// admits no account ([`crate::system::SystemState::may_reach`]); visitors are judged by
-    /// [`crate::system::SystemState::public_link_admits`]. Made and revoked only with their
+    /// [`Access::admitting_link`]. Made and revoked only with their
     /// own consent (`CreatePublicLink`, `RevokePublicLink`), never by `SetAccess`, which keeps
     /// the instance's links as they are.
     Link(LinkGrant),
@@ -140,6 +140,11 @@ pub struct LinkGrant {
     /// Calls one visitor may make through it a minute, counted on each node
     /// (`api::VisitorLimits`).
     pub rate_per_minute: u32,
+    /// The largest byte body one visitor's call may carry through it; 0 (absent): none
+    /// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+    /// Set only once the cluster version brings `visitorBodies`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub max_body_bytes: u64,
     /// Who made it.
     #[serde(default)]
     pub created_by: AccountId,
@@ -157,6 +162,7 @@ impl LinkGrant {
             label: link.label,
             expires_at: link.expires_at,
             rate_per_minute: link.rate_per_minute,
+            max_body_bytes: link.max_body_bytes,
             created_by: link.created_by,
             created_at: link.created_at,
         }
@@ -354,12 +360,35 @@ impl Access {
         self.links().into_iter().find(|l| l.link == key)
     }
 
+    /// Its public link under `key` while it admits visitors at `now`: it has not expired, and the
+    /// instance's organization `org` allows them ([`Org::allow_public_links`]).
+    #[must_use]
+    pub fn admitting_link(&self, key: &str, org: Option<&Org>, now: u64) -> Option<&LinkGrant> {
+        self.link(key)
+            .filter(|l| l.expires_at.is_none_or(|at| now < at))
+            .filter(|_| org.is_some_and(|o| o.allow_public_links))
+    }
+
     /// This access with `link` added.
     #[must_use]
     pub fn with_link(&self, link: LinkGrant) -> Self {
         let mut grants = self.0.clone();
         grants.push(Grant::Link(link));
         Self(grants)
+    }
+
+    /// This access with the public link under `link.link` replaced by `link`, in its place.
+    #[must_use]
+    pub fn replacing_link(&self, link: LinkGrant) -> Self {
+        Self(
+            self.0
+                .iter()
+                .map(|g| match g {
+                    Grant::Link(l) if l.link == link.link => Grant::Link(link.clone()),
+                    other => other.clone(),
+                })
+                .collect(),
+        )
     }
 
     /// This access without the public link under `key`.
@@ -558,6 +587,15 @@ pub struct AppRecord {
     /// writes as it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_point: Option<RestorePoint>,
+    /// The unit `restore_point`'s upgrade was for, where a unit's run moved this member: set and
+    /// dropped with it ([`Self::set_restore_point`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_with: Option<UnitMove>,
+    /// The restore under way began while the app waited for its backup after a founding, so it
+    /// has not run since and nothing living is replaced ([`Self::lacks_its_data`]). Set only once
+    /// the cluster version brings `JointRestores`, and left out when unset.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unrestored: bool,
     /// The instance's own egress switch, off: no outbound request leaves the cluster for
     /// it, whatever its release declares and whatever its organization approved
     /// (`SystemCmd::SetEgress` naming the app; [`Org::egress_off`] turns off every app of
@@ -569,6 +607,51 @@ pub struct AppRecord {
     /// `lineage: pinned` and never cleared (`SystemState::within_lineage`). Left out when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lineage: Option<AppLineage>,
+    /// The move under way ([`crate::system::MoveStep`]): the hash of the operator's signature
+    /// over it. Only that move may end; left out when none is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moving: Option<String>,
+    /// Counts the accepted writes of replica moves, the restores and the moves to another
+    /// organization, once the cluster has [`crate::system::MoveStep`]: a move begins only on the
+    /// record its writer read. Left out at zero.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub replicas_epoch: u64,
+    /// The first restore or undo that could not confirm the app's secret values once it was logged
+    /// took them as of then (Unix seconds): one changed since may have its older value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secrets_as_of: Option<u64>,
+    /// The websites its owner or an admin named that may frame the pages its release marks
+    /// (`PackageVersion::frontend_embed`), on the instance's own route, while its
+    /// organization allows embedding ([`Org::allow_embedding`]); each an origin as
+    /// `frontend.connect` writes one (`SystemCmd::SetEmbedSites`). Left out when empty
+    /// (nothing frames it), so a record from before reads as none and writes as it did
+    /// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub embed_sites: Vec<String>,
+}
+
+impl AppRecord {
+    /// Whether a founding left the app without its data, and no restore of it is done since.
+    #[must_use]
+    pub fn lacks_its_data(&self) -> bool {
+        (self.restore.as_ref()).is_some_and(|r| r.awaits_backup() || self.unrestored)
+    }
+
+    /// Replace the app's one undo and, with it, the unit its upgrade was for.
+    pub fn set_restore_point(&mut self, point: Option<RestorePoint>, unit: Option<UnitMove>) {
+        self.moved_with = unit.filter(|_| point.is_some());
+        self.restore_point = point;
+    }
+}
+
+/// The unit a run moved a member for ([`AppRecord::moved_with`]): its instance and the release
+/// the run moves that to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnitMove {
+    pub instance: AppId,
+    pub package: String,
+    pub version: String,
 }
 
 /// What a pinned instance stays on ([`AppRecord::lineage`]).
@@ -624,6 +707,19 @@ pub struct RestoreSource {
     pub index: u64,
 }
 
+/// What the snapshot id of a state that nothing proves ends with, so that its name says it to
+/// whoever signs a restore of it.
+pub const UNPROVEN: &str = "-unproven";
+
+impl RestoreSource {
+    /// Whether it is a state built from backups that nothing proves, as its name says.
+    #[must_use]
+    pub fn is_unproven(&self) -> bool {
+        let id = self.name.strip_suffix(".snap");
+        id.is_some_and(|id| id.ends_with(UNPROVEN))
+    }
+}
+
 /// A restore under way: `seed` (the first of the app's replicas) holds the
 /// backup and seeds the app's new group from it, then adds the other replicas.
 /// Without a seed, the app waits for one: the cluster was founded again from
@@ -636,6 +732,23 @@ pub struct PendingRestore {
     pub seed: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<RestoreSource>,
+    /// The seed uses the backup's secret values, not the ones the app had.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub use_backup_secrets: bool,
+    /// [`LeftGroup::secrets_as_of`], for [`AppRecord::secrets_as_of`] unless the seed confirms them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secrets_as_of: Option<u64>,
+}
+
+/// The group a restore or an undo takes an app out of, as its seed read it before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LeftGroup {
+    pub group: u64,
+    /// When the app's present secret values were read there (Unix seconds); absent where the
+    /// backup's are used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secrets_as_of: Option<u64>,
 }
 
 impl PendingRestore {
@@ -643,6 +756,8 @@ impl PendingRestore {
     pub const AWAITING_BACKUP: Self = Self {
         seed: None,
         source: None,
+        use_backup_secrets: false,
+        secrets_as_of: None,
     };
 
     /// Whether the app waits for a backup: no node hosts it meanwhile.
@@ -719,6 +834,39 @@ pub struct UpgradeRecord {
     /// release undone, `to_release` the one restored. Left out when `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub undo: bool,
+    /// That undo took the restore point's secret values, as its actor chose.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub use_backup_secrets: bool,
+    /// On a failed upgrade, the undo the app's record named before it. Only from
+    /// `Feature::WholeUndos` on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_undo: Option<UndoneUpgrade>,
+}
+
+/// An undo as an app's later failed upgrade goes on naming it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UndoneUpgrade {
+    /// Unix seconds.
+    pub at: u64,
+    /// The release it undid; absent for a raw upload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<crate::system::PackageRef>,
+}
+
+impl UpgradeRecord {
+    /// The undo no upgrade of the app went through since: this record's own, or the one a
+    /// failed upgrade came after.
+    #[must_use]
+    pub fn last_undo(&self) -> Option<UndoneUpgrade> {
+        if self.undo {
+            return Some(UndoneUpgrade {
+                at: self.at,
+                release: self.from_release.clone(),
+            });
+        }
+        self.after_undo.clone()
+    }
 }
 
 /// How long after an upgrade its owner or an admin may undo it
@@ -742,7 +890,7 @@ pub struct RestorePointFile {
 
 /// The restore point an upgrade took before it ran (`UpgradeApp::restore_point`): the
 /// app group's snapshot (`file`), or none for a move that runs nothing on the group (a
-/// release with the app's own bundle, a compute-only app), which an undo reverts in the
+/// release with the app's own code, a compute-only app), which an undo reverts in the
 /// directory alone.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -888,13 +1036,118 @@ pub struct Account {
     /// named none, and for every account made before it was kept: it works everywhere alike.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deployment: Option<String>,
+    /// Who holds a joint account together ([`JointRule`]); absent for a person's. Such an
+    /// account has no passkey, API key or recovery code of its own, so nobody signs in to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joint: Option<JointRule>,
+}
+
+/// The members of a joint account and how many of them must approve what it does
+/// ([Joint accounts](https://calimero-network.github.io/core/protocol/identities/#joint-accounts)).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JointRule {
+    /// Each member, and whether they accepted; fixed for the account's life.
+    pub members: BTreeMap<AccountId, bool>,
+    pub threshold: u32,
+    /// 32 random bytes (base64url), so the same people may hold several.
+    pub salt: String,
+}
+
+impl JointRule {
+    /// The id of the account with this rule. It commits to the members and the threshold, so an
+    /// owner who signs a handover to it signs those too, whatever rule a copy of it carries.
+    #[must_use]
+    pub fn id(&self) -> AccountId {
+        let members: Vec<_> = self.members.keys().collect();
+        let rule = serde_json::json!([members, self.threshold, self.salt]).to_string();
+        let mut buf = b"calimero.joint-account.v1".to_vec();
+        buf.extend_from_slice(rule.as_bytes());
+        calimero_identity::b64url(&calimero_identity::sha256(&buf))
+    }
+
+    /// Whether it has 2 to 10 members, at least two of whom must approve, and a salt.
+    #[must_use]
+    pub fn well_formed(&self) -> bool {
+        use crate::system::joint::MEMBERS;
+        let salted = calimero_identity::from_b64url(&self.salt).is_ok_and(|raw| raw.len() == 32);
+        let threshold = usize::try_from(self.threshold).unwrap_or(usize::MAX);
+        let most = self.members.len();
+        salted && MEMBERS.contains(&most) && (*MEMBERS.start()..=most).contains(&threshold)
+    }
+
+    /// Whether every member accepted: before that the account holds and does nothing.
+    #[must_use]
+    pub fn accepted(&self) -> bool {
+        self.members.values().all(|accepted| *accepted)
+    }
+}
+
+/// What root keeps beside a joint account.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JointBook {
+    pub created_by: AccountId,
+    /// The actions its members are approving, expired ones dropped at the next approval.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<JointAction>,
+}
+
+/// An action of a joint account, and the consent of each member who approved it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JointAction {
+    /// What the account does, as its command's consent states it.
+    pub statement: crate::proof::Statement,
+    /// When the approvals stop counting (Unix seconds); every member signs it.
+    pub expires_at: u64,
+    /// The member who asked first, whose share of the list it takes; read in root's list only.
+    pub proposed_by: AccountId,
+    /// Once enough members approved it: the list keeps no place for it, whatever is taken back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settled: bool,
+    pub approvals: BTreeMap<AccountId, crate::proof::Consent>,
+}
+
+impl JointAction {
+    /// Whether it does what `other` does, whatever the nonce.
+    #[must_use]
+    pub fn is_for(&self, other: &crate::proof::Statement) -> bool {
+        self.statement.subject == other.subject
+            && self.statement.method == other.method
+            && self.statement.args == other.args
+    }
+
+    /// What marks it done (`SystemState::used_proofs`).
+    ///
+    /// # Errors
+    /// When the nonce is not base64url.
+    pub fn used(&self) -> Result<String, &'static str> {
+        crate::proof::joint_used(&self.statement)
+    }
+}
+
+/// What a command of a joint account carries as its consent.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct JointConsent {
+    pub joint: JointAction,
+    /// When the command was made (Unix seconds, the proposing node's clock, logged with it),
+    /// where its expiry is judged.
+    pub at: u64,
 }
 
 impl Account {
+    /// Whether the rule it carries is one `CreateJointAccount` takes and the one its id commits
+    /// to ([`JointRule::id`]); a person's account carries none.
+    #[must_use]
+    pub fn rule_fits(&self) -> bool {
+        (self.joint.as_ref()).is_none_or(|rule| rule.well_formed() && rule.id() == self.account_id)
+    }
+
     /// What a tenant group keeps of a member's account: what its rules read (the passkeys,
     /// which judge a member's consent, the name and when it was made) and what its backup
-    /// carries (`passkey_sites`), without what only root serves the account holder (passkey
-    /// labels and times, aliases) or judges (the deployment it signed up through). Every account a tenant holds is this view, so its replica
+    /// carries (`passkey_sites`), and who holds a joint account (`joint`), without what only
+    /// root serves the account holder (passkey labels and times, aliases) or judges (the deployment it signed up through). Every account a tenant holds is this view, so its replica
     /// of root's directory is smaller and a change to those fields costs it no sync
     /// ([`tenant_sync::root_diff`](crate::system::tenant_sync::root_diff)).
     /// Design: [Cross-family flows are recorded, and fewer](https://github.com/calimero-network/core/blob/master/docs/design/control-plane-code.md#4-cross-family-flows-are-recorded-and-fewer).
@@ -910,6 +1163,24 @@ impl Account {
             passkey_times: std::collections::BTreeMap::new(),
             passkey_sites: self.passkey_sites.clone(),
             deployment: None,
+            joint: self.joint.clone(),
+        }
+    }
+
+    /// A joint account made at `at`.
+    #[must_use]
+    pub fn joint(account_id: AccountId, name: String, at: u64, rule: JointRule) -> Self {
+        Self {
+            account_id,
+            name,
+            created_at: at,
+            passkeys: Vec::new(),
+            passkey_labels: BTreeMap::new(),
+            aliases: BTreeMap::new(),
+            passkey_times: BTreeMap::new(),
+            passkey_sites: BTreeMap::new(),
+            deployment: None,
+            joint: Some(rule),
         }
     }
 }
@@ -1046,9 +1317,16 @@ pub struct ApiKeyRecord {
     pub key_id: String,
     pub account: AccountId,
     pub label: String,
-    /// `None` = every app the account can reach.
+    /// `None` = every app the account can reach, within [`Self::package`] and [`Self::org`].
     #[serde(default)]
     pub apps: Option<Vec<AppId>>,
+    /// A package key: every instance of this package the account reaches, those made later
+    /// included, and the making of more of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+    /// A package key's organization: only the package's instances in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org: Option<OrgId>,
     /// `None` = every method, or no method on a key with [`Self::legacy_pipelines`].
     #[serde(default)]
     pub methods: Option<Vec<String>>,
@@ -1079,6 +1357,19 @@ impl ApiKeyRecord {
         })
     }
 
+    /// Whether the key's app limits go together: an organization only narrows a package, and
+    /// a package is not mixed with a list of apps or an upgrade scope.
+    ///
+    /// # Errors
+    /// They do not, so one of them would be ignored.
+    pub const fn app_limits_fit(&self) -> Result<(), &'static str> {
+        app_limits_fit(
+            self.package.is_some(),
+            self.org.is_some(),
+            self.apps.is_some() || self.upgrades.is_some(),
+        )
+    }
+
     /// Whether the key carries a pipeline scope ([`Self::legacy_pipelines`]): it reaches
     /// an app's calls of its `methods` and nothing else.
     #[must_use]
@@ -1091,6 +1382,25 @@ impl ApiKeyRecord {
     #[must_use]
     pub const fn method_scoped(&self) -> bool {
         self.methods.is_some() || self.pipeline_scoped()
+    }
+}
+
+/// [`ApiKeyRecord::app_limits_fit`], of the limits a key would have: whether it names a
+/// `package`, an `org`, and `apps` or `upgrades`.
+///
+/// # Errors
+/// The limits do not go together, so one of them would be ignored.
+pub const fn app_limits_fit(
+    package: bool,
+    org: bool,
+    apps_or_upgrades: bool,
+) -> Result<(), &'static str> {
+    match (package, org) {
+        (false, true) => Err("an API key held to an organization names its app's `package`"),
+        (true, _) if apps_or_upgrades => {
+            Err("an API key held to a `package` takes neither `apps` nor `upgrades`")
+        }
+        _ => Ok(()),
     }
 }
 
@@ -1230,6 +1540,13 @@ pub struct RefreshRecord {
     /// records without one read, write and are signed as they were.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holder: Option<String>,
+    /// The packages this session may open in the same browser without asking the passkey again
+    /// (`OpenAppSession`), as the passkey that opened it approved them. An exchange may drop
+    /// some, never add one; a session opened this way has none. Left out when empty, so records
+    /// without any read, write and are signed as they were.
+    /// Spec: [Sessions that open other apps](https://calimero-network.github.io/core/protocol/identities/#sessions-that-open-other-apps)
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub opens: std::collections::BTreeSet<String>,
 }
 
 /// A holder's proof that it uses a refresh token: `signature` (base64url, the 64-byte `r ‖ s`
@@ -1391,6 +1708,14 @@ impl Team {
             .and_then(|a| a.get("package"))
             .and_then(serde_json::Value::as_str)
     }
+
+    /// Cut every roster to the accounts in `keep`.
+    fn keep_only(&mut self, keep: &std::collections::BTreeSet<&str>) {
+        self.members.retain(|a, _| keep.contains(a.as_str()));
+        self.read_only.retain(|a| keep.contains(a.as_str()));
+        self.capabilities.retain(|a, _| keep.contains(a.as_str()));
+        self.removed.retain(|a| keep.contains(a.as_str()));
+    }
 }
 
 /// How an organization holds its apps, derived from its app teams
@@ -1469,16 +1794,24 @@ pub struct Org {
     #[serde(default = "allowed", skip_serializing_if = "is_allowed")]
     pub allow_guests: bool,
     /// Whether its instances' public links admit visitors
-    /// ([`crate::system::SystemState::public_link_admits`]); off, creating one is refused
+    /// ([`Access::admitting_link`]); off, creating one is refused
     /// and existing ones admit nobody. Set like [`Self::allow_guests`]; left out when
     /// `true` (the default).
     #[serde(default = "allowed", skip_serializing_if = "is_allowed")]
     pub allow_public_links: bool,
+    /// Whether other websites may frame its instances' pages: the organization's switch,
+    /// beside each release's marked pages and each instance's named websites
+    /// ([`AppRecord::embed_sites`]); off, every page is served with
+    /// `frame-ancestors 'self'` from the next request. Set like [`Self::allow_guests`];
+    /// left out when `true` (the default), so an organization from before reads as on
+    /// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
+    #[serde(default = "allowed", skip_serializing_if = "is_allowed")]
+    pub allow_embedding: bool,
     /// Egress off for every app of it: no outbound request leaves the cluster for any of
     /// them, whatever their releases declare, and over every outbound approval, which it
     /// also refuses to add (`SystemCmd::SetEgress`; `calimero_outbound::EGRESS_OFF`). The
     /// owner's hard guarantee that the apps' code cannot send its data out. Set by its
-    /// owner or an admin; off is instant, on again only through the consent page. Left out
+    /// owner or an admin; on again only through the consent page. Left out
     /// when `false` (egress on, the default), so an organization from before writes as it
     /// did.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1501,6 +1834,10 @@ pub struct Org {
     /// [`MAX_APPROVAL_AGE_SECS`]. Left out when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pending_upgrades: BTreeMap<AppId, PendingApproval>,
+    /// In root's mirror alone: the moves that wait in the organization, by id, and their apps
+    /// ([`crate::system::WaitingMove`]). Root deletes neither side of a move it names.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub arriving: BTreeMap<String, AppId>,
 }
 
 /// The shortest hold an update policy names ([`UpgradePolicy::hold_hours`]): Calimero's
@@ -1667,6 +2004,11 @@ pub struct PublicLink {
     /// Calls one visitor may make through it a minute, counted on each node
     /// (`api::VisitorLimits`).
     pub rate_per_minute: u32,
+    /// The largest byte body one visitor's call may carry through it; 0 (absent): none
+    /// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+    /// A link that sets it uses `visitorBodies`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub max_body_bytes: u64,
     /// Who made it: the command's actor, set where it applies.
     #[serde(default)]
     pub created_by: AccountId,
@@ -1863,10 +2205,12 @@ impl Org {
             personal: self.personal,
             allow_guests: self.allow_guests,
             allow_public_links: self.allow_public_links,
+            allow_embedding: self.allow_embedding,
             egress_off: false,
             upgrade_policy: None,
             app_upgrade_policies: BTreeMap::new(),
             pending_upgrades: BTreeMap::new(),
+            arriving: BTreeMap::new(),
         }
     }
 
@@ -1887,10 +2231,27 @@ impl Org {
             .retain(|a, _| keep.contains(a.as_str()));
         seen.all_apps.retain(|a| keep.contains(a.as_str()));
         for t in seen.teams.values_mut() {
-            t.members.retain(|a, _| keep.contains(a.as_str()));
-            t.read_only.retain(|a| keep.contains(a.as_str()));
-            t.capabilities.retain(|a, _| keep.contains(a.as_str()));
-            t.removed.retain(|a| keep.contains(a.as_str()));
+            t.keep_only(&keep);
+        }
+        seen
+    }
+
+    /// [`Self::standing_of`] `account`, with `teams` and the teams above them as it sees them:
+    /// what judges whether an app's owner is still in the app's team ([`Self::in_team`]).
+    #[must_use]
+    pub fn standing_on<'a>(&self, account: &str, teams: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut seen = self.standing_of([account]);
+        let keep = std::collections::BTreeSet::from([account]);
+        for team in teams {
+            let mut at = Some(team);
+            while let Some((id, t)) = at.and_then(|id| self.teams.get_key_value(id)) {
+                let mut cut = t.clone();
+                cut.keep_only(&keep);
+                if seen.teams.insert(id.clone(), cut).is_some() {
+                    break;
+                }
+                at = t.parent.as_deref();
+            }
         }
         seen
     }
@@ -1981,6 +2342,18 @@ impl Org {
     #[must_use]
     pub fn writes_team(&self, account: &str, team: &str) -> bool {
         self.in_team(account, team) && self.team_role(account, team) != Some(TeamRole::ReadOnly)
+    }
+
+    /// Whether `account`, who reaches this organization's `app`, may not write it: they come only
+    /// through teams they do not write. A name, or the whole organization, writes.
+    #[must_use]
+    pub fn only_reads(&self, account: &str, app: &AppRecord) -> bool {
+        let teams = app.access.teams();
+        !(teams.is_empty()
+            || account == app.owner
+            || app.access.org_wide()
+            || app.access.names(account))
+            && teams.iter().all(|t| !self.writes_team(account, t))
     }
 
     /// Whether `account` sees `team` at all (its name, members, metadata): a
@@ -2242,6 +2615,12 @@ pub enum Audience {
     OrgAdmins {
         org: OrgId,
     },
+    /// These public link visitors, by key; no account hears it. Logged only once the cluster
+    /// version brings `visitorEvents`
+    /// ([Events addressed to visitors](https://calimero-network.github.io/core/protocol/reads/#events-addressed-to-visitors)).
+    Visitors {
+        keys: Vec<String>,
+    },
 }
 
 /// One event committed with a call.
@@ -2260,6 +2639,10 @@ pub struct EventRecord {
     /// The calling account, for [`Audience::Caller`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller: Option<AccountId>,
+    /// The calling visitor's key, for [`Audience::Caller`] when a public link visitor ran the
+    /// call; set only once the cluster version brings `visitorEvents`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visitor: Option<String>,
 }
 
 /// For an `Option<Option<T>>` field: absent is `None`, `null` is `Some(None)`

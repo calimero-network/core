@@ -250,6 +250,7 @@ pub struct OrgSettingsSet {
     pub org: OrgId,
     pub allow_guests: bool,
     pub allow_public_links: bool,
+    pub allow_embedding: bool,
 }
 
 // This area's refusals. Each is `400 REJECTED`, the kind the bare message it
@@ -266,6 +267,11 @@ const ONLY_OWNER_DELETES_ORG: Rejection = Rejection::new(
 const OWNS_A_DEPLOYMENT: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "the organization owns a deployment; delete it first",
+);
+/// An organization's delete while an app is moving into it or out of it.
+pub const AN_APP_MOVES: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "an app is moving into or out of the organization; the move ends by itself within a minute, then delete it again. If it lasts, the cluster cannot reach the other organization of the move: try again once it can",
 );
 /// An organization's delete while it governs a package.
 const GOVERNS_A_PACKAGE: Rejection = Rejection::new(
@@ -390,15 +396,17 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             role,
             actor,
             consent,
-            ..
-        } => org_consent(
-            proofs,
-            actor,
-            consent,
-            org,
-            "__set_org_role",
-            &json!({ "account": account, "role": role }),
-        ),
+            member,
+        } => {
+            // Its own tenant may not hold the account yet: `member` says what it is, and the
+            // consent must say the same.
+            let joint = match proofs.s.accounts.records.get(account) {
+                Some(held) => held.joint.is_some(),
+                None => member.as_ref().is_some_and(|m| m.joint.is_some()),
+            };
+            let stated = joint::role_args(account, *role, joint);
+            org_consent(proofs, actor, consent, org, "__set_org_role", &stated)
+        }
         SystemCmd::RemoveOrgMember {
             org,
             account,
@@ -788,6 +796,14 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             if *m.role != crate::system::shard::ShardId::Root {
                 return Err("founding voters are recorded only on root".into());
             }
+            // Only registered nodes found a group, and only one that is in use.
+            let gone = |id: &u64| !m.state.fleet.nodes.contains_key(id);
+            if m.state
+                .cluster_brings(super::cluster_version::Feature::RepeatedRemovals)
+                && (voters.iter().any(gone) || !m.state.is_family_group(group))
+            {
+                return Ok(Value::Null);
+            }
             if !m.state.formed_groups.contains(&group) && !voters.is_empty() {
                 let _first = m.state.founding.entry(group).or_insert(voters);
             }
@@ -837,9 +853,16 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             org,
             invites,
             used_proofs,
+            operator_time,
         } => {
             if *m.role == crate::system::shard::ShardId::Root {
                 return Err("a tenant's records are restored only on its tenant group".into());
+            }
+            // A founding writes it before the seed: none changes an organization that is there.
+            if state.cluster_brings(super::cluster_version::Feature::OperatorStatements)
+                && state.orgs.records.contains_key(&org)
+            {
+                return Err("a tenant's records are restored only before it is seeded".into());
             }
             for (key, invite) in invites.into_iter().filter(|(_, i)| i.org == org) {
                 let _kept = state.orgs.invites.entry(key).or_insert(invite);
@@ -847,6 +870,7 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             state
                 .used_proofs
                 .extend(used_proofs.into_iter().map(|p| (p, None)));
+            *state.operator_time = operator_time.max(*state.operator_time);
             Ok(Value::Null)
         }
         SystemCmd::SeedTenant {
@@ -854,12 +878,16 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             members,
             app_groups_from,
             apps,
+            moved_in,
         } => {
             // The tenant's app groups count up from its own block; a re-seed
             // never moves the counter back.
             *state.apps.next_group = state.apps.next_group.max(app_groups_from);
             if !state.orgs.records.contains_key(&org.org_id) {
                 for app in apps.into_iter().filter(|a| a.org == org.org_id) {
+                    if let Some(by) = moved_in.get(&app.app_id) {
+                        let _by = (state.apps.moved_in).insert(app.app_id.clone(), by.clone());
+                    }
                     let _kept = state.apps.records.entry(app.app_id.clone()).or_insert(app);
                 }
             }
@@ -908,11 +936,7 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             // itself is authorized by the actor's consent
             // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
             if let Some(member) = member.filter(|m| m.account_id == account) {
-                let _kept = state
-                    .accounts
-                    .records
-                    .entry(account.clone())
-                    .or_insert_with(|| member.tenant_view());
+                state.hold_account(member.tenant_view());
             }
             set_org_role(state, &org, account, role, &actor)
         }
@@ -1002,11 +1026,7 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
             if let Some(redeemer) = redeemer {
                 if redeemer.account_id == account {
-                    let _kept = state
-                        .accounts
-                        .records
-                        .entry(account.clone())
-                        .or_insert_with(|| redeemer.tenant_view());
+                    state.hold_account(redeemer.tenant_view());
                 }
             }
             check_known_account(state, &account)?;
@@ -1133,10 +1153,7 @@ fn note_group_voters(
         return Err(format!("a group's voters number 1 to {}", super::MAX_GROUP_VOTERS).into());
     }
     let s = &mut *m.state;
-    let known = s.formed_groups.contains(&group)
-        && (shard::is_session_group(group)
-            || (shard::is_tenant_group(group) && s.tenant_groups.values().any(|g| *g == group)));
-    if !known {
+    if !s.formed_groups.contains(&group) || !s.is_family_group(group) {
         return Err("no such formed tenant or session group".into());
     }
     if s.group_voters.get(&group) != Some(&voters) {
@@ -1154,11 +1171,7 @@ fn seed_tenant(
 ) -> Result<Value, Rejection> {
     let _kept = state.orgs.records.entry(org.org_id.clone()).or_insert(org);
     for account in members {
-        let _kept = state
-            .accounts
-            .records
-            .entry(account.account_id.clone())
-            .or_insert_with(|| account.tenant_view());
+        state.hold_account(account.tenant_view());
     }
     Ok(Value::Null)
 }
@@ -1323,6 +1336,13 @@ fn delete_org(
     if state.deployments.records.values().any(|d| d.owner == owner) {
         return Err(OWNS_A_DEPLOYMENT);
     }
+    // The app may be let go at any moment: it would belong to nobody.
+    let ours = |app: &AppId| state.apps.records.get(app).is_some_and(|a| a.org == org);
+    let others = state.orgs.records.values();
+    let leaves = others.flat_map(|o| o.arriving.values()).any(ours);
+    if leaves || !organization.arriving.is_empty() {
+        return Err(AN_APP_MOVES);
+    }
     let governs = |p: &PackageRecord| {
         p.governing_org.as_deref() == Some(org)
             || state
@@ -1379,6 +1399,7 @@ fn delete_org(
         .collect();
     for app_id in &apps {
         state.remove_app(app_id);
+        let _came = state.apps.moved_in.remove(app_id);
     }
     state.forget_operator_grants(&Grantee::Org(org.to_owned()));
     Ok(json!(OrgDeleted { apps }))
@@ -1500,7 +1521,7 @@ fn set_org_role(
     actor: &str,
 ) -> Result<Value, Rejection> {
     let known = state.accounts.records.contains_key(&account);
-    let organization = state.orgs.records.get_mut(org).ok_or(NO_SUCH_ORG)?;
+    let organization = state.orgs.records.get(org).ok_or(NO_SUCH_ORG)?;
     let actor_role = organization.role(actor).ok_or(NOT_A_MEMBER)?;
     let current = organization.role(&account);
     if actor_role < OrgRole::Admin {
@@ -1512,14 +1533,23 @@ fn set_org_role(
     if !known {
         return Err(UNKNOWN_ACCOUNT);
     }
+    joint::check_org_role(state, organization, (&account, role), actor)?;
+    // An admin would upgrade alone what a joint owner upgrades together.
+    let before = if state.is_joint(&account) {
+        OrgRole::Member
+    } else {
+        OrgRole::Admin
+    };
+    let organization = state.orgs.records.get_mut(org).ok_or(NO_SUCH_ORG)?;
     if role == OrgRole::Owner {
         for member_role in organization.members.values_mut() {
             if *member_role == OrgRole::Owner {
-                *member_role = OrgRole::Admin;
+                *member_role = before;
             }
         }
     }
     let _prev = organization.members.insert(account, role);
+    super::recovery::forget_joint_backup_key(state, org);
     Ok(Value::Null)
 }
 
@@ -1651,13 +1681,22 @@ fn set_team_member(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rej
         // SAFETY: `apply` sends only a `SetTeamMember` here.
         unreachable!("set_team_member applies a SetTeamMember")
     };
+    let readers_stay = state.readers_stay();
     let organization = state.orgs.records.get_mut(&org).ok_or(NO_SUCH_ORG)?;
     let role = role.unwrap_or(if lead {
         TeamRole::Lead
     } else {
         TeamRole::Member
     });
-    set_team_row(organization, &team, &account, role, capabilities, &actor)?;
+    set_team_row(
+        organization,
+        &team,
+        &account,
+        role,
+        capabilities,
+        &actor,
+        readers_stay,
+    )?;
     Ok(Value::Null)
 }
 
@@ -1672,11 +1711,20 @@ fn set_team_members(
     actor: &str,
 ) -> Result<Value, Rejection> {
     check_team_batch(teams.iter().map(|row| row.team.as_str()))?;
+    let readers_stay = state.readers_stay();
     let organization = state.orgs.records.get_mut(org).ok_or(NO_SUCH_ORG)?;
     let mut next = organization.clone();
     for row in teams {
         let role = row.role.unwrap_or(TeamRole::Member);
-        set_team_row(&mut next, &row.team, account, role, row.capabilities, actor)?;
+        set_team_row(
+            &mut next,
+            &row.team,
+            account,
+            role,
+            row.capabilities,
+            actor,
+            readers_stay,
+        )?;
     }
     *organization = next;
     Ok(Value::Null)
@@ -2139,9 +2187,13 @@ fn set_org_settings(
     if let Some(allow) = settings.allow_public_links {
         organization.allow_public_links = allow;
     }
+    if let Some(allow) = settings.allow_embedding {
+        organization.allow_embedding = allow;
+    }
     Ok(json!(OrgSettingsSet {
         allow_guests: organization.allow_guests,
         allow_public_links: organization.allow_public_links,
+        allow_embedding: organization.allow_embedding,
         org: org.to_owned(),
     }))
 }
@@ -2189,10 +2241,12 @@ pub(super) fn new_org(
         personal: false,
         allow_guests: true,
         allow_public_links: true,
+        allow_embedding: true,
         egress_off: false,
         upgrade_policy: None,
         app_upgrade_policies: BTreeMap::new(),
         pending_upgrades: BTreeMap::new(),
+        arriving: BTreeMap::new(),
     }
 }
 

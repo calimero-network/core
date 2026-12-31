@@ -138,6 +138,7 @@ pub fn effect_of(cmd: &SystemCmd) -> SysEffect {
     match cmd {
         C::CreateRefresh { .. }
         | C::UseRefresh { .. }
+        | C::OpenAppSession { .. }
         | C::SetSignCount { .. }
         | C::SetPasskeyLabel { .. }
         | C::AcquireRun { .. }
@@ -152,13 +153,29 @@ pub fn effect_of(cmd: &SystemCmd) -> SysEffect {
         | C::RevokeInvite { .. }
         | C::CreateAppInvite { .. }
         | C::CreatePublicLink { .. }
+        // What a link's visitors may send: read by the body route alone, never a view.
+        | C::SetPublicLinkBodies { .. }
+        // The websites that may frame an instance's pages: read by the frontend host alone,
+        // never a view.
+        | C::SetEmbedSites { .. }
         | C::SetAccountRecoveryKey { .. }
         | C::RemoveAccountRecoveryKey { .. }
         | C::StartAccountRecovery { .. }
         | C::CancelAccountRecovery { .. }
         | C::CancelAccountChange { .. }
+        // A joint account nobody signs in to reaches nothing yet.
+        | C::CreateJointAccount { .. }
+        | C::AcceptJointAccount { .. }
+        | C::ApproveJointAction { .. }
+        // Only that an export's approvals are used.
+        | C::SpendJointExport { .. }
+        | C::WithdrawJointApproval { .. }
         | C::PutSession { .. }
+        | C::MoveSession { .. }
         | C::NoteSignIn { .. }
+        | C::SetJointAccounts { .. }
+        // Where a frontend is served, which no app reads.
+        | C::SetAppNames { .. }
         // Routing and group topology: where records live, not what they say.
         | C::BindInvite { .. }
         | C::UnbindInvite { .. }
@@ -172,6 +189,9 @@ pub fn effect_of(cmd: &SystemCmd) -> SysEffect {
         | C::RevokeOperatorSecret { .. }
         // What runs spent with a limited secret: read by the outbound gate, never a view.
         | C::NoteOperatorSecretUse { .. }
+        | C::ReportDifference { .. }
+        | C::NoteAgreement { .. }
+        | C::DecideDifference { .. }
         // Who may sign up through a deployment: read by sign-up alone, never a view.
         | C::SetDeploymentSignUp { .. } => SysEffect::Quiet,
         C::RevokeSession { .. }

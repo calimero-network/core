@@ -10,21 +10,25 @@ use std::time::Duration;
 use calimero_client::types::{AppCreateRequest, OrgRole, TeamJoin, ViewsRequestConsistency};
 use calimero_client::{Client, Policy, Request};
 use calimero_identity::testing::SoftAuthenticator;
-use common::{home_org, signed_up, typed, wire, Cluster, ORIGIN};
+use common::{cut_log, home_org, signed_up, typed, wire, Cluster, ORIGIN};
 use futures_util::StreamExt;
 use reqwest::Method;
 use serde_json::{json, Value};
 
 mod access;
+mod attempts;
 mod calls;
+mod catching_up;
 mod events;
 mod fuel_cap;
+mod joining;
 mod limits;
 mod orgs;
 mod outbound;
 mod refusals;
 mod release_access;
 mod replication;
+mod restored_secrets;
 mod secrets;
 mod timers;
 mod unique_ids;
@@ -230,7 +234,7 @@ async fn hosted_on(
     crate::harness::poll::found(
         crate::harness::poll::EVENTUALLY,
         &format!("node {i} hosts {app}"),
-        || c.nodes[i].as_ref().unwrap().node.hosted(app),
+        || c.nodes[i].as_ref().unwrap().node.hosted_even_empty(app),
     )
     .await
 }
@@ -415,6 +419,7 @@ pub(crate) fn mpk_bound_for(
         services: None,
         files,
         bytes,
+        visitors: None,
         recipes: Vec::new(),
         signature: None,
     };

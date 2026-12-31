@@ -36,6 +36,10 @@ pub trait Store {
     /// The cursor type [`Store::range`] opens.
     type Range: RangeCursor;
 
+    /// The longest key a table or collection builds on this store: a longer one is
+    /// [`StorageError::KeyTooLong`], in a read too. The host's unless the store says otherwise.
+    const KEY_LIMIT: usize = MAX_SDK_KEY_BYTES;
+
     /// The value at `k`.
     fn get(&self, k: &[u8]) -> Option<Vec<u8>>;
     /// Set `k` to `v`. A write past the run's limits is [`StorageError::RunLimit`] and
@@ -52,10 +56,15 @@ pub trait Store {
 
 /// Refuse a key over [`MAX_SDK_KEY_BYTES`], with a clear error before the host call.
 pub fn check_key(key: &[u8]) -> Result<(), StorageError> {
-    if key.len() > MAX_SDK_KEY_BYTES {
+    check_key_within(key, MAX_SDK_KEY_BYTES)
+}
+
+/// Refuse a key over `max` bytes, a store's [`Store::KEY_LIMIT`].
+pub(crate) fn check_key_within(key: &[u8], max: usize) -> Result<(), StorageError> {
+    if key.len() > max {
         return Err(StorageError::KeyTooLong {
             len: key.len(),
-            max: MAX_SDK_KEY_BYTES,
+            max,
         });
     }
     Ok(())

@@ -9,7 +9,7 @@
 //! Crate guide: [`crates/client/AGENTS.md`](https://github.com/calimero-network/core/blob/master/crates/client/AGENTS.md).
 
 use calimero_identity::{Assertion, Registration};
-use futures_util::Stream;
+use futures_util::{Stream, StreamExt};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -18,6 +18,8 @@ mod app_export;
 pub mod attest;
 mod files;
 mod generated;
+mod jcs;
+mod joint;
 pub mod pages;
 pub mod receipt;
 pub mod recovery;
@@ -33,8 +35,11 @@ pub use attest::{AttestationDoc, HttpAttestor, Measurements, Policy};
 /// batches and uploads are sized by bytes, not copied from the docs
 /// ([Limits](https://calimero-network.github.io/core/protocol/limits/)).
 pub use calimero_primitives::limits;
+pub use calimero_sealed::file::ExportManifest;
+pub use calimero_tee_release::CONNECT_TIMEOUT;
 pub use files::ExportedFile;
 pub use generated::{routes, types};
+pub use joint::{Joint, JointExport};
 pub use route::OperatorSigner;
 pub use transport::{Body, Credential, Request, Transport};
 use types::ReplicaAttestation;
@@ -90,6 +95,22 @@ fn why(code: &str, details: &Value) -> String {
     }
 }
 
+/// What only a test may ask of this client.
+#[cfg(feature = "testing")]
+pub mod testing {
+    use std::future::IntoFuture;
+
+    tokio::task_local! {
+        pub(crate) static ONCE: ();
+    }
+
+    /// Sends `request` once: a test of a refusal sees the node's first answer, where the client
+    /// would send a retry-safe route again for about 9 s.
+    pub async fn once<R: IntoFuture>(request: R) -> R::Output {
+        ONCE.scope((), request.into_future()).await
+    }
+}
+
 /// How often a retry-safe route (`client.apps().call(..)`) is sent again
 /// while the node is unavailable, and how long it waits first: 200 ms,
 /// doubling, at most 2 s (about 9 s in all, past a leader election).
@@ -125,6 +146,10 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<T>>,
 {
+    #[cfg(feature = "testing")]
+    if testing::ONCE.try_with(|()| ()).is_ok() {
+        return attempt().await;
+    }
     let (mut wait, mut capped) = (CALL_RETRY_FIRST, 0);
     for _ in 0..CALL_RETRIES {
         match attempt().await {
@@ -457,7 +482,7 @@ impl Client {
         passkey: &mut dyn Passkey,
         origin: Option<&str>,
     ) -> Result<Session> {
-        let begin = self.auth().login_begin(origin, None, None).await?;
+        let begin = self.auth().login_begin(origin, None, None, None).await?;
         let challenge =
             calimero_identity::from_b64url(begin.options["challenge"].as_str().unwrap_or_default())
                 .map_err(|e| eyre::eyre!("{e}"))?;
@@ -566,6 +591,23 @@ impl Client {
         );
         self.transport.events(req).await
     }
+}
+
+/// The first `limit` events of [`Client::events`]. The node's `events-reset` frame passes through
+/// and takes no place: counted, a reader of one event at a time behind the ring gets no event.
+pub fn take_events(
+    stream: impl Stream<Item = (String, String, Value)>,
+    limit: usize,
+) -> impl Stream<Item = (String, String, Value)> {
+    futures_util::stream::unfold((Box::pin(stream), limit), |(mut stream, left)| async move {
+        if left == 0 {
+            return None;
+        }
+        let frame = stream.next().await?;
+        // An app's own event always has an id, whatever its name.
+        let reset = frame.0.is_empty() && frame.1 == "events-reset";
+        Some((frame, (stream, left - usize::from(!reset))))
+    })
 }
 
 /// One URL path segment: everything but unreserved characters escaped, so an
@@ -768,6 +810,31 @@ mod retry_tests {
         .await;
         assert!(matches!(out, Err(Error::Api { status: 503, .. })));
         assert_eq!(*sent.lock().unwrap(), CALL_RETRIES + 1);
+    }
+}
+
+#[cfg(test)]
+mod take_events_tests {
+    use futures_util::StreamExt;
+    use serde_json::Value;
+
+    use super::take_events;
+
+    async fn taken(frames: &[(&str, &str)], limit: usize) -> Vec<String> {
+        let frame = |(id, kind): &(&str, &str)| ((*id).to_owned(), (*kind).to_owned(), Value::Null);
+        // Never ends, as a live stream: what is taken must not wait for one more frame.
+        let live = futures_util::stream::iter(frames.iter().map(frame).collect::<Vec<_>>())
+            .chain(futures_util::stream::pending());
+        take_events(live, limit).map(|(id, ..)| id).collect().await
+    }
+
+    #[tokio::test]
+    async fn only_the_nodes_reset_takes_no_place_of_the_limit() {
+        let frames = [("", "events-reset"), ("7:0", "Set"), ("8:0", "Set")];
+        assert_eq!(taken(&frames, 1).await, ["", "7:0"]);
+        assert_eq!(taken(&frames, 0).await, [""; 0]);
+        let apps_own = [("7:0", "events-reset"), ("8:0", "Set")];
+        assert_eq!(taken(&apps_own, 1).await, ["7:0"]);
     }
 }
 

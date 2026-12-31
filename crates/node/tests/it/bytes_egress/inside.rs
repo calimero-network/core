@@ -3,6 +3,8 @@
 
 use calimero_identity::testing::SoftAuthenticator;
 
+use calimero_client::testing::once;
+
 use super::*;
 
 const SITE: &str = "https://flags.acme.example";
@@ -66,9 +68,8 @@ async fn a_site_session_streams_with_no_declaration_and_no_switch() {
     assert!(log(&w).await.is_empty(), "an insider is not logged");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_guest_of_the_old_organization_is_refused_at_the_gate_of_a_moved_app() {
-    let mut w = open_inside(true).await;
+async fn a_guest_of_the_old_organization_is_refused_at_the_gate_of_a_moved_app_in(lag: Lag) {
+    let mut w = open_inside_with(true, |cfg| lag.configure(cfg)).await;
     let (gus, _pk, gus_id) = guest(&mut w, "gus").await;
     with_grants(&mut w, json!([{ "kind": "account", "account": gus_id }])).await;
     assert_eq!(stream(&w, &gus).await.unwrap(), file_bytes(), "inside");
@@ -79,20 +80,28 @@ async fn a_guest_of_the_old_organization_is_refused_at_the_gate_of_a_moved_app()
         .await
         .map(wire)
         .unwrap()["orgId"]);
-    hold_mirrors(&w.c, true);
-    let _moved = w
-        .alice
-        .apps()
-        .app_move(&w.app, &target, Some(false), Some(&mut w.alice_pk))
-        .await
-        .unwrap();
+    let moving = lagging(&mut w, &target, lag).await;
     let e = stream(&w, &gus).await.unwrap_err();
-    assert_eq!(code(&e), (404, "NOT_FOUND".to_owned()), "{e}");
-    assert!(
-        e.to_string().contains("no such app"),
-        "refused at the gate: {e}"
-    );
-    hold_mirrors(&w.c, false);
+    if lag == Lag::Landed {
+        assert_eq!(code(&e), (404, "NOT_FOUND".to_owned()), "{e}");
+        assert!(
+            e.to_string().contains("no such app"),
+            "refused at the gate: {e}"
+        );
+    } else {
+        assert_eq!(code(&e).0, 503, "{e}");
+    }
+    moving.ends().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_guest_of_the_old_organization_is_refused_at_the_gate_of_a_moved_app() {
+    a_guest_of_the_old_organization_is_refused_at_the_gate_of_a_moved_app_in(Lag::Landed).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_guest_of_the_old_organization_is_refused_at_the_gate_of_a_moved_app_while_it_moves() {
+    a_guest_of_the_old_organization_is_refused_at_the_gate_of_a_moved_app_in(Lag::LetGo).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -108,7 +117,12 @@ async fn a_guest_taken_off_the_list_is_outside_before_roots_mirror_has_it() {
         .access(&w.app, typed(json!([])))
         .await
         .unwrap();
-    not_found(stream(&w, &gus).await, "taken off, mirror behind");
+    let e = stream(&w, &gus).await.unwrap_err();
+    assert_eq!(code(&e), (404, "NOT_FOUND".to_owned()), "{e}");
+    assert!(
+        e.to_string().contains("no such app"),
+        "refused at the gate: {e}"
+    );
     hold_mirrors(&w.c, false);
 }
 
@@ -139,7 +153,7 @@ async fn a_node_behind_on_root_does_not_judge_a_guest_inside() {
     let dir = w.c.configs[behind].data_dir.clone();
     calimero_log::testing::hold_apply(&dir, calimero_node::node::SYSTEM_GROUP);
     let _other = w.alice.orgs().create("Other", None, None).await.unwrap();
-    let got = stream(&w, &client).await;
+    let got = once(stream(&w, &client)).await;
     calimero_log::testing::release_apply(&dir, calimero_node::node::SYSTEM_GROUP);
     let e = got.expect_err("a stream on a node behind on root");
     assert_eq!(code(&e), (503, "UNAVAILABLE".to_owned()), "{e}");
@@ -151,7 +165,14 @@ async fn a_link_visitor_still_needs_the_declaration_and_the_switch() {
     let made = w
         .alice
         .apps()
-        .public_link_create(&w.app, Some("Link"), None, Some(60), Some(&mut w.alice_pk))
+        .public_link_create(
+            &w.app,
+            Some("Link"),
+            None,
+            Some(60),
+            None,
+            Some(&mut w.alice_pk),
+        )
         .await
         .map(wire)
         .unwrap();
@@ -176,7 +197,7 @@ async fn a_link_visitor_still_needs_the_declaration_and_the_switch() {
 
 async fn allow_guests(w: &mut World, allow: bool) {
     let _ok = (w.alice.orgs())
-        .settings(&w.org, Some(allow), None, Some(&mut w.alice_pk))
+        .settings(&w.org, Some(allow), None, None, Some(&mut w.alice_pk))
         .await
         .unwrap();
 }

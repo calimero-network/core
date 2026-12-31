@@ -31,7 +31,9 @@ fn open(dir: &std::path::Path) -> eyre::Result<Arc<Engine>> {
         election_max_ms: 300,
         snapshot_every: 1000,
         snapshot_scale_bytes: None,
+        log_budget: Default::default(),
         memory: Default::default(),
+        ordered_tags: &[],
     };
     Engine::open(1, dir, &KEY, Arc::new(Nowhere), config)
 }

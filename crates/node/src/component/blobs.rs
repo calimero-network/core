@@ -368,6 +368,8 @@ pub struct BlobTable {
     /// The segments the files list, by hash, to how many times they are listed (a file is named
     /// by its content, so files may share a segment): rebuilt from the records on load.
     segments: HashMap<String, usize>,
+    /// The segments the entry being applied lists and no file did before it.
+    pub newly_listed: Vec<String>,
     /// Counts the changes a view can see through `files.info` (a file made or forgotten, or
     /// its size, type or hash changed; not its reference count): live views that read a
     /// file's metadata run again when it moves.
@@ -433,7 +435,11 @@ impl BlobTable {
 
     fn index_segments(&mut self, record: &BlobRecord) {
         for hash in &record.file.segments {
-            *self.segments.entry(hash.clone()).or_default() += 1;
+            let listed = self.segments.entry(hash.clone()).or_default();
+            *listed += 1;
+            if *listed == 1 {
+                self.newly_listed.push(hash.clone());
+            }
         }
     }
 
@@ -818,8 +824,13 @@ impl BlobTable {
         if visible {
             self.visible_changes = self.visible_changes.wrapping_add(1);
         }
-        self.unindex_segments(&id);
-        self.index_segments(&record);
+        // A change of the references alone lists nothing new.
+        let relisted =
+            (self.records.get(&id)).is_none_or(|p| p.file.segments != record.file.segments);
+        if relisted {
+            self.unindex_segments(&id);
+            self.index_segments(&record);
+        }
         track(&mut self.unreferenced, self.records.get(&id), Some(&record));
         let _prev = Arc::make_mut(&mut self.records).insert(id, record);
     }
@@ -937,19 +948,22 @@ fn log_key(prefix: &[u8], seq: u64) -> Vec<u8> {
     key
 }
 
-/// The reference counts `diff` moves on `kv`, a key written twice counted from its last value.
+/// The reference counts `diff` moves on the values `held`, a key written twice counted from its
+/// last value.
 #[must_use]
-pub fn diff_deltas(kv: &super::Kv, diff: &[crate::app::Write]) -> BTreeMap<[u8; 32], i64> {
+pub fn diff_deltas(
+    held: impl Fn(&[u8]) -> Option<Vec<u8>>,
+    diff: &[crate::app::Write],
+) -> BTreeMap<[u8; 32], i64> {
     let mut deltas = BTreeMap::new();
     let mut latest: BTreeMap<&[u8], Option<&[u8]>> = BTreeMap::new();
     for w in diff {
         let key = w.key.0.as_slice();
-        let prev = latest
-            .get(key)
-            .copied()
-            .unwrap_or_else(|| kv.get(key).map(Vec::as_slice));
         let new = w.value.as_ref().map(|v| v.0.as_slice());
-        ref_deltas(&mut deltas, prev, new);
+        match latest.get(key) {
+            Some(prev) => ref_deltas(&mut deltas, *prev, new),
+            None => ref_deltas(&mut deltas, held(key).as_deref(), new),
+        }
         let _old = latest.insert(key, new);
     }
     deltas

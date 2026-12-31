@@ -13,13 +13,14 @@ use reqwest::Method;
 use serde_json::json;
 
 use crate::common::egress::{
-    file_bytes, hold_mirrors, join, on_own_page, open, open_with, s, set, set_role, PACKAGE,
-    SHORT_READ_WAIT,
+    file_bytes, hold_mirrors, join, lagging, on_own_page, open, open_with, s, set, set_role, Lag,
+    PACKAGE, SHORT_READ_WAIT,
 };
 use crate::common::{code, operator_sign, signed_up, stream, typed, wire, Cluster, UploadBytes};
 
 mod access;
 mod contents;
+mod level;
 mod limits;
 mod log;
 mod step_up;
@@ -65,6 +66,15 @@ async fn export_whole(
         .await
 }
 
+/// `resp`, which has `status`; else the test fails with its body.
+async fn answered(resp: reqwest::Response, status: u16) -> reqwest::Response {
+    let got = resp.status().as_u16();
+    if got != status {
+        panic!("{got}, not {status}: {}", resp.text().await.unwrap());
+    }
+    resp
+}
+
 /// The `confirm` of `pk` over the step-up `client` is asked for the whole export at `path`.
 async fn step_up(client: &Client, pk: &mut SoftAuthenticator, path: &str) -> serde_json::Value {
     step_up_for(client, pk, path, json!({})).await
@@ -82,8 +92,7 @@ async fn step_up_for(
         .send(Request::new(Method::POST, path.to_owned()).json(body))
         .await
         .unwrap();
-    assert_eq!(asked.status().as_u16(), 412);
-    let body: serde_json::Value = asked.json().await.unwrap();
+    let body: serde_json::Value = answered(asked, 412).await.json().await.unwrap();
     let details = &body["details"];
     let challenge = calimero_identity::from_b64url(details["challenge"].as_str().unwrap()).unwrap();
     json!({ "challengeId": details["challengeId"], "assertion": pk.assert(&challenge) })
@@ -93,9 +102,7 @@ async fn step_up_for(
 async fn hold_whole(client: &Client, pk: &mut SoftAuthenticator, path: &str) -> reqwest::Response {
     let confirm = step_up(client, pk, path).await;
     let req = Request::new(Method::POST, path.to_owned()).json(json!({ "confirm": confirm }));
-    let held = client.transport().send(req).await.unwrap();
-    assert_eq!(held.status().as_u16(), 200);
-    held
+    answered(client.transport().send(req).await.unwrap(), 200).await
 }
 
 /// Sets the cluster's export stream caps through node 1 and waits until every node holds them.

@@ -48,11 +48,11 @@ async fn judged(
     account: &str,
     deployment: Option<&str>,
     also: &[&Deployer],
-) -> std::collections::BTreeMap<crate::types::OrgId, crate::types::Org> {
-    crate::system::SystemState::judged_orgs(
-        node.deployment_standings(&[account], deployment, also)
-            .await,
-    )
+) -> Result<std::collections::BTreeMap<crate::types::OrgId, crate::types::Org>, ApiError> {
+    let standings = node
+        .deployment_standings(&[account], deployment, also)
+        .await?;
+    Ok(crate::system::SystemState::judged_orgs(standings))
 }
 
 /// Refused `403` once the cluster's owner grants its deployers: the
@@ -74,7 +74,7 @@ async fn owner_granting(node: &Node, headers: &HeaderMap) -> Result<Principal, A
     let p = holder(node, headers).await?;
     let account = p.account()?;
     crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
-    let judged = judged(node, &account, None, &[]).await;
+    let judged = judged(node, &account, None, &[]).await?;
     node.sys(|s| match s.deployers_owner() {
         None => Err(ApiError::forbidden(
             "this cluster's operator grants its deployers",
@@ -235,7 +235,7 @@ async fn deployer_grant(
     )
     .await?;
     let actor = p.account()?;
-    let standings = node.deployment_standings(&[&actor], None, &[]).await;
+    let standings = node.deployment_standings(&[&actor], None, &[]).await?;
     Ok(Json(
         node.sys_write(&SystemCmd::GrantDeployer {
             deployer: body.deployer,
@@ -270,7 +270,7 @@ async fn deployer_revoke(
     )
     .await?;
     let actor = p.account()?;
-    let standings = node.deployment_standings(&[&actor], None, &[]).await;
+    let standings = node.deployment_standings(&[&actor], None, &[]).await?;
     Ok(Json(
         node.sys_write(&SystemCmd::RevokeDeployer {
             deployer,
@@ -296,10 +296,11 @@ async fn deployer_list(
     let (limit, after) = (q.limit()?, q.after()?);
     if operator(&node, &headers).is_err() {
         let p = signed_in(&node, &headers).await?;
+        p.unbound()?;
         p.beyond_instance(&node)?;
         let account = p.account()?;
         let _caught_up = node.sys_fresh_from(p.sys_index).await;
-        let judged = judged(&node, &account, None, &[]).await;
+        let judged = judged(&node, &account, None, &[]).await?;
         let owner = node.sys(|s| {
             s.deployments
                 .cluster_owner
@@ -379,7 +380,7 @@ async fn managed_deployment(node: &Node, p: &Principal, id: &str) -> Result<Depl
     let account = p.account()?;
     let account = account.as_str();
     crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
-    let judged = judged(node, account, Some(id), &[]).await;
+    let judged = judged(node, account, Some(id), &[]).await?;
     node.sys(|s| {
         let d = s
             .deployments
@@ -686,7 +687,7 @@ async fn deployment_create(
     crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     let standings = node
         .deployment_standings(&[&account], None, &[&body.owner])
-        .await;
+        .await?;
     let judged = crate::system::SystemState::judged_orgs(standings.clone());
     if !node.sys(|s| s.acts_for_with(&body.owner, &account, &judged)) {
         return Err(ApiError::forbidden(
@@ -759,7 +760,9 @@ async fn deployment_offer(
     )
     .await?;
     let serving = node.release_org_view(&body.package).into_values().collect();
-    let standings = node.deployment_standings(&[&account], Some(&id), &[]).await;
+    let standings = node
+        .deployment_standings(&[&account], Some(&id), &[])
+        .await?;
     Ok(Json(
         node.sys_write(&SystemCmd::OfferApp {
             deployment: id,
@@ -801,7 +804,9 @@ async fn deployment_withdraw(
         confirm,
     )
     .await?;
-    let standings = node.deployment_standings(&[&account], Some(&id), &[]).await;
+    let standings = node
+        .deployment_standings(&[&account], Some(&id), &[])
+        .await?;
     Ok(Json(
         node.sys_write(&SystemCmd::WithdrawApp {
             deployment: id,
@@ -835,7 +840,9 @@ async fn deployment_delete(
         confirm,
     )
     .await?;
-    let standings = node.deployment_standings(&[&account], Some(&id), &[]).await;
+    let standings = node
+        .deployment_standings(&[&account], Some(&id), &[])
+        .await?;
     Ok(Json(
         node.sys_write(&SystemCmd::DeleteDeployment {
             deployment: id,
@@ -859,7 +866,9 @@ async fn deployment_transfer_offer(
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     let d = managed_deployment(&node, &p, &id).await?;
-    let standings = node.deployment_standings(&[&account], Some(&id), &[]).await;
+    let standings = node
+        .deployment_standings(&[&account], Some(&id), &[])
+        .await?;
     let judged = crate::system::SystemState::judged_orgs(standings.clone());
     if !node.sys(|s| s.hands_over_with(&d.owner, &account, &judged)) {
         return Err(crate::node::rejected(crate::system::NOT_HANDING_OVER));
@@ -914,7 +923,7 @@ async fn deployment_transfer_accept(
     let at = command_time(&node);
     let standings = node
         .deployment_standings(&[&account], Some(&id), &[&body.to])
-        .await;
+        .await?;
     let judged = crate::system::SystemState::judged_orgs(standings.clone());
     let offered_at = node.sys(|s| {
         let d = s
@@ -985,7 +994,9 @@ async fn deployment_transfer_cancel(
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
-    let standings = node.deployment_standings(&[&account], Some(&id), &[]).await;
+    let standings = node
+        .deployment_standings(&[&account], Some(&id), &[])
+        .await?;
     let judged = crate::system::SystemState::judged_orgs(standings.clone());
     node.sys(|s| {
         let d = s
@@ -1061,7 +1072,7 @@ async fn deployment_list(
         .collect();
     let judged = crate::system::SystemState::judged_orgs(
         node.deployment_standings(&accounts, None, &owners.iter().collect::<Vec<_>>())
-            .await,
+            .await?,
     );
     let (deployments, offered) = node.sys(|s| {
         let managed = s
@@ -1107,7 +1118,7 @@ async fn deployment_get(
     State(node): State<Arc<Node>>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<PublicDeployment>> {
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     node.sys(|s| {
         let d = s.deployments.records.get(&id)?;
         let (kind, name) = s.deployer_named(&d.owner);
@@ -1159,7 +1170,7 @@ async fn ops_deployment(
     Path(id): Path<String>,
 ) -> ApiResult<Json<OpsDeployment>> {
     operator(&node, &headers)?;
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     node.sys(|s| {
         let d = s.deployments.records.get(&id)?;
         let (kind, owner) = match &d.owner {
@@ -1268,7 +1279,9 @@ async fn deployment_secret_set(
         body.confirm,
     )
     .await?;
-    let standings = node.deployment_standings(&[&account], Some(&id), &[]).await;
+    let standings = node
+        .deployment_standings(&[&account], Some(&id), &[])
+        .await?;
     Ok(Json(
         node.sys_write(&SystemCmd::SetDeploymentSecret {
             deployment: id,
@@ -1314,7 +1327,9 @@ async fn deployment_secret_clear(
         confirm,
     )
     .await?;
-    let standings = node.deployment_standings(&[&account], Some(&id), &[]).await;
+    let standings = node
+        .deployment_standings(&[&account], Some(&id), &[])
+        .await?;
     Ok(Json(
         node.sys_write(&SystemCmd::ClearDeploymentSecret {
             deployment: id,
@@ -1362,7 +1377,9 @@ async fn deployment_gate_set(
         body.confirm,
     )
     .await?;
-    let standings = node.deployment_standings(&[&account], Some(&id), &[]).await;
+    let standings = node
+        .deployment_standings(&[&account], Some(&id), &[])
+        .await?;
     Ok(Json(
         node.sys_write(&SystemCmd::SetDeploymentGate {
             deployment: id,
@@ -1420,7 +1437,9 @@ async fn deployment_sign_up_setting_set(
         body.confirm,
     )
     .await?;
-    let standings = node.deployment_standings(&[&account], Some(&id), &[]).await;
+    let standings = node
+        .deployment_standings(&[&account], Some(&id), &[])
+        .await?;
     Ok(Json(
         node.sys_write(&SystemCmd::SetDeploymentSignUp {
             deployment: id,

@@ -55,6 +55,39 @@ def test_the_holder_body_takes_only_that_holders_files():
         recovery.holder_recovery_body({"kind": "org", "id": "other"}, listed, secret)
 
 
+# Core's cases of which file is the newest, read where core keeps them.
+ORDER = json.loads(
+    (
+        Path(__file__).parents[4] / "crates/client/tests/fixtures/recovery-order.json"
+    ).read_text()
+)
+
+
+@pytest.mark.parametrize("case", ORDER, ids=lambda c: c["name"])
+def test_the_newest_file_is_the_one_core_takes(case):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    signer = Ed25519PrivateKey.generate()
+    key = signer.public_key().public_bytes_raw().hex()
+
+    def listed(name, **fields):
+        header = json.dumps(
+            {**json.loads(FIXTURE["header"]), "signingKey": key, **fields}
+        )
+        signature = signer.sign(recovery.SIGNING_LABEL + header.encode()).hex()
+        return {"name": name, "header": header, "signature": signature}
+
+    files = [listed("app-b.0", app="b", group=9, index=99, writtenAt=999)]
+    for i, f in enumerate(case["files"]):
+        files.append(listed(f"app-a.{i}", kind="app", app="a", **f))
+        files.append(listed(f"holder.{i}", kind="holder", **f))
+    secret = bytes.fromhex(FIXTURE["secret"])
+    body = recovery.holder_recovery_body({"kind": "org", "id": "org-1"}, files, secret)
+    newest = case["newest"]
+    assert [a["file"] for a in body["apps"]] == [f"app-a.{newest}", "app-b.0"]
+    assert body["slice"]["file"] == f"holder.{newest}"
+
+
 BINDING = json.loads(
     (Path(__file__).parent / "fixtures" / "recovery-binding-rust.json").read_text()
 )

@@ -63,11 +63,44 @@ group there, so it never applies part of one
 ([Format versions](/protocol/storage/#format-versions)). An SDK 0.12 app's
 entries (`AppCmd`, wasmer) apply as no-ops: that runtime is gone.
 
-Entries are capped at `MAX_ENTRY_BYTES`, 1 MiB. openraft gives each append RPC
-one heartbeat interval, so a much larger entry would never reach a follower and
-would stall everything behind it. Large content goes to the
+Entries are capped at `MAX_ENTRY_BYTES`, 1 MiB: every replica stores and applies
+each one whole. Large content goes to the
 [blob store](/protocol/blobs/) and the entry carries its hash. `Group::write`
 refuses a larger command (`WriteError::TooLarge`) before anything is appended.
+
+One append carries at most `MAX_APPEND_BYTES`, 4 MiB of the log, and always at
+least one entry; the rest follows in the next append. It has one heartbeat
+interval to be answered, plus the time its commands take at 2 MB/s (about 2.7
+MB/s on the wire), and `MAX_APPEND_TIME`, 6.5 s, at most. After a timeout the
+next append has half the entries and twice the time, up to 16 times; each answer
+takes one such step back. Small entries stay together, 64 KiB of them, while the
+time still grows, and are halved after that, down to one: on a slow disk one
+entry a round takes too long, and on a slow link many may never arrive together.
+So a largest entry of one group needs a link of about 1.8 Mbit/s, and several
+groups with entries that large need about 10 Mbit/s. On a link that needs
+shorter appends every failed one is wasted: by calculation between a third and
+two thirds of the link carries entries that count. A follower that returns from
+silence can wait for the append left open, 3.7 s for a small one and 6.5 s at
+most. Only the leader applies these limits, so nodes of different releases
+replicate together.
+
+All groups' appends to one node share `MAX_OPEN_APPEND_BYTES`, 8 MiB open at
+once, so that many groups catching one follower up leave it room for heartbeats
+and calls. Appends of 64 KiB or less share a room of their own,
+`MAX_OPEN_SMALL_APPEND_BYTES`, 2 MiB, so a small write does not wait behind
+large ones. A further append waits its turn, first come, first served, and its
+time starts when it is sent. After timeouts an append takes up to 16 times its
+size of that room, one of 64 KiB or less up to 4 times, so that fewer share a
+slow link. One that takes 4 KiB or less never waits.
+
+So a group that needs the returning node for its majority commits a write over
+64 KiB only after the large appends ahead of it, up to 4 MiB for each group. With
+100 such groups on a 1 Gbit/s link that is about 4.5 s, and the leaders hold the
+waiting appends in memory, about 400 MiB. A smaller write waits only behind small
+appends. When 1,000 groups with 60 KB each return at once after a long silence,
+that is by calculation about 4 s at worst with a round trip of 1 ms, and about
+7 s with one of 50 ms. An append whose leader has stepped down keeps its place
+until its turn, and the follower then refuses it.
 
 ## A log entry's life
 
@@ -139,7 +172,8 @@ A proposal that answers without appending (`Proposal::Reply`: an idempotent
 replay, an xcall already delivered, a read-only member's refused write) is a read,
 so it is confirmed: the leader runs a read-index round (openraft's
 `ensure_linearizable`) before answering, and builds again on the confirmed
-state if entries committed in between. Only a machine that checks the base
+state if entries committed in between. A reply may leave entries of its own
+(`Proposal::ReplyAfter`: what a call that timed out used), appended before the next proposal builds. Only a machine that checks the base
 it was built on may use `propose`; the system group's commands are built on no
 state (`Group::write`) and `apply` judges them.
 
@@ -191,12 +225,16 @@ same index hold the same digest exactly when they hold the same rows.
 - **Kept as entries apply.** A write moves the digest by the row it writes less
   the row it replaces (one read of that row, never a scan); a read that fails
   fails the batch. The digest after every entry whose index is a multiple of
-  `DIGEST_EVERY` (16) is recorded, the last `DIGEST_KEPT` (16) of them, so
-  replicas that batched differently meet at the same indexes.
+  `DIGEST_EVERY` (16) is recorded in memory, so replicas that batched
+  differently meet at the same indexes: those of the last 3 minutes
+  (`DIGEST_KEPT_FOR`), at least 16 (`DIGEST_KEPT`) and at most 4,096
+  (`DIGEST_KEPT_MOST`) a group.
 - **Stored with the applied index** (the group's meta row `digest`), in the same
   batch. A start whose stored digest is not at the applied index (rows changed
   outside the log, `StateTx::commit`) takes it again from the rows. A snapshot
-  install and a backup restore take it from the rows they write.
+  install and a backup restore take it from the rows they write, and record from
+  which index on the entries lead to it (`installed`): that of the snapshot, or the next one after a
+  restore put its state in place. Up to there the state repeats another replica's.
 - **Compared by the leader.** Every minute (`DIGEST_COMPARE_EVERY`), the leader
   of each app group asks the other replicas for their digests
   (`POST /internal/digests`, only of groups the caller is a member of, at most
@@ -204,9 +242,52 @@ same index hold the same digest exactly when they hold the same rows.
   recorded. A difference is logged with the group, the peer and the index, and
   shows in `calimero_group_diverged` ([Observability](/operate/observability/),
   [runbook](/operate/runbooks/#a-replicas-state-differs)).
+- **Proven by a majority.** A state is proven at an index when a majority of the
+  voters, the node that asks included (during a change of members a majority of
+  both sets), had the same digest there and no voter that answered had another at
+  any index. A learner does not count. Nor does a replica whose state came from a
+  snapshot, unless every voter answered with the same digest, or the state of the
+  node that asks was proven at that snapshot's index or later. Each node keeps the
+  last index its own state was proven at, and forgets it once another state takes
+  its place (a snapshot, a restore).
 - **Across releases**: replicas compare only digests of the same
   `DIGEST_VERSION`, raised with any change to a row's stored shape; a peer on a
   release before digests answers `404` and is not compared.
+- **Kept until the operator decides.** The leader stores each difference it finds
+  in an app group (the index and each replica's digest there) in its own store and
+  reports it to the root group (`ReportDifference`), which every node holds. There
+  it stays open through a restart, a later agreement, a move of the app, a
+  restore, an undo and a new founding, until the operator decides; it goes with
+  the app only when the app is deleted. The leader's own copy goes once root's log
+  has it, also when the leader left the app by then.
+  Reports only add: a group's record keeps up to 16 *sightings* (an index and the
+  nodes that agreed there), and one more marks it `full`, with who reported it, and
+  drops nothing.
+  A later report of the same nodes is the same sighting going on, until the leader saw
+  one of them agree with another again or it left the app: from the lowest such index
+  on, what they show is a sighting of its own.
+  `GET /ops/differences` lists the open ones on any node.
+- **The decision** (`POST /ops/apps/{app}/digest-difference`, `DecideDifference`)
+  names one sighting as the operator saw it and the digest that was right there; if
+  the sighting changed meanwhile, it is refused. While the app runs on the group,
+  one of its voters must have had that state. That no replica was right is taken
+  once the app left the group, and closes the group's whole record. In the app's
+  present group a `full` record is signed off the same way, once each sighting it
+  shows is decided. An app's decisions are in order of time over all its groups. A
+  decision proves no state. The nodes it names wrong are not reported anew while the
+  operator moves the app off them; they are once they left the app, or from the
+  lowest index on that the leader saw them agree again at (`NoteAgreement`).
+- **What nobody confirmed.** A sighting names the nodes whose own digest is as the
+  reports say (`confirmed`). Where there is none, a decision closes the sighting and
+  says nothing of a node: one that still differs is shown again until the app is
+  moved off it.
+- **What nobody can know yet.** Only a leader compares, so a leader that has not
+  compared itself with every other voter since it leads cannot say that there is no
+  difference. `GET /ops/differences` names such apps (`notCompared`), and those whose last
+  comparison lacked a voter again, and `calimero_apps_not_compared` counts those that wait for over an hour. A difference
+  that only a node saw which was lost before its report was committed is not known.
+- **Below cluster version 1.0.16** root's log takes no difference: the node that
+  found one keeps it in its own store and reports it once the version is raised.
 
 The system groups (root, the tenant groups, the session groups) are covered
 alike: their state is rows too ([The system group's tables](/protocol/storage/#the-system-groups-tables)).
@@ -217,8 +298,10 @@ alike: their state is rows too ([The system group's tables](/protocol/storage/#t
 | --- | --- |
 | Heartbeat | 200 ms |
 | Election timeout | 1.2–2.4 s |
-| Snapshot after | 1000 applied entries |
-| Log entries kept behind a snapshot | 100 |
+| Regular snapshot | on the leader, after 1000 applied entries, more for a state over 16 MiB, and once the log since the last takes over twice its budget (`cut::is_long_after`) |
+| Log kept (its budget) | a fifth of the state, from 4 to 256 MiB (`cut::STATE_PER_LOG`, `LOG_BUDGET_MIN`, `LOG_BUDGET_MAX`); on the leader up to the state's size while no newer snapshot is due |
+| Log kept for a follower that needs it | at most twice the budget, so 8 to 512 MiB (`cut::HELD_BUDGETS`) |
+| Log kept for a backup that reads it | up to the quota `backupLogBytesPerApp` (256 MiB by default), or what a follower may have if that is more; on a node, `backupLogBytesPerNode` (4 GiB by default) or 5 % of its disk if that is less ([backup limits](/protocol/limits/#backup-limits)) |
 | Snapshot chunk on the wire | 1 MiB (`SNAPSHOT_CHUNK_BYTES`) |
 | Snapshot install timeout | 10 s per chunk RPC |
 
@@ -233,9 +316,9 @@ test.
 ## State, restarts and snapshots
 
 An app group's state lives on disk, in its group's rows of the `state` column
-([Storage schema](/protocol/storage/)); the machine keeps only a small `Head`
-in memory (bundle, executor, the component's host records: timers, ring
-bounds, active runs, the last write's time). Each applied
+([Storage schema](/protocol/storage/)); the machine also keeps the app's whole
+storage in memory, beside a small `Head` (bundle, executor, the component's host
+records: timers, ring bounds, active runs, the last write's time). Each applied
 batch commits its writes and the applied index together, so a restarted node
 resumes from where it stopped instead of replaying the log.
 
@@ -260,7 +343,8 @@ state and applied index back from the disk: the last committed batch. A stopped 
 like one that lags (a read that waits for an index waits for it to be applied
 again), and the node forwards its app's calls and views to the other replicas.
 After `RESTART_FIRST` (1 s) it starts a new core on the disk's state, which
-catches up from the log and the leader. A core that stops again within
+catches up from the log and the leader. The new core starts once the log is synced, as it
+answers for every entry it finds there. A core that stops again within
 `RESTART_MAX` (5 min) waits twice as long before the next try, up to that, with
 up to a quarter of jitter, so a fault that persists (a full disk, an entry this
 release cannot decode) keeps the group stopped without a hot loop. Each stop is
@@ -289,6 +373,55 @@ generation is still the one it read: a build that an install or a backup
 restore overtook is made again, and never replaces the newer snapshot or
 deletes its file (`machine::build_races` in `crates/log`).
 
+Only a group's leader keeps the file at rest.
+On every other replica a snapshot is a **point**: the index, the membership and the size of the state in the group's record, and no file, which is all openraft needs to cut the log.
+A replica that learns another node leads drops the file it kept, an earlier release's too; while no leader is known the file stays.
+A new leader writes a file at its next regular snapshot, or earlier when a follower, a backup or the recovery disk needs one.
+The leader's file stays until a newer one replaces it or another node leads; no timer deletes it.
+A backup, an export, a restore point or the recovery disk gets a file of everything the node has applied, on any replica: the one there is, or one sealed for it, never an older one.
+A whole-app export first waits until the node has applied all the group had confirmed ([Exports](/protocol/blobs/#exports)).
+On a replica that does not lead, that file goes with its last reader.
+A file sealed for one of them also serves as the group's next snapshot: openraft takes it without a second file being written, and may cut the log up to it.
+Whoever reads the file (a transfer to a follower, a backup, an export, a restore point, the recovery disk) holds a **lease** on it: a newer snapshot replaces it in the group's record at once, and the file is deleted when its last reader is done.
+If the leader has no file when a follower needs one, or its file is older than one budget of log (below), it asks the follower whether it answers, seals a new file and sends that one.
+A file just sealed for a follower is sent for four election timeouts, whatever was written meanwhile, and while no seal succeeds, the old file is.
+The old file is also sent while the data disk has less free space than a new file and 256 MiB for the log (`leases::SEAL_RESERVE_BYTES`).
+That space is read when the file is asked for, not while it is written, and two groups that seal at once each count the same space.
+Each new file writes the whole state once, so after one sealed for a follower the next waits until the log written since is larger than the state, and than one budget; until then the file there is sent, unless it is gone.
+A follower that answers, but whose transfers keep failing, thus costs the leader about as many bytes of files as of log, and one file.
+Another follower that joins meanwhile may get a file with more than a budget of log after it, and may need a second one.
+Followers that wait together share one seal, a node seals at most two files at once for followers, and the group goes on taking writes meanwhile.
+A seal that fails (a full disk) is tried again after a second, then ever less often, up to once a minute.
+
+**Cutting the log.** Each replica checks its own log once a second, by its size in bytes.
+A log over its budget loses its oldest entries until it is an eighth of the budget under it, after a new snapshot if the last one is too old for that.
+Where a snapshot writes a file, on the leader, one is taken for a cut only when the log since the last is larger than the state, so a cut never writes more than the log it lets go.
+Until then, or until the next regular snapshot, the log stays longer.
+The leader keeps entries longer for two reasons: a snapshot is being sent, whose receiver needs every entry after it next, and a follower still needs entries.
+Either counts only while the node in question answers: a heartbeat, or a piece of the snapshot, within the last four election timeouts.
+A node answers neither while it installs a snapshot, so an install that takes longer than that no longer holds the log.
+The node may then need another snapshot after each install, for as long as writes outrun its installs.
+The entries before a file being sent are let go first, so only those after it count.
+Both hold the log only until it takes twice its budget.
+Then the leader cuts it all the same, logs that once with the group and the reason, counts it in `calimero_group_log_holds_broken_total`, and the follower gets a new snapshot.
+Any replica keeps entries longer for a third reason: a backup that reads the log (`Engine::hold_log`) and has not read them yet.
+That hold has limits of its own, and one hold that is broken leaves the others as they are.
+It lasts until the log takes `backupLogBytesPerApp` (256 MiB by default), or what a follower may have if that is more.
+Past half of that its reader is told, so that it can read before the log is cut (`Engine::log_fills`).
+Once a node keeps more than `backupLogBytesPerNode` (4 GiB by default) of log for backups alone, or 5 % of its disk if that is less, the groups that keep the most let go first, until less than three quarters of that is left.
+Each backup pass gives the engine the two quotas as they are then (`Engine::allow_held_logs`).
+Such a group's log is kept again only once its reader has released it or asked for it anew (`Engine::hold_log_anew`).
+While less than 15 % of the disk is free nothing is kept for backups, until 20 % is free again.
+A backup whose entries are gone is told so when it reads them.
+The leader of an app holds its log so for its own packs, and every other replica with a backup directory from the entry the leader's packs reach to ([Pieces](/protocol/operator/#pieces)).
+A follower that is down, or hangs, holds nothing: back soon, it gets the entries it missed; back after a cut, one snapshot and the entries since.
+A log whose size is still being counted (after an upgrade from a release that did not keep it) is cut up to 100 entries behind its last snapshot, as those releases cut it, until the size is known.
+Only what a backup still reads is kept longer, up to the same limits: the size of a log that a backup holds is counted before anything else.
+Where a cut lands is worked out from the average entry, so a log of very uneven entries is cut a little early or late.
+A follower cuts by its own budget without knowing what others need, so after a change of leader a follower that lags may need a snapshot the old leader would have spared it.
+
+A file no group's record names, left by a crash during a seal, a transfer or a receive, is deleted when the node opens its store.
+
 ## Groups come and go with the directory
 
 The system group's app directory decides which nodes host which app groups.
@@ -305,9 +438,8 @@ rest, deleting their data from that node.
   first app a cluster creates is unchanged (its lowest-id replica still leads);
   each later app moves one node along. It is ordered on the leader, before the
   entry, so every node applies the same order and apply never recomputes it; the
-  order spreads the initial leadership only, since core moves leadership no
-  further (`Group::transfer_leader` is not implemented; a leader voted out of its
-  group hands leadership on, as [Removing nodes](#removing-nodes) says), and ongoing balance is the
+  order spreads the initial leadership only, since core does not even out the
+  apps' leaders later ([Handing leadership on](#handing-leadership-on)), and ongoing balance is the
   cluster manager's. The first replica stays one that holds the group: a
   move keeps the current replicas first in every list it records, and the
   nodes it adds after them, so a node that has not joined yet never forms a
@@ -346,7 +478,7 @@ rest, deleting their data from that node.
 ## Replica moves
 
 `POST /ops/apps/{app}/replicas { replicas }` moves an app to a new replica set
-(at least three when the cluster has three nodes). It runs on the app group's
+(at least three when the cluster has three nodes that are not being drained). It runs on the app group's
 leader; any other replica answers `421 NOT_LEADER` with `details.leaderUrl`
 before writing anything. The leader:
 
@@ -357,23 +489,105 @@ before writing anything. The leader:
    the new ones, so the first replica is still one that formed or joined the
    group);
 3. hands each new node the app's bundle and every blob the app's state
-   marks (bytes that live outside the log, and that a cluster grown from one
-   node holds only on that node), so the new replica can run and serve the app
-   without the old ones; a node that is busy or does not answer is asked again
-   for 10 s, then the move answers `503`;
-4. adds each new node as a learner and waits for it to catch up;
-5. changes the voter set to the new replicas (joint consensus);
+   marks, its compute bundle too (bytes that live outside the log, and that a
+   cluster grown from one node holds only on that node), so the new replica can
+   run and serve the app without the old ones; a node that is busy or does not
+   answer is asked again for 10 s, then the move answers `503`;
+4. adds all new nodes as learners at once and waits until every node of the new
+   set, one that already votes too, has caught up: a voter change onto a node
+   that lags would stop the app's writes. The wait has no total limit; it ends
+   `503` once a node got no further, by its log or by the snapshot it is sent,
+   for `JOIN_WAIT` (120 s);
+5. hands over the files made meanwhile, then holds the group's proposals: the
+   ones in flight finish, a new one waits. It hands over what is left and changes
+   the voter set to the new replicas (joint consensus). A leader that leaves
+   steps down before the hold ends, so no file is committed through it that the
+   new voters lack.
+   The move waits up to 1 s (`LEAD_ON_WITHIN`) for that.
+   Past it the move goes on to its last step with the hold kept until that leader steps down, within the 10 s below.
+   A hand-over that fails is tried again for 5 s, then ends the
+   move `503` with the voters unchanged.
+   Writes are held for at most 10 s at a time (`HOLD_WRITES_WITHIN`), from before
+   the hold is taken until the old leader stepped down: a call made meanwhile waits and
+   then commits, within the 20 s it waits for its own write.
+   Past the 10 s before the voter change the writes go on, the voters are as they were and the
+   move answers `503`: send it again.
+   Past them during the change it answers `503` too, and the change may still commit: this
+   node's writes stay held until it ended or the node leads no more (`Group::change_voters_held`);
 6. records the new replica list (the replicas that stay first, in their
    order), after which reconcile stops the group on nodes that left.
+
+From step 2 until it applies the change that makes it a voter, a new node is still
+getting its copy, as a learner that may hold none or part of it:
+it passes the app's calls and views on to a replica that has the app
+([Forwards are bounded](/protocol/write-path/#forwards-are-bounded)).
 
 A rebalancer may repeat or race a move. A move to the replica set the app
 already has (as a set, in any order) writes nothing and answers
 `unchanged: true`. While a move of an app runs on its leader, a second move of
 that app is refused `409 MOVE_IN_PROGRESS` before it writes anything, so two
 moves never mix their replica sets in the directory; the move runs to the end
-even if its caller disconnects. The guard is the leader's: a move sent to a new
-leader while the old one is still moving is refused by the group's own
-membership change instead.
+even if its caller disconnects. That guard is in the leader's memory, so the
+log judges too: step 2 writes the move's id (the hash of the operator's
+signature over it) into the app's record and spends the signature, and step 6
+applies only while the record still names that move. A newer move, sent to a new
+leader, and a restore or an undo take its place; the older move then ends `400
+REJECTED` and records nothing, since the app may have left the nodes it names.
+A node drops the group only on a record it has just read fresh, once more for each group it drops: a node that is behind keeps it, since the app may be back on it.
+It reads the root group, and the organization's own group too where it is meant to hold that one; a node that is not judges by root's copy of the record alone, which can be a moment older.
+It also asks the group first: a node keeps its copy, whatever the record says, until the group's leader answers that the node is out.
+The leader answers only once a majority confirmed that it leads, and a node is out when neither the last committed membership nor one written since names it, as a voter or as a learner.
+It asks itself too, so a leader its majority confirms keeps its copy, an only voter among them.
+Without an answer, or with two that differ, the node keeps its copy and asks again 5 seconds later; it asks once more right before it deletes one.
+An answer counts only where it names a node this copy knows as a member, so another group under the same id never speaks for this one.
+A copy that is still starting, and cannot say yet whom it knows, is kept.
+One whose members were all replaced while its node was away stays, and the node warns once a minute ([Remove a copy left behind](/operate/runbooks/#remove-a-copy-left-behind)).
+So a voter never comes back without the writes it acknowledged.
+A copy kept over a restart is started again though the app's record does not name the node, and asks the same way.
+
+Before a node deletes its copy of a group an app still uses, it records on its disk that it left the group.
+From then on it starts that group only to join it: it never forms the group, and gives no vote in it before the group's leader sent it the log.
+So whatever nodes the app's record names, no second group starts under the same id.
+A running group no app uses any more (its app was deleted, or restored into a new group) is dropped without asking; the copy of an app deleted while the node was down stays on its disk, not running.
+Step 2 applies only on the record its writer read: the record counts every accepted step of a move, every restore, undo and move to another organization (`replicasEpoch`), and step 2 names the organization and that count.
+So a move never begins over one that began, or ended, since.
+
+A move of the app to another organization can carry the record from before a replica move that began meanwhile.
+A replica move still running then records itself again in the new organization and ends on its target: from step 2 on where no voter changed yet, else only steps 2 and 6.
+Where the replica move had ended, or its leader stopped, the older record stays: the app can be unreachable, its copies stay where its group has them, and the node that leads the group warns once a minute.
+Sending the replica move again records where the app is.
+The leader may hold no copy of the organization then, so the node that takes the request asks the others who leads the group, whichever nodes the record names: where exactly the move's target votes, it writes steps 2 and 6 itself.
+Where other nodes do, it refuses the move `409 APP_ELSEWHERE` and names them.
+Where the group's voters change, or the app is being restored, the move is left to the leader.
+A leader that no majority confirmed in time begins no move and answers `503`.
+A node that holds no copy of the organization passes the request to the nodes the record names, then to the voters of the organization's group.
+Leaders that name different members, still after an election, lead two groups under one id: the move is refused `409 APP_GROUP_SPLIT`, also by a node that leads one of them.
+An end whose first answer was lost is no refusal: the leader reads the record again, and one that names the move's target with no move under way is success.
+
+A restore of the app holds the leader's guard too while it seeds and grows the new group, and one that stopped is taken up again only once no move holds it.
+A move sent before the restore's seed holds the backup is refused `409 MOVE_IN_PROGRESS`.
+A restore that is taken up again adds the app's replicas only while one node votes alone in the new group, and not while a move is under way there; a group with more voters keeps them, since an earlier try or a move chose them.
+The wait before a restore is taken up starts anew when the node's pass over its apps finds that it does not lead the group.
+
+The id is written from cluster version 1.0.14 on. Below it a move records both
+sets without one: two moves of one app sent to two leaders at about the same
+time can still end on the older one's nodes, so send the next move once the one
+before has answered.
+A move under way as the cluster version rises to 1.0.14 is refused `400 REJECTED` at its end, since it began without an id, and keeps every old node: send it again.
+So is one whose app went to another organization below 1.0.14 with its record from before the move, where the version rose to 1.0.23 since: the operator's signature names the organization the app left.
+
+**A move cut short.**
+It answers an error, leaves the voters as they were or already changed, and keeps every old node and its copies.
+Nothing resumes it: until the move is sent again and ends, or a restore or an undo takes its place, `GET /ops/placement` shows `moving: true` on the app (from cluster version 1.0.14 on).
+A restore or an undo puts the app on every node its record names then, the old ones and the new ones.
+
+**Files after a move.**
+A move hands the new voters what they lack of the app's files as it runs.
+A file received while the voters change can sit on fewer nodes than a majority until each node's repair pass fetches what it lacks, every 10 minutes and at most 16 segments a pass.
+
+**A move that never ends.**
+A new node that gets further, but more slowly than the app writes, keeps the move waiting, and every other move of the app `409 MOVE_IN_PROGRESS`.
+[Move an app's replicas](/operate/runbooks/#move-an-apps-replicas) says how to end it.
 
 ## Joining nodes
 
@@ -404,11 +618,40 @@ have one replica; a replica move (`ops placement`, then `ops move`) spreads them
 [Growing a cluster](/operate/deployment/#growing-a-cluster) draws the whole
 sequence.
 
+## Handing leadership on
+
+A leader can ask another voter to take its place (`Group::transfer_leader`), so the group has a new
+leader at once instead of after an election timeout.
+It asks only a voter that answers now and holds the leader's log, while the group's members are
+settled.
+From the moment it asks, it refuses writes and strong reads, naming the voter as the leader.
+If that voter does not take over, the group elects a leader as after a failure.
+
+The voters elect the new leader without waiting for the old leader's
+[read lease](/protocol/reads/#strong-views-use-a-lease) to end.
+So a leader drops its lease before it asks and takes none in that term again, and a leader voted out
+of its group takes none.
+
+A node that stops uses it (`Node::hand_leads_on`): it hands on every group it leads, the system group
+last, within 3 seconds for all of them together, and takes no lead from then on.
+It asks for the groups in use first and for the quiet ones after them, 16 at a time.
+Of the voters that answer it asks the one furthest along first, and each leaves the ones after it
+their share of the time.
+A group with no majority that answers is left alone, so a cluster of one node stops at once.
+A voter that was asked is given a second to take over; the node does not need to hear of it, since
+the proxy in front of it may have stopped first, and asks no second voter.
+The system group's leader hands it on in the same way once it is removed from the cluster itself.
+Left to an election, as after a crash, are a group whose members are changing, one of which no voter
+holds the leader's log in time, one whose voter does not take the lead it was asked to take, and one
+whose turn did not come within the time for all of them.
+The log says how many groups were handed on, asked without hearing of the new leader, and left, and
+then how long each step of the stop took (`the node stopped`).
+
 ## Upgrading the on-disk format
 
-The store names its format (`calimero_log::STORE_FORMAT`, 1) in the sealed node
-row `store-format`, settled when the engine opens it: an empty store takes it, any other
-format is refused ([Format versions](/protocol/storage/#format-versions)).
+The store names its format (1, or `calimero_log::STORE_FORMAT`, 2, on a node that keeps records in order) in the sealed node
+row `store-format`, settled when the engine opens it: an empty store takes the one the node writes,
+format 1 is read by both, and any other is refused ([Format versions](/protocol/storage/#format-versions)).
 No earlier store is read: a rollout's new nodes start empty and receive their
 data by snapshot.
 
@@ -445,9 +688,8 @@ across the sorted set by how many apps already exist, so the initial leader roun
 nodes; the first app a cluster creates is unchanged (its lowest-id replica still leads) and each
 later app moves one along. The leader orders the set before it records it in the entry, so apply
 never recomputes it and no node disagrees across a mixed-version rollout. It changes the order only,
-never the set, and never a group that already exists: core does not move a live group's leadership
-(`Group::transfer_leader` is not implemented; only a leader voted out of its group hands it on), so evening out leadership after failovers, or as the fleet
-grows, is the cluster manager's through replica moves.
+never the set, and never a group that already exists: core does not even out the apps' leaders, so
+doing that after failovers, or as the fleet grows, is the cluster manager's through replica moves.
 
 ### Joining nodes
 
@@ -474,7 +716,9 @@ Tenant and session groups are placed across the fleet once the cluster version b
 - **Founding.** A new group is founded on three voters `placement::family_voters` picks among the
   system group's members: registered replica nodes, not draining, zones first, then the fewest
   such groups voted in, the founder (its first leader) rotated by group id. Root logs them
-  (`FoundGroup`), so every node that founds it uses the same voters. A node places one group at a
+  (`FoundGroup`), so every node that founds it uses the same voters. When an organization's founder has not
+  logged them within 500 ms (`FOUNDER_HEAD_START`: it is down, or behind on root), another of the
+  voters logs them with itself as the founder; the first entry stands. A node places one group at a
   time, counting the voters root recorded for groups not yet formed.
 - **Keeping.** Its leader keeps its voters (`Node::tend_placed_voters`): one removed or draining is
   replaced (a learner first, then the voter change), a group with fewer than three is topped up as
@@ -484,7 +728,10 @@ Tenant and session groups are placed across the fleet once the cluster version b
 - **Held where used.** A tenant group is held by its voters and the
   replicas of its organization's apps only (`Node::meant_to_hold`): its leader adds the replicas
   as learners and removes every other learner (`Node::tend_tenant_learners`), and a node no
-  longer meant to hold it drops its copy after `TENANT_DROP_GRACE` (10 s). A move of its voters
+  longer meant to hold it drops its copy after `TENANT_DROP_GRACE` (10 s). A copy whose newest
+  or committed membership counts the node's vote is not stopped for this. Once it is stopped, the
+  node looks at both memberships again: if one counts its vote by then, it keeps the data and
+  starts again from the entries it has (`Engine::remove_group_unless_voter`). A move of its voters
   names the old and new voters on root together first, so the new ones hold it before they
   join. A node that holds no copy relays requests about the organization to one that does, and
   writes its commands through one (`internal/system/write`)
@@ -502,7 +749,10 @@ Tenant and session groups are placed across the fleet once the cluster version b
 - **Removing a node** first drains it: while a tenant or session group still votes on the node or
   is led by it, `DELETE /ops/nodes/{id}` writes `DrainNode` on the removal's signature (unspent;
   refused, as the removal is, while an app keeps a replica there) and answers `503` naming the
-  groups. Each group's leader moves its vote; the same request then removes the node. Placement
+  groups. Each group's leader moves its vote; the same request then removes the node.
+  `POST /ops/nodes/{id}/drain` writes it while apps are still there (`before_moves`, behind
+  `drainBeforeMoves`; refused where no other replica node stays): a move may then leave an app on
+  the nodes that stay, however few, which is how a cluster goes below three nodes. Placement
   never picks a draining node, for these groups or for an app. Registering it again ends the
   drain.
 - **A leader voted out hands leadership on.** When a group's leader removes its own vote, it
@@ -511,6 +761,7 @@ Tenant and session groups are placed across the fleet once the cluster version b
   the old leader's lease so they can vote for it. Without it the group has no leader until an
   election timeout. A node turns it on as it reconciles (`Engine::set_transfer_leader`, from
   `Node::reconcile`).
+  A leader that left the system group is no node of the cluster any more by then: a node that still follows it takes this one message from it and refuses every other (`still_sends`).
 
 Tests: `system_placement::new_groups_vote_on_nodes_across_the_fleet`,
 `system_placement::a_node_is_drained_of_its_votes_before_it_is_removed`,
@@ -524,9 +775,23 @@ before writing anything.
 A move to the set the app already has writes nothing (`unchanged: true`); a second move of an app
 while one runs on this leader is refused `409 MOVE_IN_PROGRESS` (`Node::begin_move`, a guard the
 move's own task holds, so it runs to the end even if its caller disconnects).
-Before the new nodes become learners, the leader hands them the app's bundle and the blobs its state
+Before the new nodes become learners, the leader hands them the app's bundles and the blobs its state
 marks (`Node::hand_over_bytes`, over `internal/blob`): a bundle or blob stored while the cluster was
 one node is held by that node alone ("a majority" of one).
+It hands over again under `Group::hold_proposals`, just before the voter change, and logs how long
+writes were held (`replica move changed the voters`, `held_ms`).
+The hold has one deadline over all it covers (`HOLD_WRITES_WITHIN`, 10 s): the writes in flight, the last hand-over, the check that the move is still the app's, the voter change and the old leader stepping down.
+A call waits meanwhile, inside its own deadline.
+The followers the change drops stay learners, so each learns that it votes no more, and the old leader leaves at once (`Group::change_voters_held`).
+The move takes those learners out after its last write, or the group's leader does as it reconciles (`Node::take_out_dropped`, in a task of its own, under the same guard as a move, once a majority confirmed that it leads).
+After a move that broke off past its voter change they stay learners until the move is sent again, another move ends, or the app is restored into a new group.
+A follower that is down, slow or cut off until it was taken out does not learn it from the group: it can stand for election, which it cannot win, and drops its copy once the group's leader says that it is out.
+A node a move brings back waits for the group's leader: before the leader adds a node that is no member, it asks that node to stand for no election of the group until it hears the leader, at most `LEADER_HEARD_WITHIN` (10 s; `Node::ask_to_await_leader`, `internal/await-leader`, `Group::wait_for_leader`).
+The node does so only while the move is under way and names both, never where it leads its copy, is that copy's one voter or holds the group quiet; it keeps this in memory only, and after the time it may stand again.
+A node on a release without the route joins as before.
+Dropping an app group is `Node::app_groups_left` (the records), then `Node::out_of` (the group's leader, `internal/app-members` over `Group::confirmed_members`: one ask a node for at most `MEMBERS_PER_ASK` groups, again after `ASK_AGAIN`), then `Engine::mark_left` before `Engine::remove_group`.
+`Node::start_stored_groups` starts the copies found on disk whose apps' records name other nodes, and `Node::app_group_leader` finds the leader a move is sent on to (`record_where_it_is` writes the record of one its group made already).
+Whether the app went to another organization with the older record is `carried_away`, read twice in `move_replicas`.
 Every replica set a move records keeps the current replicas first, in their order, then the new ones
 (`move_replicas`): `replicas[0]` is the node that initializes the group (`Node::ensure_app_group`),
 and a sorted union made a newcomer with a lower id form an empty group of its own, which a majority
@@ -549,9 +814,13 @@ Metrics: `calimero_group_stopped`, `calimero_group_restarts_total`.
 
 Code: `Running::stop`.
 
-Cancel the tasks, drain the server (2 s), stop the groups, then wait (up to `STOP_WAIT`, 10 s) until
-the store is closed (`Engine::store_watch`): a task still running holds the RocksDB lock that
-`inspect` or a restart in the same process needs.
+[Hand on the groups it leads](#handing-leadership-on) (up to 3 s, while it serves on), cancel the
+tasks, drain the server (2 s), stop the groups, end the messages still on their way to a peer
+(`PeerTransport`), then wait (up to `STOP_WAIT`, 10 s) until the store is closed
+(`Engine::store_watch`): a task still running holds the RocksDB lock that `inspect` or a restart in
+the same process needs.
+An action's run is ended for that: it logs no end once the node stops, so the next leader makes it
+again under the same key ([Actions](/protocol/execution/#a-runs-deadline-covers-its-host-calls)).
 
 ### State digests
 
@@ -561,9 +830,39 @@ Every `DIGEST_COMPARE_EVERY` (60 s, `lib.rs`) the leader of each app group asks 
 for its digests (`POST /internal/digests { groups }`, `Node::digests_for`: only groups the caller is
 a voter or learner of, at most `DIGEST_GROUPS_PER_ASK`) and compares them at the latest index both
 recorded (`Node::compare_digests`).
+The same request says how far the leader's packs of each app reach (`packed`), which an earlier release passes over ([Pieces](/protocol/operator/#pieces)).
 A difference logs an error once per (group, peer) and sets `calimero_group_diverged{group,peer}`
 (the index) until a comparison agrees (`metrics::digest_compared`);
 `calimero_group_divergences_total` counts them, and `calimero_group_digest_comparisons_total{group}`
 every comparison that agreed or differed.
 A peer that answers `404` (a release before) or another `DIGEST_VERSION` is not compared.
 The system groups are compared alike.
+
+A difference in an app group is kept (`node/difference.rs`).
+`Node::note_difference` writes it to the node's own row `unreported_differences` (`Engine::put_node_meta`, which a release that does not know the name never reads, so the store's format is unchanged).
+After a comparison that found one, the leader asks the replicas for their digests again and takes the index at which most of them are known, since a comparison names two nodes.
+Each minute, and after a restart, a node sends what its row holds to root, and drops what root's record `knows`.
+A report that is refused waits for the next minute and holds up no other app's; the pass ends early only where root does not answer.
+A peer that takes the command from another node (`Node::judge_report`) refuses one that is not in the sender's own name; if it hosts the group, also one that gives it another digest than it had there, and one of a node that is no voter, unless the report gives the receiver's own digest as it was.
+Where the receiver does not know its own digest at that index, or has not applied it, it takes the report, since the node that made it may be the only one left that knows, and names no node that confirmed it (`confirmed`), as a receiver that does not host the group does.
+Root refuses a report of another founding (`founding`), and one on a group it does not know the app ran on: `earlier_groups` keeps the latest 16 it left since cluster version 1.0.16, and two moves that reach root as one leave out the group between.
+Such a difference stays with the node that found it until the operator decides there that none was right: `DecideDifference` then brings the record along (`record`), and root keeps it as decided.
+A report carries what its node knows of later agreements (`agreed`), so root judges the reports after it as that node does (`DifferenceRecord::agree`).
+Root keeps one `system::DifferenceRecord` for each app group (`differences`, `system/differences.rs` of `calimero-control-plane`).
+
+`Node::recorded_difference` answers what root's log and this node's own row have of a group, on any node, as of an index of root's log.
+`Node::difference_state` also needs that this node leads the group and compared itself with each voter in its term; else it is not known.
+
+`Node::prove_groups` (`node/proof.rs`) asks each other voter of the groups it is given once, with the
+index after which it wants digests (`after`, by group).
+Such a group's answer has every recorded digest after it, `installed`, the voters, the last entry of
+the replica's own log and, from a leader a majority answered within the shortest election timeout, the
+last committed one.
+An answer is at most 4 MiB: `rest` names the groups that did not fit, which are asked for again.
+`Node::ends_of` asks the same route where a group's log ends: the leader's last committed entry or,
+where no leader hears from a majority (a quiet group), an applied entry that a majority of the voters
+each have last in their log.
+The voters are those named in the logs that end there.
+A leader that asked another node to take the lead no longer says what is committed in that term.
+It wakes no group.
+A release before these fields answers the latest digests alone, and the rest reads as not known.

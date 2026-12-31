@@ -155,7 +155,12 @@ def sync_detailed(
     red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is
     re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster
     version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first
-    approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
+    approval names the same package and version (`POST /apps/{app}/upgrade-approvals`). A restore point
+    is taken first, the week's way back (`POST /apps/{app}/undo`); where none can be, `503
+    RESTORE_POINT_NOT_TAKEN` and nothing ran, unless `withoutRestorePoint` says to go on without one.
+    With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of
+    this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED`
+    until then).
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -220,7 +225,12 @@ def sync(
     red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is
     re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster
     version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first
-    approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
+    approval names the same package and version (`POST /apps/{app}/upgrade-approvals`). A restore point
+    is taken first, the week's way back (`POST /apps/{app}/undo`); where none can be, `503
+    RESTORE_POINT_NOT_TAKEN` and nothing ran, unless `withoutRestorePoint` says to go on without one.
+    With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of
+    this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED`
+    until then).
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -280,7 +290,12 @@ async def asyncio_detailed(
     red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is
     re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster
     version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first
-    approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
+    approval names the same package and version (`POST /apps/{app}/upgrade-approvals`). A restore point
+    is taken first, the week's way back (`POST /apps/{app}/undo`); where none can be, `503
+    RESTORE_POINT_NOT_TAKEN` and nothing ran, unless `withoutRestorePoint` says to go on without one.
+    With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of
+    this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED`
+    until then).
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -343,7 +358,12 @@ async def asyncio(
     red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is
     re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster
     version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first
-    approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
+    approval names the same package and version (`POST /apps/{app}/upgrade-approvals`). A restore point
+    is taken first, the week's way back (`POST /apps/{app}/undo`); where none can be, `503
+    RESTORE_POINT_NOT_TAKEN` and nothing ran, unless `withoutRestorePoint` says to go on without one.
+    With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of
+    this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED`
+    until then).
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over

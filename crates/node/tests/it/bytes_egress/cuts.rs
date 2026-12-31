@@ -1,6 +1,11 @@
 //! A stream in progress is cut when egress turns off or cannot be confirmed.
 
+use std::time::Duration;
+
+use calimero_node::node::DEFAULT_SYS_READ_LEASE as LEASE;
+
 use super::*;
+use crate::harness::poll::{until, EVENTUALLY};
 
 /// Opens a stream of the big file `BIG_PARTS` times on `client` without reading its body.
 async fn open_big(w: &World, client: &Client, file: &str) -> reqwest::Response {
@@ -20,7 +25,6 @@ async fn turning_egress_off_cuts_a_non_members_stream_in_progress_and_not_a_memb
     let first = outsider.chunk().await.unwrap().unwrap();
     let _first_member = member.chunk().await.unwrap().unwrap();
     set(&mut w, false).await;
-    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
     let (rest, whole) = drain(outsider).await;
     assert!(!whole, "the non-member's stream ended whole");
     assert!(
@@ -33,6 +37,54 @@ async fn turning_egress_off_cuts_a_non_members_stream_in_progress_and_not_a_memb
         whole && rest > BIG_PARTS * BIG_LEN - (1 << 20),
         "{rest} {whole}"
     );
+}
+
+/// Waits until the node `dir` belongs to let nothing go for longer than `pause`: how many pieces
+/// it let go until then.
+async fn paused(dir: &std::path::Path, pause: Duration) -> u64 {
+    let sent = || calimero_node::testing::egress_sent(dir);
+    until(EVENTUALLY, "the stream waits for its reader", || {
+        sent().is_some_and(|(_, last)| last.elapsed() > pause)
+    })
+    .await;
+    sent().unwrap().0
+}
+
+/// Under the default access-check lease, a stream resumed after egress turned off is cut before
+/// its next piece.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_stream_resumed_after_egress_turned_off_is_cut() {
+    let mut w = open_with(true, |cfg| cfg.sys_read_lease = LEASE).await;
+    set(&mut w, true).await;
+    let file = big_file(&w).await;
+    let dir = w.c.configs[0].data_dir.clone();
+    let mut outsider = open_big(&w, &w.carol[0], &file).await;
+    let _first = outsider.chunk().await.unwrap().unwrap();
+    set(&mut w, false).await;
+    let sent = paused(&dir, LEASE).await;
+    let (_, whole) = drain(outsider).await;
+    assert!(!whole, "the non-member's stream ended whole");
+    let after = calimero_node::testing::egress_sent(&dir).unwrap().0;
+    assert_eq!(after, sent, "pieces let go after the pause");
+}
+
+/// A reader that pauses for longer than the grace gets the rest while egress stays on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_stream_paused_past_the_grace_ends_whole_while_egress_is_on() {
+    let grace = Duration::from_secs(1);
+    let mut w = open_with(true, |cfg| {
+        cfg.sys_read_lease = LEASE;
+        calimero_node::testing::egress_grace(&cfg.data_dir, grace);
+    })
+    .await;
+    set(&mut w, true).await;
+    let file = big_file(&w).await;
+    let dir = w.c.configs[0].data_dir.clone();
+    let mut outsider = open_big(&w, &w.carol[0], &file).await;
+    let first = outsider.chunk().await.unwrap().unwrap().len();
+    let _sent = paused(&dir, grace).await;
+    let (rest, whole) = drain(outsider).await;
+    assert!(whole && first + rest >= BIG_PARTS * BIG_LEN, "{rest}");
 }
 
 /// A stream's re-check that cannot be answered for a moment (its node lags on system state)
@@ -50,10 +102,11 @@ async fn one_failed_re_check_does_not_cut_a_non_members_stream() {
     let dir = w.c.configs[behind].data_dir.clone();
     calimero_log::testing::hold_apply(&dir, calimero_node::node::SYSTEM_GROUP);
     let _noise = w.alice.orgs().create("Noise", None, None).await.unwrap();
-    let until = std::time::Instant::now() + std::time::Duration::from_millis(1200);
+    let until = tokio::time::Instant::now() + Duration::from_millis(1200);
     let mut cut = false;
-    while std::time::Instant::now() < until {
-        match outsider.chunk().await {
+    // A read waits while the node has no answer, so the time to catch up ends it.
+    while let Ok(read) = tokio::time::timeout_at(until, outsider.chunk()).await {
+        match read {
             Ok(Some(chunk)) => received += chunk.len(),
             Ok(None) => break,
             Err(_) => {
@@ -61,7 +114,7 @@ async fn one_failed_re_check_does_not_cut_a_non_members_stream() {
                 break;
             }
         }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
     calimero_log::testing::release_apply(&dir, calimero_node::node::SYSTEM_GROUP);
     assert!(
@@ -126,7 +179,6 @@ async fn a_re_check_unanswered_past_the_grace_cuts_a_non_members_stream() {
 /// Reads what is left of `outsider`, after a change that ends egress, and asserts it ended
 /// without its trailer.
 async fn assert_cut(outsider: reqwest::Response, first: usize) {
-    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
     let (rest, whole) = drain(outsider).await;
     assert!(!whole, "the non-member's stream ended whole");
     assert!(
@@ -224,7 +276,6 @@ async fn a_release_that_declares_no_egress_does_not_cut_a_members_stream_on_the_
         .map(wire)
         .unwrap();
     assert_eq!(up["status"], "ok", "{up}");
-    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
     let (rest, whole) = drain(open).await;
     assert!(
         whole && first + rest >= BIG_PARTS * BIG_LEN,
@@ -244,7 +295,6 @@ async fn turning_egress_off_does_not_cut_a_members_stream_on_the_apps_own_page()
     assert_eq!(open.status().as_u16(), 200);
     let first = open.chunk().await.unwrap().unwrap().len();
     set(&mut w, false).await;
-    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
     let (rest, whole) = drain(open).await;
     assert!(
         whole && first + rest >= BIG_PARTS * BIG_LEN,
