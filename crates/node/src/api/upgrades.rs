@@ -2147,6 +2147,7 @@ async fn ops_upgrade(
         return Err(crate::node::rejected("unknown bundle"));
     }
     // Signed before the upgrade runs on the app's group.
+    settle_app_statements(&node).await;
     let args = json!({ "bundle": target.bundle, "migrate": body.migrate });
     let consent = operator_proof(
         &node,

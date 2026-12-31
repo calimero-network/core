@@ -16,7 +16,7 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{operator, operator_proof, ApiResult, OperatorProofBody};
+use super::{operator, operator_proof, settle_app_statements, ApiResult, OperatorProofBody};
 use crate::backup::BackupError;
 use crate::error::ApiError;
 use crate::node::present_secrets::SeedSecrets;
@@ -479,6 +479,7 @@ async fn ops_restore_recovery(
         sha256: h.body_sha256.clone(),
         index: h.index,
     };
+    settle_app_statements(&node).await;
     let proof = operator_proof(
         &node,
         &app_id,
@@ -780,6 +781,7 @@ pub(super) async fn ops_restore(
     // One sent again leaves the group the first try is filling, not the one the caller named.
     let fills = filling.and_then(|r| r.source.as_ref()) == Some(&source);
     let group = b.group.filter(|_| !fills).unwrap_or(app.group);
+    settle_app_statements(&node).await;
     let proof = operator_proof(
         &node,
         &app_id,

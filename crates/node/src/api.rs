@@ -3746,6 +3746,13 @@ fn operator_time(node: &Node, subject: &str) -> u64 {
     })
 }
 
+/// Logs the cluster version that changes what the operator signs about an app, where every node
+/// supports it: raised after the statement, the signature would be for another change.
+async fn settle_app_statements(node: &Node) {
+    let feature = crate::system::cluster_version::Feature::OperatorStatements;
+    let _below = node.require_features(&[feature]).await;
+}
+
 /// The operator's proof for `method` on `subject` with `args`, to log with
 /// the decision ([`crate::proof::OperatorProof`]). Without one: `428
 /// OPERATOR_SIGNATURE_REQUIRED`, naming the statement and the exact bytes to

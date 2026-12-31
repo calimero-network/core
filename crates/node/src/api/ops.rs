@@ -968,6 +968,7 @@ async fn ops_set_replicas(
     // One signature over the target covers both of the move's writes
     // (`system::authorize`); asked for before the leader redirect, so the
     // signed retry goes to the leader as it is.
+    settle_app_statements(&node).await;
     let proof = operator_proof(
         &node,
         &app_id,
