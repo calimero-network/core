@@ -179,7 +179,7 @@ jobs:
   result:
     name: E2E result
     if: ${{ !cancelled() }}
-    needs: [plan, build-release, build-scenarios, scenarios, process-suite, slow-disk, rebuild, footprint, compute-e2e, clients, clients-swift, consent-page, release-image, release-fixtures, release-scenarios, release-process-suite, flamegraph, upgrade-range-plan, upgrade-range]
+    needs: [plan, build-release, build-scenarios, scenarios, process-suite, slow-disk, rebuild, older_restores, footprint, compute-e2e, clients, clients-swift, consent-page, release-image, release-fixtures, release-scenarios, release-process-suite, flamegraph, upgrade-range-plan, upgrade-range]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -653,6 +653,16 @@ jobs:
             target/${{ github.job }}/uploads
           if-no-files-found: ignore
           retention-days: 7
+
+  # Nightly: minutes that the nodes deleted, restored on the running cluster from what the real program
+  # brought back (crates/node/tests/fault/older_restores.py).
+  older_restores:
+    name: older restores from the uploads (merod processes)
+    needs: [plan, build-release]
+    if: needs.plan.outputs.node == 'true' && (github.event_name == 'schedule' || inputs.nightly)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps: *nightly-fault-steps
 
   # Nightly: bytes on disk, in the bucket and in memory per live byte
   # (crates/node/tests/fault/footprint.py).

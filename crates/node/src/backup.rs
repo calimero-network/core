@@ -14,7 +14,7 @@
 //!
 //! Spec: [Backups](https://calimero-network.github.io/core/protocol/operator/#backups)
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -26,6 +26,7 @@ use tracing::{info, warn};
 
 use crate::system::shard::{session_group, SESSION_SHARDS};
 
+pub(crate) mod brought_back;
 pub mod build;
 pub mod chain;
 mod checked;
@@ -353,7 +354,10 @@ pub(crate) fn open_file(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt as _;
 
     let mut options = std::fs::File::options();
-    let file = (options.read(true).custom_flags(libc::O_NONBLOCK)).open(path)?;
+    let file = match brought_back::open(path) {
+        Some(opened) => opened?.into(),
+        None => (options.read(true).custom_flags(libc::O_NONBLOCK)).open(path)?,
+    };
     if !file.metadata()?.is_file() {
         let kind = std::io::ErrorKind::InvalidInput;
         return Err(std::io::Error::new(kind, "it is not a plain file"));
@@ -497,11 +501,23 @@ fn put_aside(dir: &Path, name: &str, bytes: &[u8], at: Option<SystemTime>) -> ey
 /// # Errors
 /// It does not list whole: a name left out would pass for a file that is gone.
 pub(crate) fn names(dir: &Path) -> std::io::Result<Vec<String>> {
+    use std::io::ErrorKind::NotFound;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    match brought_back::open(dir) {
+        None => {}
+        Some(Err(e)) if e.kind() == NotFound => return Ok(Vec::new()),
+        Some(opened) => {
+            let entries = rustix::fs::Dir::new(opened?)?;
+            let name = |name: &std::ffi::CStr| OsStr::from_bytes(name.to_bytes()).to_owned();
+            let mut all = whole(entries.map(|e| Ok(name(e?.file_name()))))?;
+            all.retain(|name| !matches!(name.as_str(), "." | ".."));
+            return Ok(all);
+        }
+    }
     match std::fs::read_dir(dir) {
         // A link that leads nowhere is not a directory that was never made.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && dir.symlink_metadata().is_err() => {
-            Ok(Vec::new())
-        }
+        Err(e) if e.kind() == NotFound && dir.symlink_metadata().is_err() => Ok(Vec::new()),
         entries => whole(entries?.map(|e| Ok(e?.file_name()))),
     }
 }

@@ -67,7 +67,7 @@ use super::{MoveGuard, Node, SYSTEM_GROUP};
 use crate::api::ops::hold_with_files_on;
 use crate::app::AppMachine;
 use crate::backup::copy::Copy;
-use crate::backup::{Found, SegmentHash};
+use crate::backup::{BackupError, Found, SegmentHash};
 use crate::cluster_key::{is_being_founded, Founding};
 use crate::component::ComponentCmd;
 use crate::error::ApiError;
@@ -246,9 +246,9 @@ fn fill_rows(
 pub(crate) fn backup_code(
     cluster_key: &[u8; 32],
     found: &Found,
-) -> Result<(String, Option<String>), crate::backup::BackupError> {
+) -> Result<(String, Option<String>), BackupError> {
     let bad = |e: &dyn std::fmt::Display| {
-        crate::backup::BackupError::Bad(format!("{}/{}: {e}", found.subject, found.name))
+        BackupError::Bad(format!("{}/{}: {e}", found.subject, found.name))
     };
     let mut head = None;
     calimero_log::read_snapshot_file(
@@ -362,6 +362,26 @@ fn state_of_group(cluster_key: &[u8; 32], found: &Found, group: u64) -> eyre::Re
     SystemState::from_rows(rows.iter().map(|(k, v)| (k.as_slice(), v.as_slice())))
 }
 
+/// `e`, why the cluster is not founded, without what may name a file: a code and a sentence.
+pub(super) fn why_not_founded(e: &eyre::Report) -> String {
+    let (code, why) = match e.downcast_ref::<BackupError>() {
+        Some(e @ BackupError::NotFound(_)) => (e.code(), "a backup is missing"),
+        Some(e @ (BackupError::Bad(_) | BackupError::Unclear { .. })) => (
+            e.code(),
+            "a backup is not good, or it is not clear which is the newest",
+        ),
+        Some(e @ BackupError::UnknownFormat { .. }) => (
+            e.code(),
+            "a backup is of a format this release does not read",
+        ),
+        Some(e @ BackupError::NewerRelease { .. }) => {
+            (e.code(), "a backup was written by a newer release")
+        }
+        None => ("NOT_FOUNDED", "the node's log says why"),
+    };
+    format!("{code}: {why}")
+}
+
 /// The state to found group `group` of the system family from: its newest backup in `dir`; `None`
 /// when its directory is not there or lists none of it. With it, when that was written (Unix
 /// seconds). Anything else stops the founding, before
@@ -372,9 +392,12 @@ fn founding_state(
     subject: &str,
     group: u64,
 ) -> eyre::Result<Option<(SystemState, u64)>> {
-    let refused = |e: crate::backup::BackupError| eyre::eyre!("{}: {e}", e.code());
+    let refused = |e: BackupError| {
+        let code = e.code();
+        eyre::Report::from(e).wrap_err(code)
+    };
     let found = match crate::backup::find_newest(dir, cluster_key, subject, |g, _| g == group) {
-        Err(crate::backup::BackupError::NotFound(_)) => {
+        Err(BackupError::NotFound(_)) => {
             warn!(group, subject = %subject, "a cluster founded again has no backup of a group");
             return Ok(None);
         }
@@ -384,7 +407,8 @@ fn founding_state(
         .check_release(crate::RELEASE_VERSION)
         .map_err(refused)?;
     let state = state_of_group(cluster_key, &found, group)
-        .map_err(|e| eyre::eyre!("BAD_BACKUP: {subject}/{} does not open: {e:#}", found.name))?;
+        .map_err(|e| format!("{subject}/{} does not open: {e:#}", found.name))
+        .map_err(|why| refused(BackupError::Bad(why)))?;
     let written_at = found.manifest.as_ref().map_or(0, |m| m.written_at);
     info!(
         group,
@@ -482,7 +506,11 @@ impl Node {
         let key = self.cluster_key;
         let (mut state, written_at) =
             super::off_workers(|| founding_state(dir, &key, crate::backup::SYSTEM, SYSTEM_GROUP))?
-                .ok_or_else(|| eyre::eyre!("{} holds no system backup", dir.display()))?;
+                .ok_or_else(|| {
+                    let none = BackupError::NotFound("of the system group".into());
+                    let why = format!("{} holds no system backup", dir.display());
+                    eyre::Report::from(none).wrap_err(why)
+                })?;
         refuse_unsharded(&state)?;
         let unknown = super::off_workers(|| {
             crate::backup::tenants_beside(dir, |org| state.tenant_groups.contains_key(org))
@@ -1258,6 +1286,20 @@ impl Node {
         dirs.map(|dir| dir.join(app_id)).collect()
     }
 
+    /// Where the bytes of the files that `found` lists may lie: beside the app's backups, beside
+    /// `found`, then, for a state built here, with the uploaded backups that were brought back.
+    fn segment_dirs(&self, app_id: &str, found: &Found) -> Vec<PathBuf> {
+        let mut dirs = self.dirs_beside(app_id);
+        dirs.extend(found.path.parent().map(PathBuf::from));
+        let own =
+            (self.config.backup_dir.as_ref()).filter(|_| found.path.starts_with(self.built_dir()));
+        dirs.extend(
+            own.into_iter()
+                .flat_map(|dir| crate::backup::brought_back::app_dirs(dir, app_id)),
+        );
+        dirs
+    }
+
     /// Refuses a restore from the file `from` before anything changes, where this node, its seed, has
     /// no room for the state in it.
     pub(crate) fn require_room_for(&self, from: &Path) -> Result<(), ApiError> {
@@ -1287,7 +1329,7 @@ impl Node {
         go_on: impl Fn() -> Result<(), ApiError>,
     ) -> Result<Vec<String>, ApiError> {
         let file_key = crate::backup::file_key(&self.cluster_key, app_id);
-        let beside = self.dirs_beside(app_id);
+        let beside = self.segment_dirs(app_id, found);
         let files = self.files_of_backup(found)?;
         let all: std::collections::BTreeSet<&String> = files.iter().flatten().collect();
         let here = |hash: &str| {
@@ -1443,8 +1485,7 @@ impl Node {
         #[cfg(feature = "testing")]
         let wait = (crate::testing::SEGMENT_WAIT.get(&self.config.data_dir)).unwrap_or(wait);
         let file_key = crate::backup::file_key(&self.cluster_key, app_id);
-        let mut beside = self.dirs_beside(app_id);
-        beside.extend(found.path.parent().map(PathBuf::from));
+        let beside = self.segment_dirs(app_id, found);
         let app = self.sys(|s| s.apps.records.get(app_id).cloned());
         let mut peers = app.map_or_else(Vec::new, |app| self.other_replicas(&app));
         for addr in self.other_nodes() {
@@ -1887,7 +1928,7 @@ mod founding_tests {
 
     /// `subject`'s backup is there, so a founding stops at it with `code`, naming `file`.
     fn stops(dir: &Path, subject: &str, code: &str, file: &str) {
-        let e = found(dir, subject).expect_err("stops").to_string();
+        let e = format!("{:#}", found(dir, subject).expect_err("stops"));
         assert!(e.starts_with(code), "{e}");
         assert!(e.contains(file), "{file}: {e}");
     }
@@ -1913,7 +1954,7 @@ mod founding_tests {
         mode(0o000);
         let refused = found(dir.path(), "tenant-a");
         mode(0o700);
-        let e = refused.expect_err("stops").to_string();
+        let e = format!("{:#}", refused.expect_err("stops"));
         assert!(e.starts_with("BAD_BACKUP: tenant-a: "), "{e}");
 
         std::fs::write(dir.path().join("tenant-b"), b"no directory").unwrap();
@@ -1965,5 +2006,42 @@ mod founding_tests {
         let (dir, file) = backed_up("tenant-acme", "99.0.0");
         let name = file.strip_prefix(dir.path()).unwrap().to_str().unwrap();
         stops(dir.path(), "tenant-acme", "BACKUP_FROM_NEWER_RELEASE", name);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn why_a_cluster_is_not_founded_is_told_without_the_file() {
+        let of_file = |e: BackupError| eyre::Report::from(e).wrap_err("system/f.snap");
+        let file = || "system/f.snap".to_owned();
+        let cases = [
+            (BackupError::NotFound(file()), "BACKUP_NOT_FOUND: "),
+            (BackupError::Bad(file()), "BAD_BACKUP: "),
+            (
+                BackupError::UnknownFormat {
+                    file: file(),
+                    format: 9,
+                    merod: "9.0.0".into(),
+                },
+                "UNKNOWN_BACKUP_FORMAT: ",
+            ),
+            (
+                BackupError::NewerRelease {
+                    file: file(),
+                    backup: "9.0.0".into(),
+                    own: "1.0.0".into(),
+                },
+                "BACKUP_FROM_NEWER_RELEASE: ",
+            ),
+        ];
+        for (e, code) in cases {
+            let told = why_not_founded(&of_file(e));
+            assert!(told.starts_with(code) && !told.contains("f.snap"), "{told}");
+        }
+        let other = why_not_founded(&eyre::eyre!("/data/x does not read"));
+        assert_eq!(other, "NOT_FOUNDED: the node's log says why");
     }
 }

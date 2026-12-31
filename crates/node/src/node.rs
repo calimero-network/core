@@ -887,6 +887,8 @@ pub struct Node {
     pub(crate) restoring_system: tokio::sync::Mutex<()>,
     /// When [`Node::found`] warns that the cluster is not founded yet.
     founding_warning: Mutex<Repeated>,
+    /// What it last said then, for the operator.
+    founding_error: Mutex<Option<String>>,
     /// Per organization, root's registries epoch (`SystemMachine::registries_epoch`)
     /// at which this node found its tenant's replica of root's registries
     /// matching root's (`Node::sync_tenant`): until an entry that may change a
@@ -2022,6 +2024,7 @@ impl Node {
             sessions: RwLock::new(BTreeMap::new()),
             restoring_system: tokio::sync::Mutex::new(()),
             founding_warning: Mutex::new(Repeated::default()),
+            founding_error: Mutex::default(),
             registries_checked: Mutex::new(HashMap::new()),
             accounts_checked: Mutex::new(HashMap::new()),
             session_reads: (0..crate::system::shard::SESSION_SHARDS)
@@ -5884,14 +5887,31 @@ impl Node {
                 .founding_warning
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if warning.due(tokio::time::Instant::now(), wait) {
+            let due = warning.due(tokio::time::Instant::now(), wait);
+            // What may pass by itself is told once the log says it, anything else at once.
+            if due || wait.is_zero() {
+                *self.last_founding_error() = Some(restore::why_not_founded(e));
+            }
+            if due {
                 let error = format!("{e:#}");
                 warn!(%error, "the cluster is not founded yet");
                 #[cfg(feature = "testing")]
                 crate::testing::FOUNDING_WARNING.set(&self.config.data_dir, error);
             }
         }
+        if done.is_ok() {
+            *self.last_founding_error() = None;
+        }
         done.is_ok() && !self.sys(is_being_founded)
+    }
+
+    fn last_founding_error(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        (self.founding_error.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Why this node cannot found its cluster yet: a code and a sentence, which name no file.
+    pub(crate) fn founding_error(&self) -> Option<String> {
+        self.last_founding_error().clone()
     }
 
     /// How this node founds its cluster; `None`: it does not.

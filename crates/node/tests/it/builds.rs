@@ -23,11 +23,14 @@ use serde_json::{json, Value};
 use crate::common::{signed_up, typed, wire, Cluster};
 use crate::harness::poll::{eventually, found, until, EVENTUALLY};
 use crate::harness::{self, kv_wasm};
+use crate::pieces::all_files;
 
 const FOUNDING: &str = "f0";
 /// Replicas record the digest of their state every so many entries.
 pub(crate) const EVERY: u64 = calimero_log::digest::DIGEST_EVERY;
 
+/// Where uploaded backups are brought back to, in a backup directory.
+pub(crate) const BROUGHT_BACK: &str = ".brought-back";
 const KEYS: [&str; 5] = ["k0", "k1", "k2", "k3", "k4"];
 
 pub(crate) type Rows = Vec<(Vec<u8>, Vec<u8>)>;
@@ -631,8 +634,13 @@ async fn a_node_without_a_backup_directory_builds_nothing() {
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let app = deploy(&alice, "kv").await;
     let ops = ops_at(&c, 0).await;
-    let e = build(&ops, &app, json!({ "minute": 1 })).await.unwrap_err();
-    assert_eq!(said(&e), (409, "NO_BACKUP_DIR"), "{e}");
+    for asked in [
+        json!({ "minute": 1 }),
+        json!({ "minute": 1, "broughtBack": "r-1" }),
+    ] {
+        let e = build(&ops, &app, asked).await.unwrap_err();
+        assert_eq!(said(&e), (409, "NO_BACKUP_DIR"), "{e}");
+    }
 }
 
 /// A node with no copy of the app's organization still answers for what lies on it.
@@ -725,7 +733,7 @@ async fn one_state_is_built_at_a_time_and_goes_on_without_its_caller() {
     let _aborted = asked.await;
 
     let running = status(&ops, &w.app).await.unwrap();
-    let expected = json!({ "running": true, "minute": FIRST, "startedAt": running["startedAt"] });
+    let expected = json!({ "running": true, "minute": FIRST, "unproven": false, "startedAt": running["startedAt"] });
     assert_eq!(running, expected);
     for app in [&other, &w.app] {
         let e = build(&ops, app, json!({ "minute": FIRST }))
@@ -1068,13 +1076,9 @@ async fn a_restore_that_stopped_finds_the_built_state_again() {
     assert!(!data.join("built").join(&w.app).exists());
 }
 
-/// The bytes of a built state's files come from beside the backups, and a restore that has them
-/// nowhere names what is missing and changes nothing.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn the_files_of_a_built_state_come_from_the_backup_directory() {
-    use crate::common::egress::{file_bytes, open, stream};
-
-    let w = open(false).await;
+/// A node whose backup directory has a full copy, a pack and the bytes of the app's file, and the
+/// app's log.
+async fn with_a_file(w: &crate::common::egress::World) -> (usize, Log) {
     let at = found(EVENTUALLY, "the app has a leader", || {
         w.c.app_leader(&w.app)
     })
@@ -1090,7 +1094,29 @@ async fn the_files_of_a_built_state_come_from_the_backup_directory() {
         ..Says::default()
     };
     log.pack(&dir, FIRST, (last, last), says);
-    let ops = ops_at(&w.c, at).await;
+    (at, log)
+}
+
+/// No node's store has the bytes of the app's file any more.
+fn forget_the_file(w: &crate::common::egress::World) {
+    let bytes = crate::common::egress::file_bytes();
+    let hash = hex::encode(calimero_identity::sha256(&bytes));
+    for r in w.c.nodes.iter().flatten() {
+        r.node.engine.delete_segment(&hash).unwrap();
+    }
+}
+
+/// The bytes of a built state's files come from beside the backups, and a restore that has them
+/// nowhere names what is missing and changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_files_of_a_built_state_come_from_the_backup_directory() {
+    use crate::common::egress::{file_bytes, open, stream};
+
+    let w = open(false).await;
+    let (at, log) = with_a_file(&w).await;
+    let node = &w.c.nodes[at].as_ref().unwrap().node;
+    let (dir, ops) = (backups(&w.c, at), ops_at(&w.c, at).await);
+    let last = u64::try_from(log.entries.len()).unwrap() - 1;
     let asked = json!({ "minute": FIRST, "unproven": true });
     let built = build(&ops, &w.app, asked.clone()).await.unwrap();
     assert_eq!(built["missingSegments"], json!([]));
@@ -1098,10 +1124,7 @@ async fn the_files_of_a_built_state_come_from_the_backup_directory() {
     let segments = dir.join(&w.app).join("segments");
     let away = segments.with_file_name("away");
     std::fs::rename(&segments, &away).unwrap();
-    let hash = hex::encode(calimero_identity::sha256(&file_bytes()));
-    for r in w.c.nodes.iter().flatten() {
-        r.node.engine.delete_segment(&hash).unwrap();
-    }
+    forget_the_file(&w);
     let built = build(&ops, &w.app, asked).await.unwrap();
     let said_last = status(&ops, &w.app).await.unwrap();
     assert_eq!(said_last["built"], built);
@@ -1148,6 +1171,217 @@ async fn the_files_of_a_built_state_come_from_the_backup_directory() {
     let on_node = w.c.client(at);
     on_node.use_session(w.alice.session().await.unwrap()).await;
     assert_eq!(stream(&w, &on_node).await.unwrap(), file_bytes());
+}
+
+/// The bytes of a built state's files that lie nowhere else come from what was brought back, also
+/// after the node ran again; no other restore looks there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_files_of_a_built_state_come_from_what_was_brought_back() {
+    use crate::common::egress::{file_bytes, open, stream};
+
+    let mut w = open(false).await;
+    let (at, _log) = with_a_file(&w).await;
+    let (dir, ops) = (backups(&w.c, at), ops_at(&w.c, at).await);
+    let own = dir.join(&w.app).join("segments");
+    let brought = dir.join(BROUGHT_BACK).join("r-1/2").join(&w.app);
+    std::fs::create_dir_all(&brought).unwrap();
+    let brought = brought.join("segments");
+    std::fs::rename(&own, &brought).unwrap();
+    forget_the_file(&w);
+    let segment = (all_files(&brought).into_keys())
+        .find(|f| f.file_name().unwrap().len() == 64)
+        .unwrap();
+    let name = segment.file_name().unwrap().to_owned();
+    let asked = json!({ "minute": FIRST, "unproven": true });
+    let missing = async || {
+        let built = build(&ops, &w.app, asked.clone()).await.unwrap();
+        built["missingSegments"].clone()
+    };
+    assert_eq!(missing().await, json!([]));
+
+    let whole = std::fs::read(&segment).unwrap();
+    std::fs::write(&segment, b"x").unwrap();
+    assert_eq!(missing().await, json!([name.to_str()]), "it does not open");
+    std::fs::write(dir.join("aside"), &whole).unwrap();
+    std::fs::remove_file(&segment).unwrap();
+    std::os::unix::fs::symlink(dir.join("aside"), &segment).unwrap();
+    assert_eq!(missing().await, json!([name.to_str()]), "it is a link");
+    std::fs::remove_file(&segment).unwrap();
+    std::fs::write(&segment, &whole).unwrap();
+    // One that another node uploaded does not stand in the way.
+    let others = dir.join(BROUGHT_BACK).join("r-1/1").join(&w.app);
+    std::fs::create_dir_all(others.join("segments")).unwrap();
+    std::fs::write(others.join("segments").join(&name), b"x").unwrap();
+    assert_eq!(missing().await, json!([]));
+    // One of its own that is damaged does not stand in the way.
+    std::fs::create_dir(&own).unwrap();
+    std::fs::write(own.join(&name), b"x").unwrap();
+    let built = build(&ops, &w.app, asked.clone()).await.unwrap();
+    assert_eq!(built["missingSegments"], json!([]));
+
+    let of_app = std::fs::read_dir(dir.join(&w.app)).unwrap();
+    let names = of_app.map(|f| f.unwrap().file_name().into_string().unwrap());
+    let state = (names.into_iter())
+        .find(|n| n.ends_with("-k.snap"))
+        .unwrap();
+    let e = restore(&w.c, at, &w.app, json!({ "backup": state }))
+        .await
+        .unwrap_err();
+    assert_eq!(said(&e), (409, "RECOVERY_SEGMENTS_MISSING"), "{e}");
+
+    let before = all_files(&dir.join(BROUGHT_BACK));
+    w.c.restart(at, |_| {}).await;
+    let body = json!({ "built": built["name"], "unproven": true });
+    let _restored = restore(&w.c, at, &w.app, body).await.unwrap();
+    let on_node = w.c.client(at);
+    on_node.use_session(w.alice.session().await.unwrap()).await;
+    assert_eq!(stream(&w, &on_node).await.unwrap(), file_bytes());
+    assert!(all_files(&dir.join(BROUGHT_BACK)) == before);
+}
+
+/// Says in `folder` what was brought back there.
+fn says_ready(folder: &Path, said: &Value) {
+    std::fs::write(folder.join("state.json"), said.to_string()).unwrap();
+}
+
+/// A build of what was brought back reads that folder alone, once it says that all is there for
+/// this app and minute, and names what in it is no good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_minute_is_built_from_what_was_brought_back_alone() {
+    let mut w = backed_up(1).await;
+    let ops = ops_at(&w.c, 0).await;
+    let own = backups(&w.c, 0);
+    let folder = own.join(BROUGHT_BACK).join("r-1");
+    let asked = json!({ "minute": SECOND, "broughtBack": "r-1" });
+    let refused = async |body: &Value, status: u16, code: &str| {
+        let e = build(&ops, &w.app, body.clone()).await.unwrap_err();
+        assert_eq!(said(&e), (status, code), "{body}: {e}");
+        e.to_string()
+    };
+    for id in ["", ".", "../r-1", "r_1", &"a".repeat(65)] {
+        let body = json!({ "minute": SECOND, "broughtBack": id });
+        let _why = refused(&body, 400, "BAD_REQUEST").await;
+    }
+    let _why = refused(&asked, 409, "NOT_BROUGHT_BACK").await;
+    let name = w.log.copy(&folder.join("1"), COPY_AT);
+    w.first(&folder, Says::default());
+    w.second(&folder, Says::default());
+    let _why = refused(&asked, 409, "NOT_BROUGHT_BACK").await;
+    let all = json!({ "id": "r-1", "app": w.app, "minute": SECOND, "what": "state", "tars": 3 });
+    for (field, other) in [
+        ("id", json!("r-2")),
+        ("app", json!("another")),
+        ("minute", json!(FIRST)),
+        ("what", json!("files")),
+        ("minute", json!(null)),
+    ] {
+        let mut said = all.clone();
+        said[field] = other;
+        says_ready(&folder, &said);
+        let _why = refused(&asked, 409, "NOT_BROUGHT_BACK").await;
+    }
+    says_ready(&folder, &all);
+    let built = build(&ops, &w.app, asked.clone()).await.unwrap();
+    assert_eq!(built["proven"], true, "{built}");
+    assert!(built_rows(&w.c, 0, &w.app, &built) == w.rows[1]);
+    let how = status(&ops, &w.app).await.unwrap();
+    assert_eq!(how["broughtBack"], "r-1", "{how}");
+
+    // Files of the same names that another node uploaded take nothing away.
+    let others = folder.join("0").join(&w.app);
+    std::fs::create_dir_all(&others).unwrap();
+    let real = folder.join("1").join(&w.app);
+    let (manifest, proof) = (format!("{name}.manifest"), format!("{name}.proof"));
+    let read = |name: &str| std::fs::read(real.join(name)).unwrap();
+    let mut as_long = read(&name);
+    as_long[0] ^= 1;
+    for (copy, said, proves) in [
+        (&as_long[..], read(&manifest), None),
+        (b"x", read(&manifest), Some(b"x")),
+        (&as_long[..], b"x".to_vec(), Some(b"x")),
+    ] {
+        std::fs::write(others.join(&name), copy).unwrap();
+        std::fs::write(others.join(&manifest), said).unwrap();
+        if let Some(proves) = proves {
+            std::fs::write(others.join(&proof), proves).unwrap();
+        }
+        let built = build(&ops, &w.app, asked.clone()).await.unwrap();
+        assert_eq!(
+            (&built["proven"], &built["unread"]),
+            (&json!(true), &json!([]))
+        );
+        assert!(built_rows(&w.c, 0, &w.app, &built) == w.rows[1]);
+    }
+
+    // The node's own directory has each of these whole.
+    let pack = |minute: u64| format!("{PIECES}/{minute}.1.0000000000000000.pack");
+    let (first, second) = (folder.join(pack(FIRST)), folder.join(pack(SECOND)));
+    let whole = std::fs::read(&first).unwrap();
+    std::fs::remove_file(&first).unwrap();
+    let _why = refused(&asked, 409, "BACKUP_GAP").await;
+    std::fs::write(&first, b"x").unwrap();
+    let why = refused(&asked, 409, "BACKUP_GAP").await;
+    assert!(why.contains(&pack(FIRST)), "it does not open: {why}");
+    std::fs::remove_file(&first).unwrap();
+    std::os::unix::fs::symlink(own.join(pack(FIRST)), &first).unwrap();
+    let why = refused(&asked, 409, "BACKUP_GAP").await;
+    assert!(why.contains(&pack(FIRST)), "it is a link: {why}");
+    std::fs::remove_file(&first).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&first).status();
+    assert!(made.unwrap().success());
+    let why = refused(&asked, 409, "BACKUP_GAP").await;
+    assert!(why.contains(&pack(FIRST)), "it is a pipe: {why}");
+    std::fs::remove_file(&first).unwrap();
+    std::fs::write(&first, &whole).unwrap();
+    let away = folder.with_file_name("away");
+    std::fs::rename(folder.join(PIECES), &away).unwrap();
+    std::os::unix::fs::symlink(own.join(PIECES), folder.join(PIECES)).unwrap();
+    let why = refused(&asked, 400, "BAD_BACKUP").await;
+    assert!(why.contains(&format!("{PIECES}: ")), "{why}");
+    std::fs::remove_file(folder.join(PIECES)).unwrap();
+    std::fs::rename(&away, folder.join(PIECES)).unwrap();
+    let proven = std::fs::read(&second).unwrap();
+    let says = Says {
+        unproven: true,
+        ..Says::default()
+    };
+    w.second(&folder, says);
+    let _why = refused(&asked, 409, "NOT_PROVEN").await;
+    std::fs::write(&second, proven).unwrap();
+
+    // The node's own files are not needed, and a node that ran again goes on with what is there.
+    std::fs::remove_dir_all(own.join(PIECES)).unwrap();
+    std::fs::remove_dir_all(own.join(&w.app)).unwrap();
+    let before = all_files(&folder);
+    w.c.restart(0, |_| {}).await;
+    let ops = ops_at(&w.c, 0).await;
+    let built = build(&ops, &w.app, asked).await.unwrap();
+    let body = json!({ "built": built["name"] });
+    let restored = restore(&w.c, 0, &w.app, body).await.unwrap();
+    let index = restored["status"]["applied"].as_u64().unwrap();
+    let rows = rows_on(&w.c, 0, &w.app, index).await;
+    assert!(given_back(&rows) == given_back(&w.rows[1]));
+    assert!(all_files(&folder) == before);
+}
+
+/// A restore that names the group it replaces changes nothing once the app is in another one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restore_of_another_group_than_the_one_named_is_refused() {
+    let w = backed_up(1).await;
+    let ops = ops_at(&w.c, 0).await;
+    let built = build(&ops, &w.app, json!({ "minute": SECOND }))
+        .await
+        .unwrap();
+    let node = &w.c.nodes[0].as_ref().unwrap().node;
+    let group = || node.sys(|s| s.apps.records[&w.app].group);
+    let first = group();
+    let body = json!({ "built": built["name"], "group": first });
+    let _restored = restore(&w.c, 0, &w.app, body.clone()).await.unwrap();
+    let second = group();
+    assert_ne!(first, second);
+    let e = restore(&w.c, 0, &w.app, body).await.unwrap_err();
+    assert_eq!(said(&e), (409, "APP_GROUP_CHANGED"), "{e}");
+    assert_eq!(group(), second, "nothing changed");
 }
 
 /// Neither route answers anyone but the operator, nor one who only says that a node vouches for it.

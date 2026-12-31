@@ -38,7 +38,8 @@ class ReportApp:
             app (str):
             group (int):
             scope (Union['AppScopeType0', 'AppScopeType1']): The scope whose approvals cover an app: its organization.
-                `account` is only `GET /auth/apps`' own scope: the apps the account owns, wherever they are.
+                `account` is only `GET /auth/apps`' own scope: the apps the account owns, wherever they are. `joint` is only in
+                `GET /ops/apps`: `true` where a joint account owns the organization, whose apps the operator restores none of.
             bundle (str):
             package (Union['ReportAppPackageType0', None]):
             publisher (Union['ReportAppPublisherType0', None]):

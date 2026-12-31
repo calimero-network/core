@@ -427,8 +427,7 @@ fn build_knowing(
     let asked = Asked {
         app: app.to_owned(),
         minute,
-        since: 0,
-        searching: false,
+        ..Asked::default()
     };
     let built = Build {
         dir: node.config.backup_dir.as_ref().unwrap(),
@@ -856,7 +855,7 @@ async fn an_earlier_minute_is_built_from_what_was_written_and_restored() {
     let group = node.hosted(&w.app).unwrap().id();
 
     let ops = ops_of(&w, &node).await;
-    let built = ops.ops().build(&w.app, START + 1, None, None).await;
+    let built = ops.ops().build(&w.app, START + 1, None, None, None).await;
     let built = wire(built.unwrap());
     assert_eq!(built["proven"], json!(true), "{built}");
     let body = json!({ "built": built["name"] });
@@ -937,7 +936,7 @@ async fn collected(nodes: &[Option<Running>], minute: u64) -> tempfile::TempDir 
 }
 
 /// Every file under `dir`, with its bytes.
-fn all_files(dir: &std::path::Path) -> BTreeMap<PathBuf, Vec<u8>> {
+pub(crate) fn all_files(dir: &std::path::Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut all = BTreeMap::new();
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
@@ -972,7 +971,7 @@ async fn an_app_comes_back_from_a_copy_and_packs_after_a_founding() {
     let e = ops_signed(&ops, &path, json!({})).await.unwrap_err();
     assert_eq!(e.code(), Some("UNKNOWN_BACKUP_FORMAT"), "{e}");
 
-    let built = ops.ops().build(&w.app, START + 1, None, None).await;
+    let built = ops.ops().build(&w.app, START + 1, None, None, None).await;
     let built = wire(built.unwrap());
     assert_eq!(built["proven"], json!(true), "{built}");
     let body = json!({ "built": built["name"] });
@@ -992,10 +991,13 @@ async fn an_app_comes_back_from_a_copy_and_packs_after_a_founding() {
     // Once the founder's own directory has a copy of the app, it is asked first.
     let own = founder.config.backup_dir.as_ref().unwrap();
     crate::builds::copy_now(&now, &w.app, own, START + 9).await;
-    let e = ops.ops().build(&w.app, START + 2, None, None).await;
+    let e = ops.ops().build(&w.app, START + 2, None, None, None).await;
     assert_eq!(e.unwrap_err().code(), Some("MINUTE_NOT_BACKED_UP"));
     let founding = built["founding"].as_str();
-    let built = ops.ops().build(&w.app, START + 2, founding, None).await;
+    let built = ops
+        .ops()
+        .build(&w.app, START + 2, founding, None, None)
+        .await;
     let built = wire(built.unwrap());
     assert_eq!(built["proven"], json!(true), "{built}");
     assert_eq!(built["founding"].as_str(), founding);
@@ -1027,7 +1029,7 @@ async fn the_files_of_a_built_state_come_back_after_a_founding() {
     .await;
     let ops = w.c.client(0);
     ops.use_api_key("ops-secret").await;
-    let built = ops.ops().build(&w.app, START + 1, None, None).await;
+    let built = ops.ops().build(&w.app, START + 1, None, None, None).await;
     let built = wire(built.unwrap());
     assert_eq!(built["proven"], json!(true), "{built}");
     assert_eq!(built["missingSegments"], json!([]), "{built}");
@@ -1045,7 +1047,7 @@ async fn the_files_of_a_built_state_come_back_after_a_founding() {
 /// The code a request for the app's state in `minute` ends with, `None` once it is built.
 async fn asked(w: &World, node: &Arc<Node>, minute: u64) -> Option<String> {
     let ops = ops_of(w, node).await;
-    let built = ops.ops().build(&w.app, minute, None, None).await;
+    let built = ops.ops().build(&w.app, minute, None, None, None).await;
     match built {
         Ok(b) => {
             assert!(wire(b)["proven"] == json!(true), "built, and not as proven");
@@ -1440,7 +1442,7 @@ async fn an_open_difference_goes_with_the_app_into_its_next_group() {
     pass(&node, START + 1).await.unwrap();
     let left = node.hosted(&w.app).unwrap().id();
     let ops = ops_of(&w, &node).await;
-    let built = ops.ops().build(&w.app, START, None, None).await;
+    let built = ops.ops().build(&w.app, START, None, None, None).await;
     let body = json!({ "built": wire(built.unwrap())["name"] });
     differ(&w, &node, node.hosted(&w.app).unwrap().applied(), 0).await;
     let path = format!("ops/apps/{}/restore", w.app);

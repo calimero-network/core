@@ -850,13 +850,20 @@ pub struct BuildStatusError {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /ops/apps/{app}/build`: whether the last build of the app's state on this node runs (`running`), whether it still looks through the backup files for what it needs (`searching`), the Unix minute asked for, when it began and ended (Unix seconds), and what it `built` or the `error` it ended with (`NODE_STOPPING`, without `endedAt`: the node stopped before it said how it went).
+/// `GET /ops/apps/{app}/build`: whether the last build of the app's state on this node runs (`running`), whether it still looks through the backup files for what it needs (`searching`), the Unix minute asked for and the `founding`, `unproven` and `broughtBack` named with it, when it began and ended (Unix seconds), and what it `built` or the `error` it ended with (`NODE_STOPPING`, without `endedAt`: the node stopped before it said how it went).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BuildStatus {
     pub running: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub searching: Option<bool>,
     pub minute: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub founding: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unproven: Option<bool>,
+    #[serde(rename = "broughtBack")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brought_back: Option<String>,
     #[serde(rename = "startedAt")]
     pub started_at: u64,
     #[serde(rename = "endedAt")]
@@ -1698,10 +1705,13 @@ pub struct OpsStatusFoundedAgain {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. `backups` is its `--backup-dir` (left out without one), and an item's `backup` the app's newest backup there, while this node backs the app up. `foundedAgain` is as in `GET /health`.
+/// `GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. `backups` is its `--backup-dir` (left out without one), and an item's `backup` the app's newest backup there, while this node backs the app up. `foundedAgain` is as in `GET /health`. `foundingError` is there while this node cannot found its cluster (again): a code and why, as `UNKNOWN_BACKUP_FORMAT: a backup is of a format this release does not read`; the node's log names the file.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OpsStatus {
     pub node: u64,
+    #[serde(rename = "foundingError")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub founding_error: Option<String>,
     pub system: GroupStatus,
     pub governance: Governance,
     pub items: Vec<OpsStatusItemsItem>,
@@ -7800,15 +7810,17 @@ pub struct OutboundApproval {
     pub extra: Map<String, Value>,
 }
 
-/// The scope whose approvals cover an app: its organization. `account` is only `GET /auth/apps`' own scope: the apps the account owns, wherever they are.
+/// The scope whose approvals cover an app: its organization. `account` is only `GET /auth/apps`' own scope: the apps the account owns, wherever they are. `joint` is only in `GET /ops/apps`: `true` where a joint account owns the organization, whose apps the operator restores none of.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum AppScope {
     #[serde(rename = "org")]
     Org {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        personal: Option<bool>,
+        joint: Option<bool>,
         org: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        personal: Option<bool>,
     },
     #[serde(rename = "account")]
     Account,
@@ -9451,6 +9463,8 @@ pub struct OpsRestoreRequest {
     pub built: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unproven: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

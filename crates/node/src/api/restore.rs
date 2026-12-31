@@ -45,6 +45,9 @@ pub(super) struct RestoreBody {
     /// Takes a state that nothing proves.
     #[serde(default)]
     unproven: bool,
+    /// The app group it replaces: refused once the app is in another one.
+    #[serde(default)]
+    group: Option<u64>,
     #[serde(default)]
     operator_proof: Option<OperatorProofBody>,
 }
@@ -506,7 +509,7 @@ async fn ops_restore_recovery(
             left: None,
             proof,
         };
-        let group = logged_restore(&node, &app_id, restore, &file).await?;
+        let group = logged_restore(&node, &app_id, restore, &file, None).await?;
         node.seed_with(
             (&app_id, group),
             index,
@@ -528,6 +531,20 @@ async fn ops_restore_recovery(
     })
     .await
     .map_err(|e| ApiError::internal(&e.to_string()))?
+}
+
+/// Refuses where an app is `now` in another group than the caller `expected`, unless a restore
+/// under way `fills` that group from this one's own `source`: it was sent again.
+fn require_group(
+    now: u64,
+    expected: u64,
+    fills: Option<&RestoreSource>,
+    source: &RestoreSource,
+) -> Result<(), ApiError> {
+    if now == expected || fills == Some(source) {
+        return Ok(());
+    }
+    Err(crate::node::rejected(crate::system::APP_GROUP_CHANGED))
 }
 
 /// Claim `app` for a restore, before it is logged and until its first try ends.
@@ -621,6 +638,10 @@ pub(super) async fn ops_restore(
         ));
     }
     if let Some(r) = b.recovery {
+        if b.group.is_some() {
+            let why = "a restore from a recovery file names no group";
+            return Err(ApiError::bad_request("BAD_REQUEST", why));
+        }
         let signed = (b.use_backup_secrets, b.operator_proof);
         return ops_restore_recovery(node, app_id, r, signed).await;
     }
@@ -759,7 +780,7 @@ pub(super) async fn ops_restore(
             left: None,
             proof,
         };
-        let group = logged_restore(&node, &app_id, restore, &found.path).await?;
+        let group = logged_restore(&node, &app_id, restore, &found.path, b.group).await?;
         node.seed_restore(&app_id, group, &found, &moving, None)
             .await
             .map(|r| {
@@ -782,6 +803,7 @@ async fn logged_restore(
     app_id: &str,
     mut restore: SystemCmd,
     file: &std::path::Path,
+    expected: Option<u64>,
 ) -> Result<u64, ApiError> {
     let SystemCmd::RestoreApp {
         source,
@@ -796,6 +818,15 @@ async fn logged_restore(
     let request = calimero_identity::b64url(&calimero_identity::random::<16>());
     let of = (source.sha256.as_str(), request.as_str());
     let from = node.hold_secrets(app_id, of, *use_backup_secrets).await?;
+    if let Some(expected) = expected {
+        let app = node.sys(|s| s.apps.records.get(app_id).cloned());
+        let fills = app.and_then(|a| a.restore).and_then(|r| r.source);
+        if let Err(e) = require_group(from.group, expected, fills.as_ref(), source) {
+            node.forget_secrets_of(app_id, &request).await;
+            return Err(e);
+        }
+    }
+    // From here on the log refuses it once the app is in another group than `from`.
     *left = (node.feature_logged(Feature::PresentSecrets)).then_some(from);
     let logged = PendingRestore {
         seed: replicas.first().copied(),
@@ -909,5 +940,25 @@ mod holder_tests {
             parse_holder("operator", true).unwrap(),
             BackupHolder::Operator
         );
+    }
+}
+
+#[cfg(test)]
+mod group_tests {
+    use super::{require_group, RestoreSource};
+
+    #[test]
+    fn a_restore_goes_on_in_the_group_named_or_in_the_one_it_fills_itself() {
+        let [mine, another] = ["mine", "another"].map(|name| RestoreSource {
+            name: name.into(),
+            sha256: String::new(),
+            index: 1,
+        });
+        assert!(require_group(5, 5, None, &mine).is_ok());
+        assert!(require_group(6, 5, Some(&mine), &mine).is_ok());
+        for fills in [None, Some(&another)] {
+            let e = require_group(6, 5, fills, &mine).unwrap_err();
+            assert_eq!((e.status, e.code.as_str()), (409, "APP_GROUP_CHANGED"));
+        }
     }
 }

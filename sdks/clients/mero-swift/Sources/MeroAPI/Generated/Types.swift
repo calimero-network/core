@@ -18801,7 +18801,7 @@ public enum Components {
                 case reviewed
             }
         }
-        /// The scope whose approvals cover an app: its organization. `account` is only `GET /auth/apps`' own scope: the apps the account owns, wherever they are.
+        /// The scope whose approvals cover an app: its organization. `account` is only `GET /auth/apps`' own scope: the apps the account owns, wherever they are. `joint` is only in `GET /ops/apps`: `true` where a joint account owns the organization, whose apps the operator restores none of.
         ///
         /// - Remark: Generated from `#/components/schemas/AppScope`.
         @frozen public enum AppScope: Codable, Hashable, Sendable {
@@ -19924,25 +19924,31 @@ public enum Components {
             public var org: Swift.String
             /// - Remark: Generated from `#/components/schemas/AppScopeOrg/personal`.
             public var personal: Swift.Bool?
+            /// - Remark: Generated from `#/components/schemas/AppScopeOrg/joint`.
+            public var joint: Swift.Bool?
             /// Creates a new `AppScopeOrg`.
             ///
             /// - Parameters:
             ///   - kind:
             ///   - org:
             ///   - personal:
+            ///   - joint:
             public init(
                 kind: Components.Schemas.AppScopeOrg.KindPayload,
                 org: Swift.String,
-                personal: Swift.Bool? = nil
+                personal: Swift.Bool? = nil,
+                joint: Swift.Bool? = nil
             ) {
                 self.kind = kind
                 self.org = org
                 self.personal = personal
+                self.joint = joint
             }
             public enum CodingKeys: String, CodingKey {
                 case kind
                 case org
                 case personal
+                case joint
             }
         }
         /// - Remark: Generated from `#/components/schemas/AppScopeAccount`.

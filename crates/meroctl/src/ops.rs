@@ -140,6 +140,10 @@ pub enum OpsCmd {
         /// Take a state the replicas are not known to have agreed on.
         #[arg(long)]
         unproven: bool,
+        /// Build from the uploaded backups that were brought back to this node for the request ID,
+        /// and from nothing else.
+        #[arg(long, value_name = "ID")]
+        brought_back: Option<String>,
     },
     /// Restore an instance from a sealed backup in this node's `--backup-dir`
     /// (`{backup-dir}/{app}/{name}`); this node seeds it and becomes its
@@ -399,8 +403,10 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
             minute,
             founding,
             unproven,
+            brought_back,
         } => {
-            let built = build(client, &context, minute, founding.as_deref(), unproven).await?;
+            let from = (founding.as_deref(), brought_back.as_deref());
+            let built = build(client, &context, minute, from, unproven).await?;
             notes(&built).for_each(|note| eprintln!("{note}"));
             built
         }
@@ -713,7 +719,7 @@ async fn build(
     client: &Client,
     context: &str,
     minute: u64,
-    founding: Option<&str>,
+    (founding, brought_back): (Option<&str>, Option<&str>),
     unproven: bool,
 ) -> eyre::Result<Value> {
     let ops = client.ops();
@@ -721,7 +727,8 @@ async fn build(
         Err(e) if e.code() == Some("NOT_FOUND") => None,
         last => Some(last?),
     };
-    let asked = ops.build(context, minute, founding, unproven.then_some(true));
+    let unproven = unproven.then_some(true);
+    let asked = ops.build(context, minute, founding, unproven, brought_back);
     match asked.await {
         Ok(built) => to_json(&built),
         Err(e) if e.code().is_some() => Err(not_built(&e.to_string(), e.details())),

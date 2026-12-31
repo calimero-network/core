@@ -123,6 +123,7 @@ async fn ops_status(
     // credentials (`/ops/placement` is the same: ids, zones, releases, counts).
     Ok(Json(OpsStatus {
         node: node.config.node_id,
+        founding_error: node.founding_error(),
         system: node.system_status(),
         governance: node.sys(crate::system::SystemState::governance),
         items: groups,
@@ -2247,8 +2248,12 @@ pub(super) enum JobNodeVerdict {
 /// and its outbound service (absent on a node of an earlier release), its backups (absent
 /// without `--backup-dir` too), and when the cluster was last founded again (absent: never).
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct OpsStatus {
     node: u64,
+    /// Why this node cannot found its cluster yet; left out once it is founded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    founding_error: Option<String>,
     system: calimero_log::Status,
     governance: crate::system::Governance,
     items: Vec<HostedGroup>,

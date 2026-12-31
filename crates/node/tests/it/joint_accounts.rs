@@ -708,6 +708,37 @@ async fn members_approve_an_upgrade_without_a_restore_point_as_such() {
     assert_eq!(w.owner_and_version().await.1, V2);
 }
 
+/// The operator sees which apps are of an organization a joint account owns: none is restored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_operator_sees_which_apps_a_joint_account_owns() {
+    let mut w = World::installed(&[]).await;
+    let ops = w.c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let scope = async |app: &str| {
+        let apps = wire(ops.ops().apps(None, None).await.unwrap());
+        let mut items = apps["items"].as_array().unwrap().iter();
+        items.find(|a| a["app"] == app).unwrap()["scope"].clone()
+    };
+    let alone = json!({ "kind": "org", "org": w.org });
+    assert_eq!(scope(&w.app).await, alone);
+    let joint = w.joint().await;
+    w.hand_to(&joint).await;
+    let jointly = json!({ "kind": "org", "org": w.org, "joint": true });
+    assert_eq!(scope(&w.app).await, jointly);
+    let own = wire(
+        w.alice
+            .client
+            .orgs()
+            .apps(&w.org, None, None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        own["items"][0]["scope"], alone,
+        "its people see it elsewhere"
+    );
+}
+
 /// No app of another organization is made that names the joint account's app as its member, not
 /// even in an entry a node made up, so it holds up no upgrade the members approve.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

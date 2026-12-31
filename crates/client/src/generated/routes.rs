@@ -2452,11 +2452,13 @@ impl Ops<'_> {
         minute: u64,
         founding: Option<&str>,
         unproven: Option<bool>,
+        brought_back: Option<&str>,
     ) -> Result<StateBuilt> {
         let mut fields = Map::new();
         route::put(&mut fields, "minute", &minute)?;
         route::put_some(&mut fields, "founding", founding)?;
         route::put_some(&mut fields, "unproven", unproven)?;
+        route::put_some(&mut fields, "broughtBack", brought_back)?;
         let body = Value::Object(fields);
         let req = Request::new(
             Method::POST,

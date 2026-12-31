@@ -120,7 +120,8 @@ operator has no list of trusted external endpoints, a TEE included
 
 `GET /ops/apps` is how the operator follows a rollout: per app, its id, group
 and **scope** (`{ kind: "org", org }`, with `personal: true` for a personal
-organization, never the account), the **bundle digest** it runs, its publisher (the package's pinned signer,
+organization, never the account, and `joint: true` where a joint account owns it, whose
+apps the operator does not restore), the **bundle digest** it runs, its publisher (the package's pinned signer,
 with the package), who holds
 app upgrades, its **last upgrade** (`from` and `to` digests, with each end's
 release where the operator may see it, when, whether it
@@ -692,9 +693,14 @@ rollback of the app's data, never a way to read it. A backup restores only on
 the cluster that sealed it (the same K_c), for the app its manifest names, on
 the release that wrote it or a later one ([Restore an app](/operate/runbooks/#restore-an-app)).
 
+A caller that decided on what it saw earlier names the app's `group` of then.
+Where the app was restored or undone since, the restore is refused `409 APP_GROUP_CHANGED` and nothing is changed.
+The log judges it too, so nothing comes in between.
+Known limit: below the cluster version of `presentSecrets` only the node looks, and a restore logged in the moment after that is not seen.
+
 ### The state of a minute
 
-`POST /ops/apps/{app}/build { minute, founding?, unproven? }` builds the state an app had after the
+`POST /ops/apps/{app}/build { minute, founding?, unproven?, broughtBack? }` builds the state an app had after the
 last entry of a minute (a Unix minute: seconds since the epoch, divided by 60), as a backup the
 [restore](#restore) takes. The node it is sent to builds it, from full copies of the app's state
 (backup format 2, in `{dir}/{app}/`) and the packs of log entries after them (`{dir}/pieces/`) in its
@@ -704,6 +710,7 @@ on meanwhile, and nothing of it changes.
 It takes all of them from one directory: `--restore-from` first while the app waits for its backup, else its own.
 It asks the other one only where the first has nothing of the app, or of the `founding` that is named.
 It writes nothing into either.
+With `broughtBack` it takes them from [what was brought back](#backups-brought-back) alone.
 
 **A build never gives a state newer than the end of the minute, and says as of when it is.**
 What counts is when an entry was applied, not the minute in a file's name.
@@ -751,7 +758,8 @@ Compressed sizes can also give hints about content.
 - **Where it lies.** In `{data}/built/{app}/` of that node, outside the backup directory, so it is not
   copied elsewhere with it. It is removed 24 hours after it was built, or later where
   the quota `restoreFilesKeptHours` says so, but never while the app is
-  being restored or moved. A restore of it takes the bytes of files from `{dir}/{app}/segments/`.
+  being restored or moved. A restore of it takes the bytes of files from `{dir}/{app}/segments/`, then from
+  [what was brought back](#backups-brought-back).
 - **A node that stops** ends a build that still reads (`503 NODE_STOPPING`); the last step, writing the
   file, is not cut short. After the node runs again, `GET` says how the build ended.
 
@@ -780,7 +788,7 @@ The answer names the state: `name` and `sha256` of its file, the `founding` and 
   Entries from long before the copy or long after the minute are used only where the others do not give a
   proven state.
 - `missingSegments`: segments of the state's files that are neither in this node's store nor in its backup
-  directory (`moreMissing`: how many more). A restore asks the other nodes for them. Where the build's time
+  directory, [what was brought back](#backups-brought-back) included (`moreMissing`: how many more). A restore asks the other nodes for them. Where the build's time
   was over before it looked for them, `segmentsUnchecked` says so.
 
 A state that is not proven is refused `409 NOT_PROVEN` unless the request sends `unproven`. Its file's
@@ -793,6 +801,7 @@ be had, where it looked for them:
 | Code | Why |
 | --- | --- |
 | `404 BACKUP_NOT_FOUND` | No full copy and no pack of the app is in the directory |
+| `409 NOT_BROUGHT_BACK` | What `broughtBack` names is not all on this node, or is of another app or minute |
 | `409 FOUNDING_NOT_CLEAR` | Files of more than one founding of the cluster are there, or none of the one asked for: `details.foundings` names them |
 | `409 MINUTE_NOT_BACKED_UP` | No file says where the app's log ended in that minute or up to a minute before (for a quiet app, until it is named again, every 10 minutes), or the files' minutes and entries are not in one order, as a node's clock was wrong or the app was restored: the message names two files that disagree. Where a clock was wrong, move that node's file out of the directory and build again. The minutes around a move of the app to another log, in which files name both, are refused so too. A clock about a minute off, or any wrong clock where only one node wrote the files, may show in no file: the state may then be that of another minute |
 | `409 APP_BETWEEN_GROUPS` | The app moved from one log to another around that minute |
@@ -803,6 +812,26 @@ be had, where it looked for them:
 | `400 BAD_BACKUP` | The files contradict each other, do not give the state they say, or a file lies where a directory belongs |
 | `409 BUILD_TOO_LARGE` | The node has too little memory free, or the build would leave less than 15 % of its data disk free: build it on a larger one |
 | `409 BUILD_TOO_LONG` | The state was not built within `maxRestoreBuildHours` (6 by default): build it on a faster node, or a minute sooner after a full copy |
+
+### Backups brought back
+
+A node deletes backups it has uploaded, so its own directory does not give every minute back.
+Another program on the node can bring uploaded files back into `{dir}/.brought-back/{id}/`, where `id` names the request (1 to 64 letters, digits and hyphens).
+It holds `pieces/`, as a backup directory does, and for each node that uploaded files `{node}/{app}/` and `{node}/{app}/segments/`.
+One node's files do not affect another's: where two have a file of the same name, the node takes the one that is right.
+A copy is right when its SHA-256 is the one its sealed manifest names, a manifest, a proof or a segment when it opens.
+
+- **When it is whole.** The program writes `state.json` last: `{ "id", "app", "minute", "what": "state" }`.
+  A build with `broughtBack: "{id}"` begins only when that file names the same id, app and minute, else it is refused `409 NOT_BROUGHT_BACK`.
+- **What a build reads.** That folder alone, and nothing of the node's own backups.
+  Each file is opened under the cluster's key and judged as any other: a file that does not open is named in `unread`, and one that is missing is refused as a gap.
+- **What a restore reads.** The bytes of a file are looked for in the node's store, in `{dir}/{app}/segments/`, then in these folders, then on the other nodes.
+  Only a restore of a built state looks in these folders. They may be brought back after the build, which names them in `missingSegments`.
+- **Which build it was.** `GET /ops/apps/{app}/build` answers the `minute`, `broughtBack`, `founding` and `unproven` that were asked for, also while the build runs.
+  A caller that did not get the build's own answer compares all of them before it takes the result.
+- **Links.** Whoever can write to the disk could place a link there, so the node follows none from `.brought-back` on, and opens plain files only.
+- **Not the node's own.** The node writes and deletes nothing in there.
+  The files count neither as its backups in `GET /ops/status` nor for what it deletes. The program that brought them back removes them.
 
 ### The recovery disk
 
