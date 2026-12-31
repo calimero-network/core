@@ -38,6 +38,7 @@ mod backup_files;
 mod backup_pass;
 pub(crate) mod blob_guards;
 pub(crate) mod builds;
+pub(crate) mod clean_up;
 mod cluster_version;
 mod component;
 pub mod difference;
@@ -875,6 +876,7 @@ pub struct Node {
     /// What this node's last backup pass found in `--backup-dir` (`GET /ops/status`).
     backups_checked: Mutex<Option<Arc<crate::backup::Checked>>>,
     pub(crate) backup_files: backup_files::BackupFiles,
+    clean_up: clean_up::CleanUp,
     pub(crate) pieces: pieces::Pieces,
     /// Held while this node places a new tenant or session group and records it
     /// (`FoundGroup`), so the groups it founds in one reconcile each count the ones before
@@ -2038,6 +2040,7 @@ impl Node {
             unkept_builds: Mutex::default(),
             backups_checked: Mutex::new(None),
             backup_files: backup_files::BackupFiles::default(),
+            clean_up: clean_up::CleanUp::default(),
             pieces: pieces::Pieces::default(),
             placing: tokio::sync::Mutex::new(()),
             inflight,

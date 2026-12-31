@@ -56,6 +56,7 @@ use serde_json::{json, Value};
 use tracing::debug;
 
 use self::files::{blobs_of, stored_of_blobs, Blob, NodeFiles, PendingBytes, Stored};
+use super::engines::Flight;
 use super::{has_copy, status_of, CallRequest, Node, ViewAnswer, ViewRequest};
 use crate::api::{Reach, FEATURE_NOT_ACTIVE};
 use crate::app::{AppMachine, Status};
@@ -1476,20 +1477,42 @@ impl Node {
     /// the engine refuses is `422 BAD_BUNDLE`; a bundle not reachable yet is `503`.
     /// Single-flight per bundle (`Engines::prepared_or`).
     pub async fn prepared_for(&self, bundle: &str) -> Result<Prepared, ApiError> {
-        (self.engines)
-            .prepared_or(bundle, || self.prepare_now(bundle))
-            .await
+        self.prepared(bundle, true).await
+    }
+
+    /// [`Self::prepared_for`], for work no request waits for: it compiles behind the requests.
+    async fn prepared_behind(&self, bundle: &str) -> Result<Prepared, ApiError> {
+        self.prepared(bundle, false).await
+    }
+
+    /// In a task of its own: a request that goes away leaves its compile to the next one.
+    async fn prepared(&self, bundle: &str, asked: bool) -> Result<Prepared, ApiError> {
+        if let Some(prepared) = self.engines.cached(bundle) {
+            return Ok(prepared);
+        }
+        let stopping = || ApiError::unavailable("this node is stopping");
+        let (me, bundle) = (self.shared().ok_or_else(stopping)?, bundle.to_owned());
+        let (tell, told) = tokio::sync::oneshot::channel();
+        self.spawn_until_stopped(async move {
+            let prepare = |behind| me.prepare_now(&bundle, behind);
+            let _left = tell.send(me.engines.prepared_or(&bundle, asked, prepare).await);
+        });
+        told.await.map_err(|_| stopping())?
     }
 
     /// Prepares `bundle` and keeps the result ([`Self::prepared_for`]).
-    async fn prepare_now(&self, bundle: &str) -> Result<Prepared, ApiError> {
+    async fn prepare_now(
+        &self,
+        bundle: &str,
+        behind: Option<Arc<Flight>>,
+    ) -> Result<Prepared, ApiError> {
         #[cfg(feature = "testing")]
         if let Some(delay) = crate::testing::prepare_delay(&self.config.public_url) {
             tokio::time::sleep(delay).await;
         }
         let component = self.bundle_wasm(bundle).await?;
         self.usage.learn(bundle, &component);
-        let prepared = self.prepare_bytes(bundle, component).await?;
+        let prepared = (self.engines.prepare(bundle, component, behind.as_deref())).await?;
         // Components no app uses any more (an upgrade's old bundle, a deleted app)
         // are dropped as a new one comes in, so `prepared` stays bounded by the live
         // apps. Dropping one only costs a prepare from the disk cache if it returns.
@@ -1558,7 +1581,7 @@ impl Node {
         let app = app.clone();
         self.spawn_until_stopped(async move {
             let bundle = me.running_bundle(&app);
-            if let Err(e) = me.prepared_for(&bundle).await {
+            if let Err(e) = me.prepared_behind(&bundle).await {
                 debug!(app = %app.app_id, error = %e.message, "named target not prepared ahead");
             }
         });
@@ -1571,7 +1594,7 @@ impl Node {
         hash: &str,
         component: Vec<u8>,
     ) -> Result<Prepared, ApiError> {
-        self.engines.prepare(hash, component).await
+        self.engines.prepare(hash, component, None).await
     }
 
     /// The bundles some app uses: the directory's records and what the app groups
@@ -2306,7 +2329,7 @@ impl Node {
         }) else {
             return;
         };
-        let Ok(prepared) = self.prepared_for(&bundle).await else {
+        let Ok(prepared) = self.prepared_behind(&bundle).await else {
             return;
         };
         self.deliver_xcalls(g, &app_id, &prepared).await;

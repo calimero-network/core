@@ -55,7 +55,8 @@ pub mod timings;
 pub mod tuning;
 pub mod types;
 
-use backup_holds::{node_most, BackupHolds, Space};
+use backup_holds::{BackupHolds, Space};
+pub use backup_holds::{GROUP_MOST, NODE_MOST};
 pub use cut::LogBudget;
 pub use digest::{Comparison, DigestAt, Digests, LogEnd, OwnDigests, StateDigest, DIGEST_VERSION};
 pub use format::{OtherStore, STORE_FORMAT};
@@ -64,8 +65,8 @@ pub use leases::SnapshotLease;
 pub use machine::hidden_state_row;
 pub use machine::replay::{Replay, ReplayError};
 pub use machine::{
-    filter_snapshot_file, read_snapshot_file, read_snapshot_rows, write_snapshot_file, Applied,
-    Machine, PortableRow, Shared, SNAPSHOT_FORMAT,
+    filter_snapshot_file, portable_rows, read_snapshot_file, read_snapshot_rows,
+    write_snapshot_file, Applied, Machine, PortableRow, Shared, SNAPSHOT_FORMAT,
 };
 use network::Batcher;
 pub use network::{
@@ -3616,12 +3617,18 @@ impl Engine {
 
     /// Keep `group`'s entries after `after` on this node, for [`Engine::applied_entries`], from
     /// its next cut check on: set again, the hold moves; [`Engine::release_log`] and
-    /// [`Engine::remove_group`] end it, and so does a restart. Not kept at any price: past 256 MiB
-    /// of log, too much in all groups or a low disk they go, and the read answers
+    /// [`Engine::remove_group`] end it, and so does a restart. Not kept at any price: past what
+    /// [`Engine::allow_held_logs`] says or on a low disk they go, and the read answers
     /// [`LogRead::Cut`]. One let go for the others' sake is kept again only once it was released, or by
     /// [`Engine::hold_log_anew`].
     pub fn hold_log(&self, group: GroupId, after: u64) {
         self.backup_holds.set(group, after);
+    }
+
+    /// Keep at most `per_group` bytes of one group's log for a backup, and `all` of all together or a
+    /// twentieth of the disk if that is less.
+    pub fn allow_held_logs(&self, per_group: u64, all: u64) {
+        self.backup_holds.allow(per_group, all);
     }
 
     /// [`Engine::hold_log`], also of a log that was let go: it is kept again.
@@ -3658,6 +3665,13 @@ impl Engine {
     #[must_use]
     pub fn hold_was_broken(&self, group: GroupId) -> bool {
         self.backup_holds.is_broken(group)
+    }
+
+    /// What [`Engine::allow_held_logs`] said last. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn held_logs_allowed(&self) -> (u64, u64) {
+        self.backup_holds.allowed()
     }
 
     /// Keep at most `bytes` of one group's log for a backup. Tests only.
@@ -4388,7 +4402,7 @@ async fn snapshot_supervisor(
             t.cut_log(budget).await;
         };
         checks.for_each_concurrent(CHECKS_AT_ONCE, check).await;
-        backup_holds.limit(node_most(disk));
+        backup_holds.limit_on(disk);
     }
 }
 

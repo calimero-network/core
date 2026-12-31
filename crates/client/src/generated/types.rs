@@ -1750,7 +1750,7 @@ pub struct BackupsStatus {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /ops/differences`. `items`: the differences between apps' replicas that wait for the operator's decision; `fresh`: whether this node had caught up with root's log. `recorded`: whether the cluster version records them there (from 1.0.16 on); below it only the node that found one shows it. `notCompared`: the apps this node leads whose state it has not compared with each other voter's since it leads.
+/// `GET /ops/differences`. `items`: the differences between apps' replicas that wait for the operator's decision; `fresh`: whether this node had caught up with root's log. `recorded`: whether the cluster version records them there (from 1.0.16 on); below it only the node that found one shows it. `notCompared`: the apps this node leads whose last comparison lacked one of their other voters.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OpsDifferences {
     pub node: u64,
@@ -1868,7 +1868,7 @@ pub struct AppNotComparedMissingItem {
     pub extra: Map<String, Value>,
 }
 
-/// An app whose leader has not compared its state with each other voter's since it leads, since when (RFC 3339), and the voters that are missing: `noDigests` (down, unreachable or without a whole copy) or `notComparable` (it lags too far, or its release makes digests of another kind).
+/// An app whose leader's last comparison of its replicas' states lacked one of its other voters, since when (RFC 3339), and the voters that are missing: `noDigests` (down, unreachable or without a whole copy) or `notComparable` (it lags too far, or its release makes digests of another kind).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AppNotCompared {
     pub app: String,
@@ -5464,7 +5464,7 @@ pub struct NodeRecord {
     pub extra: Map<String, Value>,
 }
 
-/// The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default). `maxClientConnectionsPerNode` (1 to 12288) and `maxReservedConnectionsPerNode` (1024 to 8192, for the cluster's nodes and the operator) are the connections a node takes, each at most a quarter of the files the node may open; a change applies to the next connection, and a lower one closes only connections that have not asked for anything yet (in the reserve: whose caller has not proven to be a node or the operator), with the same `409`.
+/// The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default). `maxClientConnectionsPerNode` (1 to 12288) and `maxReservedConnectionsPerNode` (1024 to 8192, for the cluster's nodes and the operator) are the connections a node takes, each at most a quarter of the files the node may open; a change applies to the next connection, and a lower one closes only connections that have not asked for anything yet (in the reserve: whose caller has not proven to be a node or the operator), with the same `409`. `backupKeptDays` and `deletedAppBackupKeptDays` (7 to 30: how long a node keeps every backup it wrote, and those of a deleted app), `restoreFilesKeptHours` (24 to 168: files brought back for a restore, and states built for one), `maxRestoreBuildHours` (1 to 24), and `backupLogBytesPerApp` (64 MiB to 4 GiB) and `backupLogBytesPerNode` (1 GiB to 64 GiB, no less than one app's) are the backup limits: a change applies at a node's next look, build or backup pass, and a shorter time lets go of what is older then; with the same `409`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Quotas {
     #[serde(rename = "maxAppsPerAccount")]
@@ -5514,6 +5514,18 @@ pub struct Quotas {
     pub max_client_connections_per_node: u64,
     #[serde(rename = "maxReservedConnectionsPerNode")]
     pub max_reserved_connections_per_node: u64,
+    #[serde(rename = "backupKeptDays")]
+    pub backup_kept_days: u64,
+    #[serde(rename = "deletedAppBackupKeptDays")]
+    pub deleted_app_backup_kept_days: u64,
+    #[serde(rename = "restoreFilesKeptHours")]
+    pub restore_files_kept_hours: u64,
+    #[serde(rename = "maxRestoreBuildHours")]
+    pub max_restore_build_hours: u64,
+    #[serde(rename = "backupLogBytesPerApp")]
+    pub backup_log_bytes_per_app: u64,
+    #[serde(rename = "backupLogBytesPerNode")]
+    pub backup_log_bytes_per_node: u64,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -5590,6 +5602,18 @@ pub struct QuotaSettings {
     pub max_client_connections_per_node: u64,
     #[serde(rename = "maxReservedConnectionsPerNode")]
     pub max_reserved_connections_per_node: u64,
+    #[serde(rename = "backupKeptDays")]
+    pub backup_kept_days: u64,
+    #[serde(rename = "deletedAppBackupKeptDays")]
+    pub deleted_app_backup_kept_days: u64,
+    #[serde(rename = "restoreFilesKeptHours")]
+    pub restore_files_kept_hours: u64,
+    #[serde(rename = "maxRestoreBuildHours")]
+    pub max_restore_build_hours: u64,
+    #[serde(rename = "backupLogBytesPerApp")]
+    pub backup_log_bytes_per_app: u64,
+    #[serde(rename = "backupLogBytesPerNode")]
+    pub backup_log_bytes_per_node: u64,
     pub orgs: BTreeMap<String, OrgQuotas>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
@@ -8289,7 +8313,7 @@ pub struct ConfirmOnly {
     pub confirm: Option<Confirm>,
 }
 
-/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte or connection cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
+/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte or connection cap or a backup limit out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QuotaChanges {
@@ -8375,6 +8399,24 @@ pub struct QuotaChanges {
     #[serde(rename = "maxReservedConnectionsPerNode")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_reserved_connections_per_node: Option<u64>,
+    #[serde(rename = "backupKeptDays")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_kept_days: Option<u64>,
+    #[serde(rename = "deletedAppBackupKeptDays")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_app_backup_kept_days: Option<u64>,
+    #[serde(rename = "restoreFilesKeptHours")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_files_kept_hours: Option<u64>,
+    #[serde(rename = "maxRestoreBuildHours")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_restore_build_hours: Option<u64>,
+    #[serde(rename = "backupLogBytesPerApp")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_log_bytes_per_app: Option<u64>,
+    #[serde(rename = "backupLogBytesPerNode")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_log_bytes_per_node: Option<u64>,
     #[serde(rename = "maxConcurrentRuns")]
     #[serde(
         default,
@@ -9509,7 +9551,7 @@ pub struct OpsPricesSetRequestTable {
     pub egress_gib: u64,
 }
 
-/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte or connection cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
+/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte or connection cap or a backup limit out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpsQuotasSetRequest {
@@ -9599,6 +9641,24 @@ pub struct OpsQuotasSetRequest {
     #[serde(rename = "maxReservedConnectionsPerNode")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_reserved_connections_per_node: Option<u64>,
+    #[serde(rename = "backupKeptDays")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_kept_days: Option<u64>,
+    #[serde(rename = "deletedAppBackupKeptDays")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_app_backup_kept_days: Option<u64>,
+    #[serde(rename = "restoreFilesKeptHours")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_files_kept_hours: Option<u64>,
+    #[serde(rename = "maxRestoreBuildHours")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_restore_build_hours: Option<u64>,
+    #[serde(rename = "backupLogBytesPerApp")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_log_bytes_per_app: Option<u64>,
+    #[serde(rename = "backupLogBytesPerNode")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_log_bytes_per_node: Option<u64>,
     #[serde(rename = "maxConcurrentRuns")]
     #[serde(
         default,

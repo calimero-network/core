@@ -92,7 +92,7 @@ pub(crate) struct Pieces {
     /// Told after each pass: a full copy may be due.
     copies_due: Arc<tokio::sync::Notify>,
     /// Held while the node writes full copies.
-    copying: tokio::sync::Mutex<()>,
+    pub(super) copying: tokio::sync::Mutex<()>,
 }
 
 /// The packs that may not be uploaded yet, by name, with what each holds.
@@ -582,7 +582,7 @@ impl Copied {
                 at: m.at,
                 guessed: m.guessed,
             },
-            at: m.confirmed_at.map_or(m.at, |at| at.max(m.at)),
+            at: m.known_at(),
             digest_version: m.digest_version,
             bytes: m.state_bytes,
             rows: m.state_rows,
@@ -1184,6 +1184,10 @@ impl Node {
             holds.renew();
             return failed;
         }
+        if let Err(e) = self.note_apps(apps.iter().map(|(of, _)| of)) {
+            let error_kind = crate::log_safe::kind(e.as_ref());
+            warn!(%error_kind, "the apps in a pack are not noted: their files stay once they are deleted");
+        }
         off_workers(|| self.look_for_copies(&place, &apps));
         let all = place.minute / ALL_APPS_EVERY != self.pieces.state().all_named / ALL_APPS_EVERY;
         let ready = self.ready(apps, all, &mut failed).await;
@@ -1322,7 +1326,9 @@ impl Node {
                 copy_written_at: chain.copy.as_ref().map(|c| c.at),
             }),
         };
-        CheckedGroup::of_pieces(g.id(), found, segments, last)
+        drop(state);
+        let kept = self.segments_kept(app);
+        CheckedGroup::of_pieces(g.id(), found, segments, kept, now, last)
     }
 
     /// Whether this node has not written a full copy yet that the app's pieces go on from.
@@ -1409,8 +1415,7 @@ impl Node {
         let Some(root) = &self.config.backup_dir else {
             return BTreeMap::new();
         };
-        let uploads = self.config.backup_upload_state.as_deref();
-        off_workers(|| self.note_uploaded(root, uploads.map(Uploads::read).as_ref()));
+        off_workers(|| self.note_uploaded(root, self.uploads().as_ref()));
         let now = self.founding_id();
         let held = self.pieces.held().clone();
         let state = self.pieces.state();
@@ -1474,12 +1479,20 @@ impl Node {
         }
     }
 
+    /// Has the engine keep as much log for the packs as the operator allows now.
+    pub(super) fn allow_held_logs(&self) {
+        let limits = self.backup_limits();
+        (self.engine).allow_held_logs(limits.log_bytes_per_app, limits.log_bytes_per_node);
+    }
+
     /// Keeps what there is of the log of `group`, which is about to start here: which of it is in no
     /// pack yet is not known again. Answers from after which entry on.
     pub(super) fn keep_log_over_start(&self, group: GroupId) -> eyre::Result<Option<u64>> {
         if self.config.backup_dir.is_none() {
             return Ok(None);
         }
+        // No pass came before it after a start.
+        self.allow_held_logs();
         off_workers(|| self.engine.hold_whole_log(group))
     }
 

@@ -489,6 +489,22 @@ fn an_unknown_end_of_the_log_counts_from_the_first_row_that_says_so() {
     assert_eq!(chains[&of].open_since, Some(600), "after a start");
 }
 
+/// A clean-up leaves of the packs before the copy only those another app needs.
+#[test]
+fn packs_gone_from_before_the_copy_are_no_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    let (at, a) = (dir.path(), history("app", 5, "f0"));
+    let _name = copy::write_one(at, &KEY, a.clone(), id(8), (b"k", b"v"));
+    let says = |piece: (u64, u64)| [(a.clone(), Some(piece), piece.1, true)];
+    pack(at, "9.1.00000000000000aa.pack", &says((1, 4)));
+    pack(at, "11.1.00000000000000aa.pack", &says((9, 12)));
+    let gap = || read_chains(&place(at, 1)).unwrap().0[&a].gap;
+    assert_eq!(gap(), None);
+    // Entry 9 is in no pack, nor in the copy.
+    pack(at, "11.1.00000000000000aa.pack", &says((10, 12)));
+    assert_eq!(gap(), Some(id(9)));
+}
+
 #[test]
 fn a_state_is_unproven_from_its_piece_to_its_proof() {
     let dir = tempfile::tempdir().unwrap();

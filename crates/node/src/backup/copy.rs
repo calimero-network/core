@@ -91,6 +91,11 @@ fn joined(parts: &[&[u8]]) -> Vec<u8> {
 }
 
 impl CopyManifest {
+    /// The last time the app is known to have had this state: `at` alone may be long before the copy.
+    pub(crate) fn known_at(&self) -> u64 {
+        self.confirmed_at.map_or(self.at, |at| at.max(self.at))
+    }
+
     /// The copy's file name. The part no one without the cluster key can guess covers all that
     /// tells two copies apart, the node too: two nodes seal one state into different files.
     pub fn name(&self, cluster_key: &[u8; 32]) -> eyre::Result<String> {
@@ -426,7 +431,7 @@ impl Copy {
 }
 
 /// The proof beside the copy `name` of `app` in `app_dir`.
-pub(super) fn proof_of(
+pub(crate) fn proof_of(
     app_dir: &Path,
     cluster_key: &[u8; 32],
     app: &str,
@@ -553,7 +558,7 @@ pub(crate) fn reseal(dir: &Path, key: &[u8; 32], name: &str, edit: impl FnOnce(&
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use calimero_log::machine::replay::REPLAY_MEMORY;
     use calimero_log::sealed_file::{Frame, FrameSource};
     use calimero_log::testing::entry;
@@ -572,7 +577,7 @@ mod tests {
             .collect()
     }
 
-    fn manifest(rows: &[Row]) -> CopyManifest {
+    pub(crate) fn manifest(rows: &[Row]) -> CopyManifest {
         let each = |d: StateDigest, (k, v): &Row| d.plus(StateDigest::of_row(k, v));
         CopyManifest {
             format: COPY_FORMAT,

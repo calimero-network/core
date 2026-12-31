@@ -21,15 +21,28 @@ use crate::node::restore::holds_app;
 const STATE_FORMAT: u32 = 1;
 /// A larger state file is not read: it names each file of the directory that is no segment.
 const MAX_STATE_BYTES: u64 = 64 * 1024 * 1024;
-/// How old what the state file says may be before nothing is deleted on its word.
-const STATE_MAX_AGE_SECS: u64 = 7 * 86_400;
+const DAY_SECS: u64 = 86_400;
+/// How old the uploader's last look at the segments may be before none is deleted on its word.
+const STATE_MAX_AGE_SECS: u64 = 7 * DAY_SECS;
+/// How long an uploaded file counts as such: the uploader sends it again after as long.
+const DONE_MAX_AGE_SECS: u64 = 9 * DAY_SECS;
+/// How long the bucket keeps a file, and how long it has to after the node deleted its own.
+const BUCKET_KEEPS_SECS: u64 = 45 * DAY_SECS;
+const RESTORABLE_SECS: u64 = 35 * DAY_SECS;
+// A day to spare, for an upload that comes late and clocks that differ.
+const _: () = assert!(DONE_MAX_AGE_SECS + DAY_SECS + RESTORABLE_SECS <= BUCKET_KEEPS_SECS);
 /// How many backups are looked at for the newest complete one; past them none is deleted.
 const MAX_COMPLETE_TRIED: usize = 3;
 
 /// Of the state file, what a clean-up reads; every other field is passed over.
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct StateFile {
     format: u32,
+    /// Where it asks for its upload links.
+    url: Option<String>,
+    /// Unix seconds.
+    answered_at: Option<u64>,
     parts: Option<Parts>,
     #[serde(default)]
     done: HashMap<String, Done>,
@@ -59,7 +72,8 @@ struct Answered {
 }
 
 /// How long ago the bucket may have answered last for uploads not to count as failing: then no full
-/// copy is begun, and nothing is deleted.
+/// copy is begun, and nothing is deleted, as without an answer the uploader cannot know that the files
+/// now go to another one. It notes one every 10 minutes, and after each large file.
 pub(crate) const UPLOADS_FAIL_AFTER_SECS: u64 = 60 * 60;
 
 /// What the state file says of the uploader.
@@ -101,6 +115,8 @@ pub(crate) struct Uploads {
     segments: Result<u64, &'static str>,
     /// The other files, by path in the directory.
     done: HashMap<String, Done>,
+    /// Whether the bucket answered lately: else nothing is deleted on what `done` says.
+    answered: bool,
     /// When this was read, Unix seconds.
     now: u64,
     /// When the uploader looked last, if that is after `now`: a clock went back.
@@ -108,16 +124,23 @@ pub(crate) struct Uploads {
 }
 
 impl Uploads {
-    /// As the state file at `path` says now.
-    pub(crate) fn read(path: &Path) -> Self {
-        Self::read_at(path, crate::types::now_secs(), crate::metrics::started())
+    /// As the state file at `path` says now, for a node told that the uploader asks `url` for its
+    /// links.
+    pub(crate) fn read(path: &Path, url: Option<&str>) -> Self {
+        Self::read_at(
+            path,
+            url,
+            crate::types::now_secs(),
+            crate::metrics::started(),
+        )
     }
 
     /// [`Self::read`] at `now`, in a process `started` then.
-    fn read_at(path: &Path, now: u64, started: u64) -> Self {
+    fn read_at(path: &Path, url: Option<&str>, now: u64, started: u64) -> Self {
         let nothing = |kind| Self {
             segments: Err(kind),
             done: HashMap::new(),
+            answered: false,
             now,
             ahead: None,
         };
@@ -126,6 +149,9 @@ impl Uploads {
         let Some(state) = state.filter(|s| s.format == STATE_FORMAT) else {
             return nothing("unreadable");
         };
+        if url.is_some_and(|url| state.url.as_deref() != Some(url)) {
+            return nothing("otherUrl");
+        }
         let Some(Parts { kept_before, at }) = state.parts else {
             return nothing("noParts");
         };
@@ -141,9 +167,12 @@ impl Uploads {
             // What this process wrote stays until the uploader has looked since it started.
             Some(_) => Ok(kept_before.min(started)),
         };
+        let ago = state.answered_at.and_then(|last| now.checked_sub(last));
+        let answered = ago.is_some_and(|ago| ago <= UPLOADS_FAIL_AFTER_SECS);
         Self {
-            segments,
+            segments: segments.and_then(|s| answered.then_some(s).ok_or("noAnswer")),
             done: state.done,
+            answered,
             now,
             ahead: (at > now).then_some(at),
         }
@@ -154,6 +183,7 @@ impl Uploads {
         Self {
             segments,
             done: HashMap::new(),
+            answered: true,
             now: u64::MAX, // no file is dated later
             ahead: None,
         }
@@ -175,7 +205,7 @@ impl Uploads {
     ///
     /// # Errors
     /// The file does not say when it was last written, or does not take another time.
-    fn has_segment(&self, path: &Path) -> std::io::Result<bool> {
+    pub(crate) fn has_segment(&self, path: &Path) -> std::io::Result<bool> {
         let Ok(before) = self.segments else {
             return Ok(false);
         };
@@ -196,7 +226,7 @@ impl Uploads {
     /// It is not there, or does not say its size and time.
     fn has_file(&self, dir: &Path, path: &str) -> std::io::Result<bool> {
         let age = (self.uploaded_at(dir, path)?).and_then(|at| self.now.checked_sub(at));
-        Ok(age.is_some_and(|age| age <= STATE_MAX_AGE_SECS))
+        Ok(self.answered && age.is_some_and(|age| age <= DONE_MAX_AGE_SECS))
     }
 
     /// Whether the uploader says it uploaded a file of that path.
@@ -204,8 +234,8 @@ impl Uploads {
         self.done.contains_key(path)
     }
 
-    /// When the file `path` of `dir` was uploaded as it is there now, however long ago, Unix
-    /// seconds.
+    /// When the file `path` of `dir` was uploaded as it is there now, however long ago and whether
+    /// or not the bucket still answers, Unix seconds.
     ///
     /// # Errors
     /// It is not there, or does not say its size and time.
@@ -219,6 +249,26 @@ impl Uploads {
                 && u64::try_from(m.ctime()).is_ok_and(|came| came <= *at)
         };
         Ok(self.done.get(path).filter(as_it_is).map(|Done(.., at)| *at))
+    }
+
+    /// Whether any file but segments may count as uploaded.
+    pub(crate) fn has_any(&self) -> bool {
+        self.answered && !self.done.is_empty()
+    }
+
+    /// Whether those of `parts` that are in `dir` are all uploaded, and the latest `ctime` of them.
+    /// One may be gone: a clean-up cut short leaves the others.
+    pub(crate) fn has_parts(&self, dir: &Path, parts: &[String]) -> std::io::Result<(bool, u64)> {
+        let (mut uploaded, mut came) = (true, 0);
+        for part in parts {
+            let m = match std::fs::metadata(dir.join(part)) {
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                m => m?,
+            };
+            uploaded &= self.has_file(dir, part)?;
+            came = came.max(u64::try_from(m.ctime()).unwrap_or_default());
+        }
+        Ok((uploaded, came))
     }
 
     /// Whether the backup `name` of `subject` is uploaded with its manifest. The manifest alone
@@ -380,7 +430,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.json");
         std::fs::write(&path, state).unwrap();
-        Uploads::read_at(&path, now, started)
+        Uploads::read_at(&path, None, now, started)
     }
 
     fn says(state: &str, started: u64) -> Result<u64, &'static str> {
@@ -388,7 +438,12 @@ mod tests {
     }
 
     fn parts(kept_before: u64, at: u64) -> String {
-        format!(r#"{{"format":1,"parts":{{"keptBefore":{kept_before},"at":{at}}}}}"#)
+        answered(Some(NOW), kept_before, at)
+    }
+
+    fn answered(last: Option<u64>, kept_before: u64, at: u64) -> String {
+        let last = last.map_or_else(String::new, |last| format!(r#""answeredAt":{last},"#));
+        format!(r#"{{"format":1,{last}"parts":{{"keptBefore":{kept_before},"at":{at}}}}}"#)
     }
 
     #[test]
@@ -484,6 +539,33 @@ mod tests {
     }
 
     #[test]
+    fn a_state_file_counts_for_an_hour_after_the_last_answer() {
+        let read = |last| {
+            let state = answered(last, 500, NOW).replacen('{', r#"{"done":{"a":[1,2,3]},"#, 1);
+            let uploads = read_at(&state, NOW, 1);
+            assert!(
+                uploads.names("a"),
+                "it is known to be uploaded all the same"
+            );
+            (uploads.segments, uploads.has_any())
+        };
+        for last in [NOW, NOW - UPLOADS_FAIL_AFTER_SECS] {
+            assert_eq!(read(Some(last)), (Ok(500), true), "{last}");
+        }
+        for last in [
+            None,
+            Some(0),
+            Some(NOW - UPLOADS_FAIL_AFTER_SECS - 1),
+            Some(NOW + 1),
+        ] {
+            assert_eq!(read(last), (Err("noAnswer"), false), "{last:?}");
+        }
+        let behind = read_at(&answered(Some(NOW + 1), 500, NOW + 1), NOW, 1);
+        assert_eq!(behind.looked_ahead(), Some(NOW + 1));
+        assert_eq!(behind.no_segment(), Some("inTheFuture"));
+    }
+
+    #[test]
     fn a_segment_dated_ahead_waits_for_the_next_look_and_no_longer() {
         let dir = tempfile::tempdir().unwrap();
         let segment = dir.path().join(backup::segment_name(&KEY, "s"));
@@ -545,9 +627,51 @@ mod tests {
     }
 
     #[test]
+    fn a_state_file_of_an_uploader_to_another_address_lets_nothing_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let to = r#"{"url":"https://a.test","done":{"a":[1,2,3]},"#;
+        std::fs::write(&path, parts(500, NOW).replacen('{', to, 1)).unwrap();
+        let read = |url| {
+            let read = Uploads::read_at(&path, url, NOW, 1);
+            (read.segments, read.done.len())
+        };
+        assert_eq!(read(None), (Ok(500), 1), "the node is not told of one");
+        assert_eq!(read(Some("https://a.test")), (Ok(500), 1));
+        assert_eq!(read(Some("https://a.test/")), (Err("otherUrl"), 0));
+    }
+
+    #[test]
+    fn a_copy_is_uploaded_once_each_of_its_files_is_and_came_with_the_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let parts = ["a", "b", "gone"].map(str::to_owned);
+        let mut of = Uploads::of(Ok(1));
+        of.now = crate::types::now_secs();
+        for name in &parts[..2] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"x").unwrap();
+            assert!(!has(&of, dir.path(), &parts));
+            let m = std::fs::metadata(&path).unwrap();
+            let written = m.mtime() * 1_000_000_000 + m.mtime_nsec();
+            let _none = (of.done).insert(name.clone(), Done(1, written, of.now + 9));
+            of.now += 9;
+        }
+        assert!(has(&of, dir.path(), &parts));
+        of.answered = false;
+        assert!(!has(&of, dir.path(), &parts), "the bucket is silent");
+        let came = of.has_parts(dir.path(), &parts).unwrap().1;
+        let ctime = std::fs::metadata(dir.path().join("b")).unwrap().ctime();
+        assert_eq!(i64::try_from(came).unwrap(), ctime);
+    }
+
+    fn has(of: &Uploads, dir: &Path, parts: &[String]) -> bool {
+        of.has_parts(dir, parts).unwrap().0
+    }
+
+    #[test]
     fn a_state_file_that_is_not_there_lets_nothing_go() {
         let dir = tempfile::tempdir().unwrap();
-        let read = |path: &Path| Uploads::read_at(path, NOW, 1).segments;
+        let read = |path: &Path| Uploads::read_at(path, None, NOW, 1).segments;
         assert_eq!(read(&dir.path().join("none")), Err("unreadable"));
         assert_eq!(read(dir.path()), Err("unreadable"));
     }
@@ -566,7 +690,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("f");
         std::fs::write(&file, b"x").unwrap();
-        let made = crate::types::now_secs();
         let set = |secs| {
             let time = UNIX_EPOCH + Duration::from_secs(secs);
             let file = std::fs::File::options().write(true).open(&file).unwrap();
@@ -574,6 +697,8 @@ mod tests {
         };
         let has = |before| Uploads::of(Ok(before)).has_segment(&file).unwrap();
         set(100);
+        // By the file system's clock, which may lag this process's.
+        let made = u64::try_from(file.metadata().unwrap().ctime()).unwrap();
         assert!(!has(200), "its ctime is now");
         assert!(!has(made) && has(made + 60));
         set(made + 100);
@@ -796,7 +921,7 @@ mod tests {
             let changes: [(&str, Change); 4] = [
                 ("size", |d| d.0 += 1),
                 ("time", |d| d.1 += 1),
-                ("too old", |d| d.2 = NOW - STATE_MAX_AGE_SECS - 1),
+                ("too old", |d| d.2 = NOW - DONE_MAX_AGE_SECS - 1),
                 ("in the future", |d| d.2 = NOW + 1),
             ];
             for (what, change) in changes {
@@ -809,7 +934,7 @@ mod tests {
             assert_eq!(drop_with(dir, &uploads), (0, both.clone()), "{file}");
         }
         let mut uploads = all_done(dir);
-        (uploads.done.values_mut()).for_each(|d| d.2 = NOW - STATE_MAX_AGE_SECS);
+        (uploads.done.values_mut()).for_each(|d| d.2 = NOW - DONE_MAX_AGE_SECS);
         assert_eq!(drop_with(dir, &uploads), (1, files(&[&new])));
     }
 

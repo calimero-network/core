@@ -43,6 +43,12 @@ class QuotaSettings:
         max_ref_export_streams_per_node (int):
         max_client_connections_per_node (int):
         max_reserved_connections_per_node (int):
+        backup_kept_days (int):
+        deleted_app_backup_kept_days (int):
+        restore_files_kept_hours (int):
+        max_restore_build_hours (int):
+        backup_log_bytes_per_app (int):
+        backup_log_bytes_per_node (int):
         orgs (QuotaSettingsOrgs):
     """
 
@@ -69,6 +75,12 @@ class QuotaSettings:
     max_ref_export_streams_per_node: int
     max_client_connections_per_node: int
     max_reserved_connections_per_node: int
+    backup_kept_days: int
+    deleted_app_backup_kept_days: int
+    restore_files_kept_hours: int
+    max_restore_build_hours: int
+    backup_log_bytes_per_app: int
+    backup_log_bytes_per_node: int
     orgs: "QuotaSettingsOrgs"
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
@@ -121,6 +133,18 @@ class QuotaSettings:
 
         max_reserved_connections_per_node = self.max_reserved_connections_per_node
 
+        backup_kept_days = self.backup_kept_days
+
+        deleted_app_backup_kept_days = self.deleted_app_backup_kept_days
+
+        restore_files_kept_hours = self.restore_files_kept_hours
+
+        max_restore_build_hours = self.max_restore_build_hours
+
+        backup_log_bytes_per_app = self.backup_log_bytes_per_app
+
+        backup_log_bytes_per_node = self.backup_log_bytes_per_node
+
         orgs = self.orgs.to_dict()
 
         field_dict: dict[str, Any] = {}
@@ -150,6 +174,12 @@ class QuotaSettings:
                 "maxRefExportStreamsPerNode": max_ref_export_streams_per_node,
                 "maxClientConnectionsPerNode": max_client_connections_per_node,
                 "maxReservedConnectionsPerNode": max_reserved_connections_per_node,
+                "backupKeptDays": backup_kept_days,
+                "deletedAppBackupKeptDays": deleted_app_backup_kept_days,
+                "restoreFilesKeptHours": restore_files_kept_hours,
+                "maxRestoreBuildHours": max_restore_build_hours,
+                "backupLogBytesPerApp": backup_log_bytes_per_app,
+                "backupLogBytesPerNode": backup_log_bytes_per_node,
                 "orgs": orgs,
             }
         )
@@ -207,6 +237,18 @@ class QuotaSettings:
 
         max_reserved_connections_per_node = d.pop("maxReservedConnectionsPerNode")
 
+        backup_kept_days = d.pop("backupKeptDays")
+
+        deleted_app_backup_kept_days = d.pop("deletedAppBackupKeptDays")
+
+        restore_files_kept_hours = d.pop("restoreFilesKeptHours")
+
+        max_restore_build_hours = d.pop("maxRestoreBuildHours")
+
+        backup_log_bytes_per_app = d.pop("backupLogBytesPerApp")
+
+        backup_log_bytes_per_node = d.pop("backupLogBytesPerNode")
+
         orgs = QuotaSettingsOrgs.from_dict(d.pop("orgs"))
 
         quota_settings = cls(
@@ -233,6 +275,12 @@ class QuotaSettings:
             max_ref_export_streams_per_node=max_ref_export_streams_per_node,
             max_client_connections_per_node=max_client_connections_per_node,
             max_reserved_connections_per_node=max_reserved_connections_per_node,
+            backup_kept_days=backup_kept_days,
+            deleted_app_backup_kept_days=deleted_app_backup_kept_days,
+            restore_files_kept_hours=restore_files_kept_hours,
+            max_restore_build_hours=max_restore_build_hours,
+            backup_log_bytes_per_app=backup_log_bytes_per_app,
+            backup_log_bytes_per_node=backup_log_bytes_per_node,
             orgs=orgs,
         )
 

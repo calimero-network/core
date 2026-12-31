@@ -78,7 +78,7 @@ pub(super) async fn ops_build_status(
             ApiError::internal(&format!("how the last build went does not read: {kind}"))
         })?
         .ok_or_else(|| {
-            ApiError::not_found("no state of this app was asked for on this node in the last day")
+            ApiError::not_found("no state of this app was asked for on this node lately")
         })?;
     Ok(Json(json!(last)))
 }

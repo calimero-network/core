@@ -532,6 +532,36 @@ impl Node {
         answer.map(|a| (a.app, a.upgraded))
     }
 
+    /// Whether `app_id` of organization `org` is deleted for certain: root, read fresh, names it in
+    /// no organization, and `org`'s own group, asked at its leader, holds it no more or is gone too.
+    pub async fn app_is_deleted(&self, org: &str, app_id: &str) -> bool {
+        let named = |s: &crate::system::SystemState| s.apps.records.contains_key(app_id);
+        if !self.sys_caught_up().await || self.sys(named) {
+            return false;
+        }
+        let org_is_gone = |s: &crate::system::SystemState| {
+            !s.orgs.records.contains_key(org) && !s.tenant_groups.contains_key(org)
+        };
+        if self.sys(org_is_gone) {
+            return true;
+        }
+        let here = OrgReadRequest {
+            org: org.to_owned(),
+            accounts: Vec::new(),
+            invite: None,
+            members: false,
+            app: Some(app_id.to_owned()),
+            run: None,
+        };
+        match self.org_read_here(&here).await {
+            Ok(answer) => answer.app.is_none(),
+            Err(_leads_elsewhere) => {
+                let answer = self.app_from_leader(org, app_id, None).await;
+                answer.is_some_and(|(app, _)| app.is_none())
+            }
+        }
+    }
+
     /// Whether organization `org`'s invite `key` is spent (its group holds it no more), and if
     /// so the digest of its member ids (`Org::members_digest`), from its tenant group's
     /// leader: `None` when no node answered or the invite is still held. Asked once: root's

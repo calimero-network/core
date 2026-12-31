@@ -31,6 +31,9 @@ use crate::backup_dropped_groups::{nodes, tenant_leaders_back_up};
 use crate::common::egress;
 use crate::harness::poll::{eventually, found, until, EVENTUALLY};
 use crate::harness::{kv_wasm, ops_signed, signed_up, typed, wire, Cluster};
+use crate::tenant_shards::raise_cluster_version;
+
+mod clean_up;
 
 /// A minute that no row of every app is due in, if the last was in the one before.
 const START: u64 = 29_000_001;
@@ -52,14 +55,15 @@ struct Read {
 
 impl World {
     async fn new() -> Self {
+        Self::on_nodes(3).await
+    }
+
+    async fn on_nodes(nodes: u64) -> Self {
         // Dense: the test names the nodes that hold the app.
-        let c = Cluster::start_dense_with(3, uploads).await;
+        let c = Cluster::start_dense_with(nodes, uploads).await;
         let (alice, pk) = signed_up(&c, 0, "alice").await;
-        until(EVENTUALLY, "the cluster writes pieces", || {
-            let mut nodes = c.nodes.iter().flatten();
-            nodes.all(|r| r.node.sys(|s| s.cluster_brings(Feature::BackupPieces)))
-        })
-        .await;
+        // Left to itself the cluster checks for it only seconds after the last node joined.
+        raise_cluster_version(&c).await;
         for r in c.nodes.iter().flatten() {
             answered(&r.node, START * 60);
         }
@@ -358,15 +362,25 @@ async fn an_app_that_fails_keeps_no_other_waiting() {
     assert_whole(&node, &w.app);
 }
 
-/// Another app the same node leads: leadership is spread, so one of a few is.
+/// Another app `node` leads.
 async fn another_app(w: &World, node: &Node) -> String {
-    for n in 0..9 {
-        let app = deploy(&w.alice, &format!("other{n}")).await;
-        if leader_of(&w.c, &app).await.config.node_id == node.config.node_id {
-            return app;
+    let app = deploy(&w.alice, "other").await;
+    hand_lead_of(w, &app, node).await;
+    app
+}
+
+/// `to` takes the lead of `app` from whichever replica has it.
+async fn hand_lead_of(w: &World, app: &str, to: &Node) {
+    let id = to.config.node_id;
+    until(EVENTUALLY, "the lead moves", || {
+        let nodes = w.c.nodes.iter().flatten();
+        let hosts = nodes.filter_map(|r| r.node.hosted(app));
+        for g in hosts.filter(|g| g.status().is_leader && g.status().leader != Some(id)) {
+            drop(tokio::spawn(async move { g.hand_lead_to(id).await }));
         }
-    }
-    panic!("no second app on the node");
+        to.hosted(app).is_some_and(|g| g.status().is_leader)
+    })
+    .await;
 }
 
 type Rows = Vec<(Vec<u8>, Vec<u8>)>;
@@ -635,8 +649,10 @@ async fn hand_lead(w: &World, from: &Node, to: &Node) {
 
 async fn applied_everywhere(w: &World) {
     let applied = |n: &Node| n.hosted(&w.app).map(|g| g.applied());
+    let holds = |n: &Node| n.sys(|s| s.apps.records[&w.app].replicas.contains(&n.config.node_id));
     until(EVENTUALLY, "every replica applied the same", || {
         let all: BTreeSet<Option<u64>> = (w.c.nodes.iter().flatten())
+            .filter(|r| holds(&r.node))
             .map(|r| applied(&r.node))
             .collect();
         all.len() == 1 && !all.contains(&None)
@@ -1762,7 +1778,12 @@ async fn a_system_copy_a_crash_left_unfinished_goes_and_uploaded_older_backups_d
     };
     let files = [snapshot.clone(), format!("{snapshot}.manifest")];
     let done: serde_json::Map<_, _> = files.map(done).into_iter().collect();
-    let said = json!({ "format": 1, "done": done, "parts": { "keptBefore": now, "at": now } });
+    let said = json!({
+        "format": 1,
+        "answeredAt": now,
+        "done": done,
+        "parts": { "keptBefore": now, "at": now },
+    });
     let state = node.config.backup_upload_state.as_ref().unwrap();
     std::fs::write(state, said.to_string()).unwrap();
     let _account = signed_up(&c, 0, "bob").await;
@@ -2603,6 +2624,8 @@ async fn a_limit_reached_while_the_log_is_read_is_told_as_one() {
     let first = g.applied();
     testing::slow_pieces(&node.config.data_dir, EVENTUALLY * 2);
     let outgrown = async {
+        let begun = || files(&node).iter().any(|f| f.starts_with('.'));
+        until(EVENTUALLY, "it reads the log", begun).await;
         let mut rounds = 0;
         while g.purged() < Some(first) {
             rounds += 1;
@@ -2665,7 +2688,11 @@ async fn a_log_kept_after_a_gap_is_cut_at_its_limit() {
             minute < START + 20,
             "the log is not kept, or without a limit"
         );
-        let _failed = pass(&node, minute).await.unwrap_err();
+        if pass(&node, minute).await.is_ok() {
+            // The limit was reached since the look above: the pass tells the gap, and reads nothing.
+            assert_eq!(gaps(&w, &node).await, ["0", "1", "0"]);
+            break;
+        }
         for _ in 0..2 {
             write_much(&w).await;
         }
@@ -3233,6 +3260,19 @@ async fn a_follower_believes_only_its_leader_of_an_entry_it_has_too() {
         let kept = tell(by, last, of).await;
         assert_eq!(kept, Some(g.applied()), "as it was");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_operator_changes_how_much_log_a_running_node_keeps_for_backups() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    let allowed = || node.engine.held_logs_allowed();
+    pass(&node, START).await.unwrap();
+    assert_eq!(allowed(), (256 << 20, 4 << 30));
+    clean_up::set_quota(&w, &node, "backupLogBytesPerApp", 1 << 30).await;
+    clean_up::set_quota(&w, &node, "backupLogBytesPerNode", 2 << 30).await;
+    pass(&node, START + 1).await.unwrap();
+    assert_eq!(allowed(), (1 << 30, 2 << 30));
 }
 
 /// Every replica keeps logs now: past its limit for all of them a node lets go, and serves on.

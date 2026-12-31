@@ -143,8 +143,20 @@ pub(crate) struct CheckedGroup {
     /// Whether it did its work since the directory changed: no segment the newest backup lists is
     /// noted as unlisted then.
     pub(super) pruned: bool,
+    /// The segments the full copy its pieces go on from lists: they stay with it.
+    pub(super) base: Arc<[SegmentHash]>,
     /// Older backups [`Self::drop_uploaded`] read last, so that it reads none again unchanged.
     pub(super) read_before: Vec<Opened>,
+}
+
+/// What a clean-up left of an app's backup in pieces.
+#[derive(Clone, Debug)]
+pub(crate) struct SegmentsKept {
+    /// A time before the oldest full copy left was taken, Unix seconds: nothing left lists a segment
+    /// that no state has listed since before.
+    pub(crate) oldest: u64,
+    /// The segments of the copy its pieces go on from.
+    pub(crate) segments: Arc<[SegmentHash]>,
 }
 
 /// What reading a backup whole found.
@@ -157,11 +169,14 @@ pub(super) struct Opened {
 }
 
 impl CheckedGroup {
-    /// The backup of an app whose entries are in packs, whose state lists `segments`.
+    /// The backup at `now` of an app whose entries are in packs, whose state lists `segments`. Without
+    /// `kept` one that a pack or a copy may list stays, though the state does not list it.
     pub(crate) fn of_pieces(
         group: u64,
         found: GroupBackup,
         segments: Arc<[SegmentHash]>,
+        kept: Option<SegmentsKept>,
+        now: u64,
         last: Option<&Self>,
     ) -> Self {
         let same =
@@ -169,7 +184,9 @@ impl CheckedGroup {
         Self {
             group,
             app: true,
-            relisted: !last.is_some_and(same),
+            relisted: kept.is_some() || !last.is_some_and(same),
+            written: Some((kept.as_ref().map_or(0, |k| k.oldest), now)),
+            base: kept.map_or_else(Arc::default, |k| k.segments),
             opened: Some(Opened {
                 files: [None, None],
                 segments,
@@ -263,7 +280,7 @@ impl CheckedGroup {
         let Some((segments, _)) = self.segments().filter(|_| self.may_prune) else {
             return Ok(());
         };
-        let listed: HashSet<_> = (segments.iter())
+        let listed: HashSet<_> = (segments.iter().chain(&*self.base))
             .map(|h| segment_tag(file_key, &h.to_string()))
             .collect();
         let listed = |name: &str| parse_hex32(name).is_some_and(|tag| listed.contains(&tag));
@@ -433,6 +450,7 @@ pub(crate) fn check_newest(
         relisted: true,
         may_prune: false,
         pruned: false,
+        base: Arc::default(),
         read_before: last.map_or_else(Vec::new, |l| l.read_before.clone()),
     };
     // A file that does not open says more than that this pass could not replace it.

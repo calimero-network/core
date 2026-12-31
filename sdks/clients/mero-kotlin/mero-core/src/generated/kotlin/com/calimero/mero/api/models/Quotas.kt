@@ -29,7 +29,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default). `maxClientConnectionsPerNode` (1 to 12288) and `maxReservedConnectionsPerNode` (1024 to 8192, for the cluster's nodes and the operator) are the connections a node takes, each at most a quarter of the files the node may open; a change applies to the next connection, and a lower one closes only connections that have not asked for anything yet (in the reserve: whose caller has not proven to be a node or the operator), with the same `409`.
+ * The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default). `maxClientConnectionsPerNode` (1 to 12288) and `maxReservedConnectionsPerNode` (1024 to 8192, for the cluster's nodes and the operator) are the connections a node takes, each at most a quarter of the files the node may open; a change applies to the next connection, and a lower one closes only connections that have not asked for anything yet (in the reserve: whose caller has not proven to be a node or the operator), with the same `409`. `backupKeptDays` and `deletedAppBackupKeptDays` (7 to 30: how long a node keeps every backup it wrote, and those of a deleted app), `restoreFilesKeptHours` (24 to 168: files brought back for a restore, and states built for one), `maxRestoreBuildHours` (1 to 24), and `backupLogBytesPerApp` (64 MiB to 4 GiB) and `backupLogBytesPerNode` (1 GiB to 64 GiB, no less than one app's) are the backup limits: a change applies at a node's next look, build or backup pass, and a shorter time lets go of what is older then; with the same `409`.
  *
  * @param maxAppsPerAccount 
  * @param maxBundleBytesPerAccount 
@@ -54,6 +54,12 @@ import kotlinx.serialization.Contextual
  * @param maxRefExportStreamsPerNode 
  * @param maxClientConnectionsPerNode 
  * @param maxReservedConnectionsPerNode 
+ * @param backupKeptDays 
+ * @param deletedAppBackupKeptDays 
+ * @param restoreFilesKeptHours 
+ * @param maxRestoreBuildHours 
+ * @param backupLogBytesPerApp 
+ * @param backupLogBytesPerNode 
  */
 @Serializable
 
@@ -127,7 +133,25 @@ data class Quotas (
     val maxClientConnectionsPerNode: kotlin.Long,
 
     @SerialName(value = "maxReservedConnectionsPerNode")
-    val maxReservedConnectionsPerNode: kotlin.Long
+    val maxReservedConnectionsPerNode: kotlin.Long,
+
+    @SerialName(value = "backupKeptDays")
+    val backupKeptDays: kotlin.Long,
+
+    @SerialName(value = "deletedAppBackupKeptDays")
+    val deletedAppBackupKeptDays: kotlin.Long,
+
+    @SerialName(value = "restoreFilesKeptHours")
+    val restoreFilesKeptHours: kotlin.Long,
+
+    @SerialName(value = "maxRestoreBuildHours")
+    val maxRestoreBuildHours: kotlin.Long,
+
+    @SerialName(value = "backupLogBytesPerApp")
+    val backupLogBytesPerApp: kotlin.Long,
+
+    @SerialName(value = "backupLogBytesPerNode")
+    val backupLogBytesPerNode: kotlin.Long
 
 ) {
 

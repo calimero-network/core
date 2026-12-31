@@ -200,7 +200,7 @@ pub(super) fn manifest_path(app_dir: &Path, name: &str) -> PathBuf {
 
 /// The manifest of `app_id`'s backup file `name` in `app_dir`, which must name that file
 /// (`None`: it has none). The system group's may be a full copy's, told as one of a snapshot file.
-pub(super) fn read_manifest(
+pub(crate) fn read_manifest(
     app_dir: &Path,
     cluster_key: &[u8; 32],
     app_id: &str,

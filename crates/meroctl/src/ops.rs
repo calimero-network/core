@@ -91,8 +91,8 @@ pub enum OpsCmd {
         replicas: Vec<u64>,
     },
     /// The differences between instances' replicas that wait for the operator's decision, also
-    /// where the replicas agree again. `notCompared` names the instances whose leader could not
-    /// compare all replicas yet, since when, why and which node is missing. Asks each node.
+    /// where the replicas agree again. `notCompared` names the instances whose leader's last
+    /// comparison lacked a replica, since when, why and which node is missing. Asks each node.
     Differences,
     /// Decide which state was right where an instance's replicas differed (`ops differences`).
     /// Shows the index and which nodes agreed there, and asks before it signs. It proves nothing
@@ -126,8 +126,8 @@ pub enum OpsCmd {
         all: bool,
     },
     /// Build the state an instance had at the end of a minute, from the full copies and packs in
-    /// this node's `--backup-dir`, and wait for it. It stays on this node for a day, and the
-    /// instance is not changed: `ops restore INSTANCE --built NAME` restores it.
+    /// this node's `--backup-dir`, and wait for it. It stays on this node for a day unless the
+    /// quota `restoreFilesKeptHours` says longer, and the instance is not changed: `ops restore INSTANCE --built NAME` restores it.
     Build {
         #[arg(value_name = "INSTANCE")]
         context: String,

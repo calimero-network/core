@@ -869,6 +869,29 @@ async fn concurrent_first_uses_of_a_bundle_prepare_it_once() {
     assert_eq!(node.prepares() - before, 1, "prepared more than once");
 }
 
+/// A component goes on being prepared when the request that asked for it is gone, so the next
+/// one finds it instead of compiling it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_component_is_prepared_although_its_caller_left() {
+    let c = Cluster::start(1).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let bundle = (alice.packages().bundle_put(kv_wasm()).await)
+        .map(|b| b.hash)
+        .unwrap();
+    let node = Arc::clone(&c.nodes[0].as_ref().unwrap().node);
+    let before = node.prepares();
+    calimero_node::testing::slow_prepares(&node.config.public_url, Duration::from_millis(300));
+    let left = tokio::time::timeout(Duration::from_millis(50), node.prepared_for(&bundle)).await;
+    assert!(left.is_err(), "the caller left before it was prepared");
+    poll::eventually(EVENTUALLY, "it is prepared", || async {
+        (node.prepares() > before).then_some(()).ok_or("not yet")
+    })
+    .await;
+    let prepared = node.prepared_for(&bundle).await.map(|p| p.hash).unwrap();
+    assert_eq!(prepared, bundle);
+    assert_eq!(node.prepares() - before, 1, "prepared more than once");
+}
+
 /// A logged run does not hold its app's applied state while it runs. The leader runs a
 /// call's guest inside the proposal with the state machine's read lock released, so an entry
 /// that commits meanwhile (here a barrier, as `delete_unmarked_outputs` writes) applies

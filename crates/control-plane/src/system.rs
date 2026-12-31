@@ -23,6 +23,7 @@ pub mod account_log;
 mod accounts;
 mod approvals;
 mod apps;
+pub mod backup_limits;
 mod byte_caps;
 pub mod cluster_version;
 pub mod codes;
@@ -195,6 +196,24 @@ pub struct Quotas {
     /// Connections one node takes past them, for its peers and the operator.
     #[serde(skip_serializing_if = "is_default_reserved_connections")]
     pub max_reserved_connections_per_node: u32,
+    /// Days a node keeps every backup it wrote (`backup_limits`).
+    #[serde(skip_serializing_if = "backup_limits::is_default_kept_days")]
+    pub backup_kept_days: u32,
+    /// Days it keeps those of an app that was deleted.
+    #[serde(skip_serializing_if = "backup_limits::is_default_deleted_app_kept_days")]
+    pub deleted_app_backup_kept_days: u32,
+    /// Hours it keeps files brought back for a restore, and states built for one.
+    #[serde(skip_serializing_if = "backup_limits::is_default_restore_files_kept_hours")]
+    pub restore_files_kept_hours: u32,
+    /// Hours the build of a state for a restore may take.
+    #[serde(skip_serializing_if = "backup_limits::is_default_restore_build_hours")]
+    pub max_restore_build_hours: u32,
+    /// Bytes of one app's log a node keeps until a backup has them.
+    #[serde(skip_serializing_if = "backup_limits::is_default_log_bytes_per_app")]
+    pub backup_log_bytes_per_app: u64,
+    /// Of all apps' logs together; a share of its disk limits it too.
+    #[serde(skip_serializing_if = "backup_limits::is_default_log_bytes_per_node")]
+    pub backup_log_bytes_per_node: u64,
 }
 
 impl Quotas {
@@ -205,6 +224,12 @@ impl Quotas {
         v["maxRefExportStreamsPerNode"] = json!(self.max_ref_export_streams_per_node);
         v["maxClientConnectionsPerNode"] = json!(self.max_client_connections_per_node);
         v["maxReservedConnectionsPerNode"] = json!(self.max_reserved_connections_per_node);
+        v["backupKeptDays"] = json!(self.backup_kept_days);
+        v["deletedAppBackupKeptDays"] = json!(self.deleted_app_backup_kept_days);
+        v["restoreFilesKeptHours"] = json!(self.restore_files_kept_hours);
+        v["maxRestoreBuildHours"] = json!(self.max_restore_build_hours);
+        v["backupLogBytesPerApp"] = json!(self.backup_log_bytes_per_app);
+        v["backupLogBytesPerNode"] = json!(self.backup_log_bytes_per_node);
         v
     }
 
@@ -429,6 +454,12 @@ impl Default for Quotas {
             max_client_connections_per_node: connection_caps::DEFAULT_CLIENT_CONNECTIONS_PER_NODE,
             max_reserved_connections_per_node:
                 connection_caps::DEFAULT_RESERVED_CONNECTIONS_PER_NODE,
+            backup_kept_days: backup_limits::DEFAULT_BACKUP_KEPT_DAYS,
+            deleted_app_backup_kept_days: backup_limits::DEFAULT_DELETED_APP_BACKUP_KEPT_DAYS,
+            restore_files_kept_hours: backup_limits::DEFAULT_RESTORE_FILES_KEPT_HOURS,
+            max_restore_build_hours: backup_limits::DEFAULT_MAX_RESTORE_BUILD_HOURS,
+            backup_log_bytes_per_app: backup_limits::DEFAULT_BACKUP_LOG_BYTES_PER_APP,
+            backup_log_bytes_per_node: backup_limits::DEFAULT_BACKUP_LOG_BYTES_PER_NODE,
         }
     }
 }

@@ -889,6 +889,34 @@ async fn a_built_state_is_removed_after_a_day() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_operator_changes_how_long_a_build_may_take_and_its_state_is_kept() {
+    let w = backed_up(1).await;
+    let ops = ops_at(&w.c, 0).await;
+    let node = &w.c.nodes[0].as_ref().unwrap().node;
+    let set = async |change: Value| {
+        let set = (ops.ops()).quotas_set(typed(change), Some(&harness::operator_sign));
+        drop(set.await.unwrap());
+    };
+    let hours = |n: u64| Duration::from_secs(n * 3600);
+    testing::builds_begun(data_dir(&w.c, 0), hours(2));
+    set(json!({ "maxRestoreBuildHours": 2, "restoreFilesKeptHours": 30 })).await;
+    let first = json!({ "minute": FIRST });
+    let e = build(&ops, &w.app, first.clone()).await.unwrap_err();
+    assert_eq!(said(&e), (409, "BUILD_TOO_LONG"), "{e}");
+    set(json!({ "maxRestoreBuildHours": 3 })).await;
+    let built = build(&ops, &w.app, first).await.unwrap();
+
+    node.sweep_built(SystemTime::now() + hours(29));
+    assert!(built_rows(&w.c, 0, &w.app, &built) == w.rows[0]);
+    set(json!({ "restoreFilesKeptHours": 28 })).await;
+    node.sweep_built(SystemTime::now() + hours(29));
+    assert_eq!(
+        status(&ops, &w.app).await.unwrap_err().code(),
+        Some("NOT_FOUND")
+    );
+}
+
 pub(crate) async fn restore(
     c: &Cluster,
     i: usize,

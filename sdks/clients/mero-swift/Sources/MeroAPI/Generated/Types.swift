@@ -14173,7 +14173,7 @@ public enum Components {
                 case learners
             }
         }
-        /// The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default). `maxClientConnectionsPerNode` (1 to 12288) and `maxReservedConnectionsPerNode` (1024 to 8192, for the cluster's nodes and the operator) are the connections a node takes, each at most a quarter of the files the node may open; a change applies to the next connection, and a lower one closes only connections that have not asked for anything yet (in the reserve: whose caller has not proven to be a node or the operator), with the same `409`.
+        /// The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default). `maxClientConnectionsPerNode` (1 to 12288) and `maxReservedConnectionsPerNode` (1024 to 8192, for the cluster's nodes and the operator) are the connections a node takes, each at most a quarter of the files the node may open; a change applies to the next connection, and a lower one closes only connections that have not asked for anything yet (in the reserve: whose caller has not proven to be a node or the operator), with the same `409`. `backupKeptDays` and `deletedAppBackupKeptDays` (7 to 30: how long a node keeps every backup it wrote, and those of a deleted app), `restoreFilesKeptHours` (24 to 168: files brought back for a restore, and states built for one), `maxRestoreBuildHours` (1 to 24), and `backupLogBytesPerApp` (64 MiB to 4 GiB) and `backupLogBytesPerNode` (1 GiB to 64 GiB, no less than one app's) are the backup limits: a change applies at a node's next look, build or backup pass, and a shorter time lets go of what is older then; with the same `409`.
         ///
         /// - Remark: Generated from `#/components/schemas/Quotas`.
         public struct Quotas: Codable, Hashable, Sendable {
@@ -14225,6 +14225,18 @@ public enum Components {
             public var maxClientConnectionsPerNode: Swift.Int64
             /// - Remark: Generated from `#/components/schemas/Quotas/maxReservedConnectionsPerNode`.
             public var maxReservedConnectionsPerNode: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/Quotas/backupKeptDays`.
+            public var backupKeptDays: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/Quotas/deletedAppBackupKeptDays`.
+            public var deletedAppBackupKeptDays: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/Quotas/restoreFilesKeptHours`.
+            public var restoreFilesKeptHours: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/Quotas/maxRestoreBuildHours`.
+            public var maxRestoreBuildHours: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/Quotas/backupLogBytesPerApp`.
+            public var backupLogBytesPerApp: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/Quotas/backupLogBytesPerNode`.
+            public var backupLogBytesPerNode: Swift.Int64
             /// Creates a new `Quotas`.
             ///
             /// - Parameters:
@@ -14251,6 +14263,12 @@ public enum Components {
             ///   - maxRefExportStreamsPerNode:
             ///   - maxClientConnectionsPerNode:
             ///   - maxReservedConnectionsPerNode:
+            ///   - backupKeptDays:
+            ///   - deletedAppBackupKeptDays:
+            ///   - restoreFilesKeptHours:
+            ///   - maxRestoreBuildHours:
+            ///   - backupLogBytesPerApp:
+            ///   - backupLogBytesPerNode:
             public init(
                 maxAppsPerAccount: Swift.Int64,
                 maxBundleBytesPerAccount: Swift.Int64,
@@ -14274,7 +14292,13 @@ public enum Components {
                 maxExportStreamsPerNode: Swift.Int64,
                 maxRefExportStreamsPerNode: Swift.Int64,
                 maxClientConnectionsPerNode: Swift.Int64,
-                maxReservedConnectionsPerNode: Swift.Int64
+                maxReservedConnectionsPerNode: Swift.Int64,
+                backupKeptDays: Swift.Int64,
+                deletedAppBackupKeptDays: Swift.Int64,
+                restoreFilesKeptHours: Swift.Int64,
+                maxRestoreBuildHours: Swift.Int64,
+                backupLogBytesPerApp: Swift.Int64,
+                backupLogBytesPerNode: Swift.Int64
             ) {
                 self.maxAppsPerAccount = maxAppsPerAccount
                 self.maxBundleBytesPerAccount = maxBundleBytesPerAccount
@@ -14299,6 +14323,12 @@ public enum Components {
                 self.maxRefExportStreamsPerNode = maxRefExportStreamsPerNode
                 self.maxClientConnectionsPerNode = maxClientConnectionsPerNode
                 self.maxReservedConnectionsPerNode = maxReservedConnectionsPerNode
+                self.backupKeptDays = backupKeptDays
+                self.deletedAppBackupKeptDays = deletedAppBackupKeptDays
+                self.restoreFilesKeptHours = restoreFilesKeptHours
+                self.maxRestoreBuildHours = maxRestoreBuildHours
+                self.backupLogBytesPerApp = backupLogBytesPerApp
+                self.backupLogBytesPerNode = backupLogBytesPerNode
             }
             public enum CodingKeys: String, CodingKey {
                 case maxAppsPerAccount
@@ -14324,6 +14354,12 @@ public enum Components {
                 case maxRefExportStreamsPerNode
                 case maxClientConnectionsPerNode
                 case maxReservedConnectionsPerNode
+                case backupKeptDays
+                case deletedAppBackupKeptDays
+                case restoreFilesKeptHours
+                case maxRestoreBuildHours
+                case backupLogBytesPerApp
+                case backupLogBytesPerNode
             }
         }
         /// How an organization's owner and admins let an app's updates apply (`POST /orgs/{org}/upgrade-policy`, `POST /apps/{app}/upgrade-policy`); every field is answered; a request may leave any out (its default). `secondApprover` (default off): a red update needs two distinct owners or admins. `autoApply` (default `never`; `noDestinations`: a green update that removes no method and moves none of the apps it created, of an app whose unit has no destinations before or after it, so no data leaves Calimero) and `holdHours` (24 to 168, default 24): such an update applies on its own once `holdHours` have passed since the release was logged (its install, or its deployment's offer), after a restore point.

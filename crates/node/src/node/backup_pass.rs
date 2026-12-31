@@ -144,6 +144,7 @@ impl Node {
         }
         // One backup at a time on this node: two of one snapshot share its temporary file.
         let _one = self.backing_up.lock().await;
+        self.allow_held_logs();
         let release = self.own_release();
         self.check_backup_dir(&dir, &release).await?;
         // Only now: until then the directory may be another cluster's.

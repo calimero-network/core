@@ -276,11 +276,19 @@ impl Node {
     /// Compare the digests of every group this node leads (app and system) with each other
     /// replica's, recording what it finds ([`crate::metrics::digest_compared`]).
     pub async fn compare_digests(&self) -> Vec<Compared> {
+        self.compare_digests_of(None).await
+    }
+
+    /// [`Self::compare_digests`] of `only` those groups.
+    pub(super) async fn compare_digests_of(
+        &self,
+        only: Option<&BTreeSet<GroupId>>,
+    ) -> Vec<Compared> {
         let me = self.config.node_id;
         // Each peer, and the groups led here it replicates: (group, our digests).
         let mut asks: BTreeMap<NodeId, Vec<(GroupId, Digests)>> = BTreeMap::new();
         for (id, status, ours) in self.every_groups_digests() {
-            if !status.is_leader {
+            if !status.is_leader || only.is_some_and(|only| !only.contains(&id)) {
                 continue;
             }
             let Some(ours) = ours else { continue };
@@ -363,7 +371,7 @@ impl Node {
                 _ => {}
             }
         }
-        self.tend_differences(&compared).await;
+        self.tend_differences(&compared, only).await;
         compared
     }
 }

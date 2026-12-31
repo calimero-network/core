@@ -177,7 +177,8 @@ the same way. Compute runs on job nodes have their own caps
 | [Pieces](/protocol/operator/#pieces) of the apps' logs | one pack a minute for all of a node's apps, and one of an app alone once the log kept for it takes half of what it may; a row of every app every 10 minutes, the log read 4 MiB at a time; a group that goes waits 30 s for its last; other replicas keep the log for 10 minutes after the leader last said how far its packs reach | `ALL_APPS_EVERY`, `READ_BYTES`, `LAST_PIECE_WITHIN`, `TOLD_FOR` |
 | Full copies beside them | 7 days after the first piece since the last; sooner past ten times the state of pieces (at least 256 MiB, at most 10 GiB) or past 10 million units of replay (an entry counts 1, each row it writes a quarter); at once where a node has none yet; 10 minutes after one goes from the backup directory; one never proven is followed by another a day later, once a later state is proven | `COPY_EVERY`, `COPY_FROM_BYTES`, `COPY_AT_MOST_BYTES`, `COPY_WORK`, `COPY_GONE_FOR`, `COPY_AGAIN_AFTER` |
 | Free disk the backups leave | packs stop below 15 %; a full copy or a whole state is begun only where 5 % stay free after it | `LOW_DISK_PERCENT`, `COPY_LEAVES_PERCENT` |
-| The uploader's state file | 64 MiB; its bucket answered in the last 7 days, and in the last hour for another full copy | `MAX_STATE_BYTES`, `STATE_MAX_AGE_SECS`, `UPLOADS_FAIL_AFTER_SECS` |
+| The uploader's state file | 64 MiB; its bucket answered in the last 7 days, and in the last hour for another full copy or any deletion; an upload counts for 9 days | `MAX_STATE_BYTES`, `STATE_MAX_AGE_SECS`, `UPLOADS_FAIL_AFTER_SECS`, `DONE_MAX_AGE_SECS` |
+| [Clean-up](/protocol/operator/#pieces) of uploaded packs and full copies | every 10 minutes; a node keeps what it wrote for `backupKeptDays`, unless less than 20 % of the disk is free; a file that came over 10 minutes after it was written stays `restoreFilesKeptHours`; none in the look after the clock was set by over 5 minutes; those of a deleted app stay `deletedAppBackupKeptDays` after the node first saw that it is gone (the three are [backup limits](/protocol/limits/#backup-limits)); one request asks another node about 256 apps | `RELIST_AFTER`, `SHORT_DISK_PERCENT`, `WRITTEN_WITHIN_SECS`, `CLOCK_SET_BY_SECS`, `BASES_PER_ASK` |
 | Files in the backup directory | the uploader reports an error at 100 000 and holds new backups back at 200 000, so pieces are switched on only together with the clean-up of uploaded packs | |
 | Rollback checkpoint | every 1 s | `CHECKPOINT_EVERY` |
 | Compute runs, files and job nodes | See [Compute actions](/protocol/compute-actions/#limits) | `MAX_COMPUTE_WALL_SECS`, `MAX_COMPUTE_MEMORY_MIB`, `MAX_COMPUTE_FUEL` |
@@ -266,6 +267,10 @@ A customer's `GET /auth/usage` file bytes no longer include its deployment insta
 | Exports a node streams at once, whole-app ones included (`maxExportStreamsPerNode`; 1 to 1024), and of them the single-file ones (`maxRefExportStreamsPerNode`; 1 to the first) | 32 and 24 |
 | Starts of bytes egress one caller makes on one app per minute (`maxEgressStartsPerMinute`; 1 to 6000) | 120 |
 | Connections a node takes from any caller (`maxClientConnectionsPerNode`; 1 to 12 288), and past them for the cluster's nodes and the operator (`maxReservedConnectionsPerNode`; 1024 to 8192) | 8192 and 8192 |
+| Days a node keeps every backup it wrote (`backupKeptDays`; 7 to 30), and those of a deleted app (`deletedAppBackupKeptDays`; 7 to 30). Before you raise the first: a node has room for about 13 000 apps that write every week at 7 days, and for about 2500 at 30, before the uploader reports too many files ([Backup limits](#backup-limits)) | 7 and 7 |
+| Hours it keeps files brought back for a restore, and states built for one (`restoreFilesKeptHours`; 24 to 168) | 24 |
+| Hours the [build of a state](/protocol/operator/#the-state-of-a-minute) may take (`maxRestoreBuildHours`; 1 to 24) | 6 |
+| Bytes of one app's log a node keeps until a backup has them (`backupLogBytesPerApp`; 64 MiB to 4 GiB), and of all apps' together (`backupLogBytesPerNode`; 1 GiB to 64 GiB, no less than one app's, and 5 % of the disk if that is less) | 256 MiB and 4 GiB |
 | Fuel per developer per UTC day (`maxFuelPerDeveloperPerDay`; the developer usage is billed to: a deployment's owner for its instances, else the app's org or owner) | 0 (no limit); checked before a client's call or an xcall to any of its apps runs, not at apply: `init`, timer ticks and event handlers still run and count |
 
 The quotas are data in the replicated system state, not constants: a cluster that never set
@@ -321,6 +326,29 @@ is unreachable would be worse than a developer briefly exceeding a daily cap. Th
 decimal string in JSON, as every 64-bit integer is
 ([Types](/build/app-abi/#types)); a node writes a non-zero cap only once every node runs
 its release or newer (`409 UPGRADE_PENDING`).
+
+### Backup limits
+
+A change of the six backup limits needs no restart and no release.
+Each node reads them when it uses them, once for a whole piece of work: the days and the hours of files brought back at its next look (every 10 minutes), those of built states at the next sweep of them (every 10 minutes), the time of a build when the build begins, and the bytes of log at the next backup pass (every minute).
+A limit that is not its default is refused `409 UPGRADE_PENDING` while a node runs a release before them.
+
+A shorter time deletes at the next look what is older than the new one.
+Every check before a deletion stays as it is: a file goes only once it is uploaded and a newer good full copy replaces it, or its app is deleted ([the clean-up](/protocol/operator/#pieces)).
+A longer time brings nothing back.
+
+The days end at 30 because the uploader counts the files still on the node: it reports an error past 100 000 and sends no new backups at 200 000.
+A node writes at least one pack a minute, and keeps packs for up to 8 days more than `backupKeptDays`, until the next weekly full copy replaces them.
+A full copy is 3 files, and an app that writes every week has one for each week kept, and one more:
+
+| `backupKeptDays` | Packs | Files of an app that writes every week | Such apps on a node at 100 000 files | At 200 000 files |
+| --- | --- | --- | --- | --- |
+| 7 | 21 600 | 6 | about 13 000 | about 29 700 |
+| 30 | 54 720 | 18 | about 2500 | about 8000 |
+
+So 10 000 such apps on one node do not fit with 30 days: the uploader would stop taking new backups.
+An app that writes nothing keeps one copy (3 files), and one that writes so much that it gets full copies sooner than weekly keeps more.
+A pack with entries of a deleted app stays as long as that app's files do.
 
 ## Roles and capabilities
 

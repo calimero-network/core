@@ -142,6 +142,18 @@ impl Cache {
         }
     }
 
+    /// Where the artifact of `component` (its SHA-256, lowercase hex) is kept.
+    fn artifact(&self, component: &str) -> PathBuf {
+        let name = format!("{component}-{WASMTIME_TAG}-{}.cwasm", self.config_hash);
+        self.dir.join(name)
+    }
+
+    /// Whether `component`'s artifact is here with its MAC, which only a load checks.
+    pub(crate) fn has(&self, component: &str) -> bool {
+        let artifact = self.artifact(component);
+        artifact.with_extension("cwasm.mac").is_file() && artifact.is_file()
+    }
+
     /// The compiled component, from the cache when its artifact is intact.
     pub(crate) fn load_or_compile(
         &self,
@@ -149,10 +161,7 @@ impl Cache {
         component: &[u8],
         compile: impl FnOnce() -> Result<Component, PrepareError>,
     ) -> Result<Component, PrepareError> {
-        let key = hex::encode(Sha256::digest(component));
-        let artifact = self
-            .dir
-            .join(format!("{key}-{WASMTIME_TAG}-{}.cwasm", self.config_hash));
+        let artifact = self.artifact(&hex::encode(Sha256::digest(component)));
         let sidecar = artifact.with_extension("cwasm.mac");
         if let Some(compiled) = self.load(engine, &artifact, &sidecar) {
             return Ok(compiled);
