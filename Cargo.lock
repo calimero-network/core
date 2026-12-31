@@ -2926,6 +2926,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b4701beb608543585b5bfe6bb8e8b3cad9ed9164146917f438d40bd02878b38"
 dependencies = [
  "aead 0.6.1",
+ "aes-gcm",
  "curve25519-dalek 5.1.0",
  "hkdf 0.13.0",
  "hybrid-array",

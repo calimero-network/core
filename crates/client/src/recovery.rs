@@ -9,6 +9,7 @@
 //! mero-js and calimero-client-py hold the same check; change all or none.
 
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 
 use eyre::Result as EyreResult;
 use hpke::aead::AesGcm256;
@@ -148,32 +149,35 @@ pub fn attestation_nonce(cluster: &str, node: u64) -> [u8; 32] {
 /// Ring's random source, for HPKE's encapsulation.
 struct RingRng(SystemRandom);
 
-impl hpke::rand_core::RngCore for RingRng {
-    fn next_u32(&mut self) -> u32 {
+impl hpke::rand_core::TryRng for RingRng {
+    type Error = Infallible;
+
+    fn try_next_u32(&mut self) -> Result<u32, Infallible> {
         let mut b = [0; 4];
-        self.fill_bytes(&mut b);
-        u32::from_le_bytes(b)
+        self.try_fill_bytes(&mut b)?;
+        Ok(u32::from_le_bytes(b))
     }
 
-    fn next_u64(&mut self) -> u64 {
+    fn try_next_u64(&mut self) -> Result<u64, Infallible> {
         let mut b = [0; 8];
-        self.fill_bytes(&mut b);
-        u64::from_le_bytes(b)
+        self.try_fill_bytes(&mut b)?;
+        Ok(u64::from_le_bytes(b))
     }
 
-    fn fill_bytes(&mut self, dest: &mut [u8]) {
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Infallible> {
         // SAFETY: the OS random source failing is not something to go on from.
         self.0.fill(dest).expect("the system random source failed");
+        Ok(())
     }
 }
 
-impl hpke::rand_core::CryptoRng for RingRng {}
+impl hpke::rand_core::TryCryptoRng for RingRng {}
 
 /// Seal `data_key` to `recipient`: `(enc, wrapped)`; what a node does.
 pub fn seal_key(recipient: &[u8; 32], data_key: &[u8; 32]) -> EyreResult<(Vec<u8>, Vec<u8>)> {
     let pk = <Kem as hpke::Kem>::PublicKey::from_bytes(recipient)
         .map_err(|e| eyre::eyre!("not an X25519 public key: {e:?}"))?;
-    let (enc, wrapped) = hpke::single_shot_seal::<AesGcm256, HkdfSha256, Kem, _>(
+    let (enc, wrapped) = hpke::single_shot_seal_with_rng::<AesGcm256, HkdfSha256, Kem>(
         &OpModeS::Base,
         &pk,
         HPKE_INFO,
@@ -214,7 +218,7 @@ pub fn open_key(header: &Header, secret: &[u8; 32]) -> EyreResult<Zeroizing<[u8;
 /// holder keeps it (meroctl, the console), never on a node.
 #[must_use]
 pub fn new_keypair() -> (Zeroizing<[u8; 32]>, [u8; 32]) {
-    let (sk, pk) = Kem::gen_keypair(&mut RingRng(SystemRandom::new()));
+    let (sk, pk) = Kem::gen_keypair_with_rng(&mut RingRng(SystemRandom::new()));
     let mut secret = Zeroizing::new([0; 32]);
     secret.copy_from_slice(&sk.to_bytes());
     let mut public = [0; 32];
