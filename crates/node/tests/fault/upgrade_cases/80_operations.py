@@ -3,6 +3,7 @@ operator's state (quotas, per-organization overrides, pools, sign-up invites, co
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import random
@@ -11,6 +12,8 @@ import shutil
 import time
 from pathlib import Path
 
+import ed25519_sign
+from rollout import OPERATOR_SEED
 from upgrade_deep import (DeepCase, anyone, check, decision, decisions, eq, host, hosts, install, join, kv_wasm,
                           new_org, ops, ops_text, person, refused, release_key, rolled_from, same_decisions, same_read,
                           scrub, signed_ops, snap, subset, until)
@@ -135,8 +138,8 @@ class OpsState(DeepCase):
     exclusive = True  # quotas and pools are the cluster's
     area = "Ops"
     seeds = "account quotas changed, a per-organization quota override, a compute pool"
-    verifies = ("quotas, overrides, pools, the cluster's sign-up policy as before (its invites are `sign-up-invites`'); a quota changed "
-                "and a backup written on each new node")
+    verifies = ("quotas, overrides, pools, the cluster's sign-up policy as before (its invites are `sign-up-invites`'); a quota changed, "
+                "an organization's backups left uncompressed and a backup written on each new node")
 
     def populate(self, w):
         org = new_org(person(w, "quin"), "Quota Org")
@@ -167,7 +170,10 @@ class OpsState(DeepCase):
     def exercise(self, w, s):
         w.fleet.operate("set-quotas", json.dumps({"maxApiKeysPerAccount": 48, "maxClientConnectionsPerNode": 8000,
                                                   "backupKeptDays": 8}))
+        w.fleet.operate("set-quotas", json.dumps({"org": s["org"], "uncompressedBackups": True}))
         self._record(w, s)
+        eq(s["quotas"]["orgs"][s["org"]], {"maxConcurrentRuns": 2, "maxFileBytes": 123456789, "uncompressedBackups": True},
+           "an organization's backups left uncompressed on the new release")
         eq(s["quotas"].get("maxApiKeysPerAccount"), 48, "a quota changed on the new release")
         eq(s["quotas"].get("maxClientConnectionsPerNode"), 8000, "a connection cap set on the new release")
         eq(s["quotas"].get("backupKeptDays"), 8, "a backup limit set on the new release")
@@ -212,6 +218,74 @@ class AccountQuotaOverride(DeepCase):
     def exercise(self, w, s):
         # The override stays as set: `ops-state` reads the quotas whole across the roll.
         self.check(w, s)
+
+
+OPERATOR_STATEMENTS = "1.0.23"  # the cluster version that brings `Feature::OperatorStatements`
+
+
+def _statements_brought(w):
+    until("the cluster version brings operatorStatements", lambda: check(
+        release_key(ops(w, "GET", "ops/placement")["clusterVersion"] or "0.0.0")
+        >= release_key(OPERATOR_STATEMENTS), "the cluster version is below it"), 60)
+
+
+@case
+class OperatorStatements(DeepCase):
+    name = "operator-statements"
+    since = "1.0.0-rc.47"
+    area = "Ops"
+    seeds = ("an operator's decision (one account's bound on its organizations), signed and applied; the same one "
+             "asked for again, signed and never sent")
+    verifies = ("the bound as set, and a decision signed and applied while the releases mix; on the new release a "
+                "statement whose nonce names no expiry is refused, one the node makes expires within a day and "
+                "applies, once")
+
+    BOUND = 40  # every decision sets it again: `ops-state` reads the quotas whole across the roll
+
+    def _ask(self, w, s):
+        """The signed proof for the bound, and the request it goes with."""
+        body = {"org": f"account:{s['account']}", "maxOrgs": self.BOUND}
+        try:
+            ops(w, "POST", "ops/quotas", body)
+        except HttpError as e:
+            eq((e.status, e.body["error"]), (428, "OPERATOR_SIGNATURE_REQUIRED"), "an unsigned decision")
+            asked = e.body["details"]
+        else:
+            raise Failed("an operator's decision applied unsigned")
+        signature = ed25519_sign.sign(bytes.fromhex(OPERATOR_SEED), base64.b64decode(asked["message"])).hex()
+        return {**body, "operatorProof": {"nonce": asked["nonce"], "signature": signature}}
+
+    def _set(self, w, s):
+        signed_ops(w, "POST", "ops/quotas", {"org": f"account:{s['account']}", "maxOrgs": self.BOUND})
+
+    def populate(self, w):
+        s = {"account": person(w, "stan").id}
+        self._set(w, s)
+        s["unsent"] = self._ask(w, s)
+        return s
+
+    def check(self, w, s):
+        eq(ops(w, "GET", "ops/quotas").get("orgs", {}).get(f"account:{s['account']}"), {"maxOrgs": self.BOUND},
+           "the account's bound")
+
+    def during_mix(self, w, s):
+        self.check(w, s)
+        self._set(w, s)
+        self.check(w, s)
+
+    def exercise(self, w, s):
+        _statements_brought(w)
+        if len(s["unsent"]["operatorProof"]["nonce"]) == 22:
+            refused("BAD_OPERATOR_SIGNATURE", lambda: ops(w, "POST", "ops/quotas", s["unsent"]),
+                    "a statement signed on the old release")
+        self.check(w, s)
+        signed = self._ask(w, s)
+        nonce = base64.urlsafe_b64decode(signed["operatorProof"]["nonce"])
+        left = int.from_bytes(nonce[16:], "big") - time.time()
+        check(len(nonce) == 24 and 0 < left <= 86400 + 60, f"{len(nonce)} bytes, {left} s left")
+        ops(w, "POST", "ops/quotas", signed)
+        self.check(w, s)
+        check(decision(lambda: ops(w, "POST", "ops/quotas", signed)) != "ok", "a statement applied twice")
 
 
 def _packs(w):
@@ -1097,9 +1171,9 @@ class ReplicaMoves(DeepCase):
     verifies = ("`GET /ops/placement` names three nodes for it and no move under way (`moving`), and it answers with its "
                 "key and its file (size and SHA-256); each move the roll made of it counted two steps "
                 "(`replicasEpoch`); on the new release, with five nodes, one of its nodes is replaced "
-                "by one that does not hold it, and it takes writes. With three nodes that move names the nodes it is on "
-                "and changes nothing. From a release before the steps the app is made after the roll, so no move of the "
-                "roll touches it")
+                "by one that does not hold it, on a statement that names the app's organization, "
+                "and it takes writes. With three nodes that move names the nodes it is on and changes nothing. From a "
+                "release before the steps the app is made after the roll, so no move of the roll touches it")
 
     def populate(self, w):
         ona = person(w, "ona")
@@ -1134,6 +1208,15 @@ class ReplicaMoves(DeepCase):
         on = hosts(w, s["app"])
         joins = next((n for n in w.members() if n not in on), on[0])
         target = [*on[1:], joins]
+        _statements_brought(w)
+        try:
+            ops(w, "POST", f"ops/apps/{s['app']}/replicas", {"replicas": target})
+        except HttpError as e:
+            eq((e.status, e.body["error"]), (428, "OPERATOR_SIGNATURE_REQUIRED"), "an unsigned move")
+            org = person(w, "ona").get(f"apps/{s['app']}")["org"]
+            eq(json.loads(e.body["details"]["args"]), {"org": org, "replicas": sorted(target)}, "what the operator signs")
+        else:
+            raise Failed("an operator's decision applied unsigned")
         until("the app moves", lambda: w.fleet.operate("move", s["app"], "--replicas", ",".join(map(str, target))), 60)
         eq(sorted(hosts(w, s["app"])), sorted(target), "the nodes it was moved onto")
         person(w, "ona").call(s["app"], "set", {"key": "later", "value": "w"})
@@ -1507,6 +1590,11 @@ not_covered("Operations", "From which entry on a replica's state came from its l
 not_covered("Ops", "The state of a minute, built and restored (`POST /ops/apps/{app}/build`, `ops restore --built`)",
             "it needs full copies and packs, which no node writes yet. `tests/it/builds.rs` writes them from a running "
             "cluster's log, and covers the build, its restore and a node that restarts on one build")
+
+not_covered("Ops", "The release an app names once it is restored to an earlier one (`restoredReleases`)",
+            "no case restores an app to another release than the one it runs. "
+            "`an_app_restored_to_an_earlier_release_of_its_package_is_upgraded_again` (`system/tests/apps.rs`) covers it "
+            "on one build, and the cluster version below which a restore names none")
 
 not_covered("Operations", "Apps' records read from disk (`merod run --records-on-disk`, `calimero_log::records`)",
             "the setting is off unless an operator gives it, and the old release does not know the flag, so a roll "

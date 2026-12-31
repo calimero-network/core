@@ -22,7 +22,8 @@ class OpsReleaseDeadlineBody:
     Attributes:
         after (Union[Unset, str]):
         operator_proof (Union[Unset, OperatorProof]): The operator key's Ed25519 signature (hex) over the statement a
-            `428 OPERATOR_SIGNATURE_REQUIRED` named, with that statement's nonce.
+            `428 OPERATOR_SIGNATURE_REQUIRED` named, with that statement's nonce, or better one of the signer's own in the
+            same form, whose expiry its own clock names.
     """
 
     after: Union[Unset, str] = UNSET

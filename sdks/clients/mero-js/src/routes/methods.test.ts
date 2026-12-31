@@ -195,7 +195,7 @@ describe('generated methods: refusals and challenges', () => {
       { version: '2.3.0', after: '2030-01-01T00:00:00Z' },
       { operatorProof: async (s) => ({ nonce: s.nonce, signature: '00' }) },
     );
-    expect(node.requests[1].body).toEqual({ after: '2030-01-01T00:00:00Z', operatorProof: { nonce: 'n-1', signature: '00' } });
+    expect(node.requests[1].body).toEqual({ after: '2030-01-01T00:00:00Z', operatorProof: { nonce: expect.any(String), signature: '00' } });
   });
 
   it('aborts with the call’s signal', async () => {

@@ -479,7 +479,7 @@ async fn finish_registration(
     // operator did not approve (where it holds release approvals) refuses it:
     // decided before the challenge is spent, so the client can finish on
     // another node. An account no one holds yet stands for the new one.
-    if !serves(node, "") {
+    if !serves(node, "").await {
         return Err(wrong_node());
     }
     // Before a challenge is spent, on both halves: a person refused for a
@@ -908,8 +908,10 @@ async fn login_finish(
         s.account_of_credential(&body.assertion.credential_id)
             .map(|(a, _)| a.account_id.clone())
     });
-    if named.is_some_and(|a| !serves(&node, &a)) {
-        return Err(wrong_node());
+    if let Some(account) = named {
+        if !serves(&node, &account).await {
+            return Err(wrong_node());
+        }
     }
     let Pending::Login {
         challenge,
@@ -1047,8 +1049,10 @@ async fn verify_page_sign_in(
         s.account_of_credential(&body.assertion.credential_id)
             .map(|(a, _)| a.account_id.clone())
     });
-    if named.is_some_and(|a| !serves(node, &a)) {
-        return Err(wrong_node());
+    if let Some(account) = named {
+        if !serves(node, &account).await {
+            return Err(wrong_node());
+        }
     }
     let Pending::Login {
         challenge,
@@ -1481,7 +1485,7 @@ async fn refresh(
     // Decided before the token is spent: a `421 WRONG_NODE` leaves it valid
     // for another node, where presenting it again would otherwise look like a
     // stolen copy and revoke the session.
-    if !serves(&node, &rec.account) {
+    if !serves(&node, &rec.account).await {
         return Err(wrong_node());
     }
     check_holder(&rec, &old_hash, body.holder_proof.as_ref())?;
@@ -1710,7 +1714,7 @@ pub(crate) async fn opener_session(
         .ok_or_else(|| {
             ApiError::unauthenticated("unknown refresh token; refresh the session first")
         })?;
-    if !serves(node, &rec.account) {
+    if !serves(node, &rec.account).await {
         return Err(wrong_node());
     }
     check_holder(&rec, &from, holder_proof)?;

@@ -574,6 +574,7 @@ sets without one: two moves of one app sent to two leaders at about the same
 time can still end on the older one's nodes, so send the next move once the one
 before has answered.
 A move under way as the cluster version rises to 1.0.14 is refused `400 REJECTED` at its end, since it began without an id, and keeps every old node: send it again.
+So is one whose app went to another organization below 1.0.14 with its record from before the move, where the version rose to 1.0.23 since: the operator's signature names the organization the app left.
 
 **A move cut short.**
 It answers an error, leaves the voters as they were or already changed, and keeps every old node and its copies.

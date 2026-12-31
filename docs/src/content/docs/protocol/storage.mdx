@@ -396,8 +396,8 @@ Reported in `/ops/status` (`rollback`) and `/health` (`rollbackEpoch`).
 
 Code: `node/restore.rs`, `api/restore.rs`, `POST /ops/apps/{app}/restore`.
 
-Operator-signed (`<app> / __restore_app / { backup, sha256 }`, and for a pinned instance
-`bundle` and `computeBundle` too, `SystemState::restore_args`), judged before the signature
+Operator-signed over [all that the restore does](/protocol/operator/#restore)
+(`SystemState::restore_args`), judged before the signature
 (`backup::find`, `Found::check_release`, the bundle the backup's head names still installed,
 `require_current_release`).
 Before it is logged, the receiving node fetches every segment the backup's files list
@@ -441,14 +441,15 @@ The other peers join as registered learners after that and take the state from t
 a group whose state was replaced adds no learner before it has a snapshot of that state and has
 purged its log through it (`Group::hand_on_replaced`).
 
-An organization's metadata, pending invites and used proofs are in its tenant group's own backup alone.
+An organization's metadata, pending invites, used proofs and [operator time](/protocol/operator/#operator-statements) are in its tenant group's own backup alone.
 `refound` puts the metadata into the system group's state, from where the seed takes it.
 It keeps the rest in the founder's store before the state is in place
 (`Node::keep_tenant_restores`, a node row per organization), and the state names the founder as the
 one voter those tenant groups are founded on (`SystemState::founding`).
-So the founder leads each until it is seeded, and writes what it keeps (`RestoreTenant`) before the
+So the founder leads each until it is seeded, and writes the cluster version (`SyncTenantMarks`), then what it keeps (`RestoreTenant`), before the
 seed (`SeedTenant`): the organization takes changes once all of its state is back.
 It drops the row once that applied, and then the group gets its other voters.
+From the cluster version that brings `operatorStatements` on, a group that holds the organization refuses `RestoreTenant`.
 
 ### Recovery disk
 

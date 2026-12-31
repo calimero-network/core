@@ -470,6 +470,7 @@ fn every_table_says_where_a_founding_takes_it_from() {
                 unbinding: _,
             },
         used_proofs: _,
+        operator_time: _,
         // From the system group's backup, of which an organization's group holds copies or
         // reports its own records to.
         fleet:
@@ -586,6 +587,191 @@ fn every_table_says_where_a_founding_takes_it_from() {
         own_org: _,
         store: _,
     } = SystemState::default();
+}
+
+/// From the cluster version that brings it an operator's statement names its expiry, judged by the
+/// latest time a decision of the group was taken at, whatever time its own entry says.
+#[test]
+fn an_operator_statement_expires_by_the_logs_own_time() {
+    use crate::system::cluster_version::Feature;
+    use crate::system::OPERATOR_STATEMENT_EXPIRED;
+    let (mut m, ..) = proven_cluster();
+    let args = json!({ "allowed": true });
+    let over = ("cluster", "__set_joint_accounts", &args);
+    let set = |proof: Value| SystemCmd::SetJointAccounts {
+        allowed: true,
+        proof,
+    };
+    // Below it none expires, and the time a node took one at changes nothing.
+    let _ok = m.run(set(signed_until(over, 100, 500))).unwrap();
+    assert_eq!(m.state.operator_time, 0);
+
+    bring(&mut m, Feature::OperatorStatements);
+    let short = crate::proof::Statement::new(over.0, over.1, over.2);
+    let short = m.run(set(super::sign_statement(short, 0))).unwrap_err();
+    assert!(short.to_string().contains("its expiry"), "{short}");
+
+    // Its last second counts.
+    let _ok = m
+        .run(set(signed_until(over, TAKEN + DAY, TAKEN + DAY)))
+        .unwrap();
+    assert_eq!(m.state.operator_time, TAKEN);
+    let late = m
+        .run(set(signed_until(over, TAKEN + 200, TAKEN + 201)))
+        .unwrap_err();
+    assert_eq!(late, OPERATOR_STATEMENT_EXPIRED);
+    assert_eq!(m.state.operator_time, TAKEN, "one refused moves no time");
+
+    let kept = signed_until(over, TAKEN + 150, 0);
+    let _ok = m
+        .run(set(signed_until(over, TAKEN + 151 + DAY, TAKEN + 151)))
+        .unwrap();
+    assert_eq!(m.run(set(kept)).unwrap_err(), OPERATOR_STATEMENT_EXPIRED);
+    // One of a node whose clock is behind applies, and takes no time back.
+    let _ok = m
+        .run(set(signed_until(over, TAKEN + 151 + DAY, TAKEN + 120)))
+        .unwrap();
+    assert_eq!(m.state.operator_time, TAKEN + 151);
+    // The same after a restart.
+    let kept: SystemState =
+        serde_json::from_value(serde_json::to_value(&m.state).unwrap()).unwrap();
+    assert_eq!(kept.operator_time, TAKEN + 151);
+}
+
+/// A replica move under way goes on with its signature after the statement expired.
+#[test]
+fn a_move_under_way_ends_after_its_statement_expired() {
+    use crate::system::cluster_version::Feature;
+    use crate::system::MoveStep;
+    let (mut m, ..) = proven_cluster();
+    register(&mut m, 4, "replica");
+    bring(&mut m, Feature::OperatorStatements);
+    let org = m.state.apps.records["app"].org.clone();
+    let args = json!({ "org": org, "replicas": [1, 2, 4] });
+    let proof = signed("app", "__set_replicas", &args);
+    let app = &m.state.apps.records["app"];
+    let begin = MoveStep::Begin {
+        org: app.org.clone(),
+        epoch: app.replicas_epoch,
+    };
+    let step = |replicas: &[u64], step| SystemCmd::SetReplicas {
+        app_id: "app".into(),
+        replicas: replicas.to_vec(),
+        step: Some(step),
+        proof: proof.clone(),
+    };
+    let _ok = m.run(step(&[1, 2, 3, 4], begin)).unwrap();
+    *m.state.operator_time = TAKEN + 2 * DAY;
+    let _ok = m.run(step(&[1, 2, 4], MoveStep::Finish)).unwrap();
+    assert_eq!(m.state.apps.records["app"].replicas, [1, 2, 4]);
+}
+
+/// A move that began on a statement without an expiry ends on it after the cluster version that
+/// brings expiries; a new move needs a statement that names one.
+#[test]
+fn a_move_under_way_ends_across_the_version_that_brings_expiries() {
+    use crate::proof::Statement;
+    use crate::system::cluster_version::Feature;
+    use crate::system::MoveStep;
+    let (mut m, ..) = proven_cluster();
+    register(&mut m, 4, "replica");
+    bring(&mut m, Feature::ReplicaMoveSteps);
+    let sign = |replicas: &[u64]| {
+        let args = json!({ "replicas": replicas });
+        sign_statement(Statement::new("app", "__set_replicas", &args), 0)
+    };
+    let begin = |m: &SystemMachine| {
+        let app = &m.state.apps.records["app"];
+        MoveStep::Begin {
+            org: app.org.clone(),
+            epoch: app.replicas_epoch,
+        }
+    };
+    let step = |replicas: &[u64], step, proof: &serde_json::Value| SystemCmd::SetReplicas {
+        app_id: "app".into(),
+        replicas: replicas.to_vec(),
+        step: Some(step),
+        proof: proof.clone(),
+    };
+    let first = sign(&[1, 2, 4]);
+    let begins = begin(&m);
+    let _ok = m.run(step(&[1, 2, 3, 4], begins, &first)).unwrap();
+    bring(&mut m, Feature::OperatorStatements);
+    let _ok = m.run(step(&[1, 2, 4], MoveStep::Finish, &first)).unwrap();
+    assert_eq!(m.state.apps.records["app"].replicas, [1, 2, 4]);
+
+    let begins = begin(&m);
+    let refused = m.run(step(&[1, 2, 3, 4], begins, &sign(&[1, 2, 3])));
+    assert_eq!(
+        refused.unwrap_err(),
+        "an operator statement's nonce is base64url of 16 random bytes and its expiry"
+    );
+}
+
+/// A cluster shrinks to one node: a drain is good as long as the removal it is signed as, a move onto
+/// the one node that stays names the app's organization, and a drained node is removed on a new
+/// signature once the first expired.
+#[test]
+fn a_node_drained_before_its_apps_move_is_removed_on_a_statement_that_is_still_good() {
+    use crate::system::cluster_version::Feature;
+    use crate::system::MoveStep;
+    let (mut m, ..) = proven_cluster();
+    bring(&mut m, Feature::OperatorStatements);
+    let removal = |id: u64, at| {
+        let args = json!({ "id": id });
+        signed_until(("cluster", "__remove_node", &args), at + DAY, at)
+    };
+    let drain = |id: u64, at| SystemCmd::DrainNode {
+        id,
+        before_moves: true,
+        proof: removal(id, at),
+    };
+    for id in [1, 2, 4] {
+        let _ok = m.run(drain(id, TAKEN)).unwrap();
+    }
+    let later = TAKEN + 2 * DAY;
+    let app = &m.state.apps.records["app"];
+    let (org, epoch) = (app.org.clone(), app.replicas_epoch);
+    let moved = |args: Value, replicas: &[u64], step| SystemCmd::SetReplicas {
+        app_id: "app".into(),
+        replicas: replicas.to_vec(),
+        step: Some(step),
+        proof: signed_until(("app", "__set_replicas", &args), later + DAY, later),
+    };
+    let begin = || MoveStep::Begin {
+        org: org.clone(),
+        epoch,
+    };
+    let unnamed = moved(json!({ "replicas": [3] }), &[1, 2, 3], begin());
+    let refused = m.run(unnamed).unwrap_err();
+    assert_eq!(refused, "the consent is for another change");
+    let args = json!({ "org": org, "replicas": [3] });
+    let begins = moved(args, &[1, 2, 3], begin());
+    let SystemCmd::SetReplicas { proof, .. } = &begins else {
+        unreachable!()
+    };
+    let ends = SystemCmd::SetReplicas {
+        app_id: "app".into(),
+        replicas: vec![3],
+        step: Some(MoveStep::Finish),
+        proof: proof.clone(),
+    };
+    let _ok = m.run(begins).unwrap();
+    let _ok = m.run(ends).unwrap();
+    assert_eq!(m.state.apps.records["app"].replicas, [3]);
+
+    let checked = Some(m.state.fleet.version());
+    let remove = |at| SystemCmd::RemoveNode {
+        id: 1,
+        fleet_version: checked,
+        proof: removal(1, at),
+    };
+    for expired in [drain(1, TAKEN), remove(TAKEN)] {
+        let refused = m.run(expired).unwrap_err();
+        assert_eq!(refused, crate::system::OPERATOR_STATEMENT_EXPIRED);
+    }
+    assert!(m.state.fleet.draining_nodes.contains(&1));
+    let _ok = m.run(remove(later)).unwrap();
 }
 
 /// Removing a removed node again takes a signature of its own and changes nothing, from the
@@ -706,4 +892,130 @@ fn a_node_stays_until_the_groups_founded_with_it_are_formed() {
 
     m.run_unproven(found(session(3), 6)).unwrap();
     assert!(!m.state.founding.contains_key(&session(3)));
+}
+
+/// The time an entry says is outside the signature, and nodes make statements from the group's time
+/// on: neither takes a group's time past a day before the expiry that was signed.
+#[test]
+fn a_groups_time_stays_a_day_before_the_expiry_that_was_signed() {
+    use crate::system::cluster_version::Feature;
+    let (mut m, ..) = proven_cluster();
+    bring(&mut m, Feature::OperatorStatements);
+    let args = json!({ "allowed": true });
+    let mut set = |expires, at| {
+        let proof = signed_until(("cluster", "__set_joint_accounts", &args), expires, at);
+        let allowed = true;
+        let done = m.run(SystemCmd::SetJointAccounts { allowed, proof });
+        (done, *m.state.operator_time)
+    };
+    for _ in 0..30 {
+        let (done, time) = set(TAKEN + DAY, TAKEN + DAY);
+        assert_eq!((done, time), (Ok(Value::Null), TAKEN));
+    }
+    // One good for an hour, as a signer that makes its own nonce signs.
+    let (done, time) = set(TAKEN + 3600, TAKEN);
+    assert_eq!((done, time), (Ok(Value::Null), TAKEN));
+}
+
+/// The group of alice's organization in a cluster founded again, by the entries the node writes
+/// (`Node::tend_tenant`).
+fn refounded_tenant(before: &SystemMachine) -> SystemMachine {
+    use crate::system::shard::ShardId;
+    let own = p("alice");
+    let copy = serde_json::to_value(&before.state).unwrap();
+    let mut root: SystemState = serde_json::from_value(copy).unwrap();
+    let nodes: Vec<_> = root.replica_nodes().cloned().collect();
+    super::super::refound(&mut root, &nodes, 3, "second".into(), AGAIN);
+    let mut m = SystemMachine::new("test".into(), ShardId::Tenant(own.clone()));
+    let marks = crate::system::tenant_marks_lag(&own, &m.state, &root).unwrap();
+    let restore = SystemCmd::RestoreTenant {
+        org: own.clone(),
+        invites: Vec::new(),
+        used_proofs: before.state.used_proofs.keys().collect(),
+        operator_time: *before.state.operator_time,
+    };
+    let seed = SystemCmd::SeedTenant {
+        org: Box::new(root.orgs.records[&own].clone()),
+        members: vec![root.accounts.records.get("alice").unwrap().clone()],
+        app_groups_from: 0,
+        apps: vec![root.apps.records["app"].clone()],
+        moved_in: std::collections::BTreeMap::new(),
+    };
+    for cmd in [marks, restore, seed] {
+        let _ok = m.run(cmd).unwrap();
+    }
+    let none = std::collections::BTreeSet::new();
+    let records = tenant_sync::root_diff(&m.state, &root, &own, &none, true, None);
+    let sync = SystemCmd::SyncTenantRoot {
+        session: None,
+        org: own,
+        base: 0,
+        through: 1,
+        records,
+    };
+    let _ok = m.run(sync).unwrap();
+    m
+}
+
+/// A founding brings an organization's operator time back beside its used proofs: what expired
+/// before it stays expired.
+#[test]
+fn a_founding_keeps_the_time_statements_expired_by() {
+    use crate::system::cluster_version::Feature;
+    use crate::system::MoveStep;
+    let (mut m, ..) = proven_cluster();
+    bring(&mut m, Feature::OperatorStatements);
+    let args = json!({ "org": p("alice"), "replicas": [1, 2, 4] });
+    let kept = signed_until(("app", "__set_replicas", &args), TAKEN + 3600, TAKEN);
+    *m.state.operator_time = TAKEN + DAY;
+    let begin = |m: &SystemMachine| {
+        let app = &m.state.apps.records["app"];
+        SystemCmd::SetReplicas {
+            app_id: "app".into(),
+            replicas: vec![1, 2, 3, 4],
+            step: Some(MoveStep::Begin {
+                org: app.org.clone(),
+                epoch: app.replicas_epoch,
+            }),
+            proof: kept.clone(),
+        }
+    };
+    let mut again = refounded_tenant(&m);
+    for m in [&mut m, &mut again] {
+        let refused = m.run(begin(m)).unwrap_err();
+        assert_eq!(refused, crate::system::OPERATOR_STATEMENT_EXPIRED);
+    }
+}
+
+/// What a founding puts back goes into a group before its seed, as often as it takes. No entry of
+/// that kind changes an organization that is there.
+#[test]
+fn an_organizations_records_are_put_back_only_before_its_seed() {
+    use crate::system::cluster_version::Feature;
+    let restore = |operator_time| SystemCmd::RestoreTenant {
+        org: p("alice"),
+        invites: Vec::new(),
+        used_proofs: vec!["spent".into()],
+        operator_time,
+    };
+    let (mut before, ..) = proven_cluster();
+    let mut below = refounded_tenant(&before);
+    let _as_before = below.run(restore(TAKEN)).unwrap();
+
+    bring(&mut before, Feature::OperatorStatements);
+    let mut founding = SystemMachine::new(
+        "test".into(),
+        crate::system::shard::ShardId::Tenant(p("alice")),
+    );
+    *founding.state.cluster_version = Some(Feature::OperatorStatements.since().into());
+    for _ in 0..2 {
+        let _again = founding.run(restore(TAKEN)).unwrap();
+    }
+    assert_eq!(*founding.state.operator_time, TAKEN);
+
+    let mut m = refounded_tenant(&before);
+    let had = *m.state.operator_time;
+    let _refused = m.run(restore(u64::MAX)).unwrap_err();
+    assert_eq!(*m.state.operator_time, had);
+    assert!(!m.state.used_proofs.contains_key("spent"));
 }

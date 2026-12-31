@@ -298,6 +298,7 @@ mod decimal_u64_option {
 
 /// One payer's limits in place of the cluster's; a field left out keeps the cluster's.
 /// `max_orgs`, read for an `account:{id}` payer, replaces `maxOrgsPerAccount`.
+/// `uncompressed_backups` is no limit: it is read for the organization an app is in, whoever pays.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct OrgQuotas {
@@ -309,6 +310,8 @@ pub struct OrgQuotas {
     pub max_file_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_orgs: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uncompressed_backups: Option<bool>,
 }
 
 /// Which write of a replica move a `SetReplicas` is
@@ -499,6 +502,9 @@ pub const UPGRADE_CLASS_MISMATCH: Rejection = Rejection::new(
     RejectionKind::UpgradeClassMismatch,
     "UPGRADE_CLASS_MISMATCH: the update's class does not match the releases the log holds",
 );
+/// The refusal of an operator's statement past its expiry ([`SystemState::operator_time`]).
+pub const OPERATOR_STATEMENT_EXPIRED: &str =
+    "the operator's statement has expired: ask for it again and sign that one";
 /// The apply error for a first approval where one approval applies the update: no second
 /// approver in the app's policy, or a green update.
 pub const ONE_APPROVAL: Rejection = Rejection::new(
@@ -1334,6 +1340,11 @@ pub struct SystemState {
     /// forgotten yet. Left out when 0.
     #[serde(default, skip_serializing_if = "rows::skip::zero")]
     pub proofs_forgotten_through: Tracked<u64>,
+    /// The latest time an operator's decision applied in this group was taken at (Unix seconds,
+    /// never past the expiry it was signed with): a statement that expired before it is refused.
+    /// Left out when 0.
+    #[serde(default, skip_serializing_if = "rows::skip::zero")]
+    pub operator_time: Tracked<u64>,
     /// The active cluster version ([`cluster_version`]): the newest core
     /// release every node supports, logged at genesis
     /// ([`cluster_version::GENESIS_CLUSTER_VERSION`]) and raised by the system
@@ -1498,6 +1509,7 @@ macro_rules! small_fields {
             root_through,
             governance,
             proofs_forgotten_through,
+            operator_time,
             cluster_version,
             founding_id,
             founded_again
@@ -5289,17 +5301,54 @@ impl SystemState {
             .or_else(|| self.lineage_shipping(lineage, &app.bundle, app.compute_bundle.as_deref()))
     }
 
-    /// What the operator signs for a restore of `app_id`: the backup, for a pinned instance
-    /// the bundle and compute part it will run too, judged where it applies, and that the
-    /// backup's secret values are used, only where they are.
+    /// The organization the operator's statement about `app_id` names, from
+    /// [`cluster_version::Feature::OperatorStatements`] on: the one the app is in, which keeps
+    /// what was used there, so none is good again where the app moves to.
+    #[must_use]
+    pub fn statement_org(&self, app_id: &str) -> Option<&str> {
+        if !self.cluster_brings(cluster_version::Feature::OperatorStatements) {
+            return None;
+        }
+        self.apps.records.get(app_id).map(|a| a.org.as_str())
+    }
+
+    /// `args` of the operator's statement about `app_id`, with the organization where one names it
+    /// ([`Self::statement_org`]).
+    #[must_use]
+    pub fn app_statement(&self, app_id: &str, mut args: Value) -> Value {
+        if let Some(org) = self.statement_org(app_id) {
+            args["org"] = json!(org);
+        }
+        args
+    }
+
+    /// What the operator signs for a restore of `app_id` out of `group` onto `replicas`: all of
+    /// it. Below [`cluster_version::Feature::OperatorStatements`] the backup, for a pinned
+    /// instance the bundle and compute part it will run too, judged where it applies, and that
+    /// the backup's secret values are used, only where they are.
     #[must_use]
     pub fn restore_args(
         &self,
         app_id: &str,
         source: &crate::types::RestoreSource,
         (bundle, compute): (&str, Option<&str>),
+        (group, replicas): (u64, &[u64]),
         use_backup_secrets: bool,
     ) -> Value {
+        if self.cluster_brings(cluster_version::Feature::OperatorStatements) {
+            return json!({
+                "org": self.statement_org(app_id),
+                "backup": source.name,
+                "sha256": source.sha256,
+                "index": source.index,
+                "unproven": source.is_unproven(),
+                "group": group,
+                "replicas": replicas,
+                "bundle": bundle,
+                "computeBundle": compute,
+                "useBackupSecrets": use_backup_secrets,
+            });
+        }
         let mut args = if self
             .apps
             .records
@@ -6784,9 +6833,15 @@ fn scope_subject(scope: &ReleaseScope, _actor: &str) -> String {
 /// The proof is missing, does not verify, was used before, or states
 /// another change.
 pub fn authorize(s: &SystemState, cmd: &SystemCmd) -> Result<Option<String>, Rejection> {
-    let proofs = Proofs { s };
+    authorize_at(s, cmd).map(|(used, _)| used)
+}
+
+/// [`authorize`], with when the operator's decision was taken
+/// ([`SystemState::operator_time`]); 0 for a command that spends no operator statement.
+fn authorize_at(s: &SystemState, cmd: &SystemCmd) -> Result<(Option<String>, u64), Rejection> {
+    let proofs = Proofs::over(s);
     joint::refuse_unsigned(s, cmd)?;
-    match cmd.area() {
+    let used = match cmd.area() {
         Area::Fleet => fleet::authorize(&proofs, cmd),
         Area::Packages => packages::authorize(&proofs, cmd),
         Area::Apps => apps::authorize(&proofs, cmd),
@@ -6799,16 +6854,26 @@ pub fn authorize(s: &SystemState, cmd: &SystemCmd) -> Result<Option<String>, Rej
         Area::SignUp => sign_up::authorize(&proofs, cmd),
         Area::Orgs => orgs::authorize(&proofs, cmd),
         Area::Updates => updates::authorize(&proofs, cmd),
-    }
+    }?;
+    Ok((used, proofs.taken_at.get()))
 }
 
 /// The checks a command's proof is judged with ([`authorize`]), over the
 /// state it applies to.
 struct Proofs<'a> {
     s: &'a SystemState,
+    /// When the operator's statement judged here was taken ([`Self::fresh_operator`]).
+    taken_at: std::cell::Cell<u64>,
 }
 
-impl Proofs<'_> {
+impl<'a> Proofs<'a> {
+    const fn over(s: &'a SystemState) -> Self {
+        Self {
+            s,
+            taken_at: std::cell::Cell::new(0),
+        }
+    }
+
     /// `actor`'s passkey consent, verified under a passkey the account has; a joint account's
     /// is its members' ([`joint::verify`]).
     fn consent_of(
@@ -6828,9 +6893,35 @@ impl Proofs<'_> {
         crate::proof::verify_consent(consent, &account.passkeys)
     }
 
-    /// The operator's signature, under the key recorded at genesis.
-    fn operator(&self, proof: &Value) -> Result<(crate::proof::Statement, String), &'static str> {
-        crate::proof::verify_operator(proof, self.s.fleet.operator_key.as_ref())
+    /// The operator's signature, under the key recorded at genesis, of any age and nonce: a move
+    /// under way goes on with the one it spent.
+    fn operator(
+        &self,
+        proof: &Value,
+    ) -> Result<(crate::proof::OperatorProof, String), &'static str> {
+        crate::proof::verify_operator(proof, self.s.fleet.operator_key.as_ref(), false)
+    }
+
+    /// The operator's signature, neither used before nor expired by the group's own time
+    /// ([`SystemState::operator_time`]).
+    fn fresh_operator(
+        &self,
+        proof: &Value,
+    ) -> Result<(crate::proof::Statement, String), &'static str> {
+        let (proof, used) = self.operator(proof)?;
+        if self
+            .s
+            .cluster_brings(cluster_version::Feature::OperatorStatements)
+        {
+            let expires = proof.statement.expires_at()?;
+            if proof.at.max(*self.s.operator_time) > expires {
+                return Err(OPERATOR_STATEMENT_EXPIRED);
+            }
+            // `at` is not signed, so the time it moves is bounded by the expiry, which is.
+            let signed = expires.saturating_sub(crate::proof::OPERATOR_STATEMENT_SECS);
+            self.taken_at.set(proof.at.min(signed));
+        }
+        self.fresh((proof.statement, used))
     }
 
     /// A proof not used before.
@@ -6868,7 +6959,7 @@ impl Proofs<'_> {
         method: &str,
         accepts: &dyn Fn(&Value) -> bool,
     ) -> Result<Option<String>, Rejection> {
-        let (statement, used) = self.fresh(self.operator(proof)?)?;
+        let (statement, used) = self.fresh_operator(proof)?;
         self.states(&statement, "cluster", method, accepts)?;
         Ok(Some(used))
     }
@@ -6883,7 +6974,7 @@ impl Proofs<'_> {
         consent: Option<&Value>,
     ) -> Result<(crate::proof::Statement, String), &'static str> {
         match (self.s.deployers_owner(), proof, consent) {
-            (None, Some(proof), None) if actor == OPERATOR => self.fresh(self.operator(proof)?),
+            (None, Some(proof), None) if actor == OPERATOR => self.fresh_operator(proof),
             (None, ..) => Err("the operator grants this cluster's deployers, with its signature"),
             (Some(_), None, Some(consent)) => self.fresh(self.consent_of(actor, consent)?),
             (Some(_), ..) => Err("this cluster's owner grants its deployers, with a passkey"),
@@ -6898,7 +6989,7 @@ impl Proofs<'_> {
         consent: Option<&Value>,
     ) -> Result<(crate::proof::Statement, String), &'static str> {
         match (self.s.deployers_owner(), proof, consent) {
-            (None, Some(proof), None) if actor == OPERATOR => self.fresh(self.operator(proof)?),
+            (None, Some(proof), None) if actor == OPERATOR => self.fresh_operator(proof),
             (None, ..) => Err("the operator runs this cluster's sign-up, with its signature"),
             (Some(_), None, Some(consent)) => self.fresh(self.consent_of(actor, consent)?),
             (Some(_), ..) => Err("this cluster's owner runs its sign-up, with a passkey"),
@@ -9380,14 +9471,17 @@ pub enum SystemCmd {
     /// Node-written, never from a client, once: what a cluster founded again
     /// from its backups puts back into an organization's tenant group before
     /// seeding it from root's mirror (`SeedTenant`), which holds neither: its
-    /// pending invites and the proofs it had used, as the tenant's own backup
+    /// pending invites, the proofs it had used and its operator time, as the tenant's own backup
     /// held them (`Node::refound`), in as many entries as they take. Trusted at
     /// the same attestation boundary as the seed; idempotent (an invite already
-    /// there is kept).
+    /// there is kept). Refused once the group holds the organization, from
+    /// [`cluster_version::Feature::OperatorStatements`] on.
     RestoreTenant {
         org: OrgId,
         invites: Vec<(String, Invite)>,
         used_proofs: Vec<String>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        operator_time: u64, // [`SystemState::operator_time`]
     },
     /// Node-written, never from a client: brings an organization's tenant group
     /// (or a session group) to the cluster version its root group logged.
@@ -10264,7 +10358,7 @@ impl SystemMachine {
         {
             return Err("this command reached the wrong system shard".into());
         }
-        let used = authorize(&self.state, &cmd)?;
+        let (used, taken_at) = authorize_at(&self.state, &cmd)?;
         if let Some(stall) = self.new_work_refusal(&cmd) {
             return Err(stall.rejection());
         }
@@ -10286,6 +10380,9 @@ impl SystemMachine {
         let out = self.run_authorized(cmd)?;
         if let Some(used) = used {
             let _new = self.state.used_proofs.insert(used, expiry);
+        }
+        if taken_at > *self.state.operator_time {
+            *self.state.operator_time = taken_at;
         }
         if let Some((account, entries)) = approval {
             for entry in entries {

@@ -305,9 +305,7 @@ pub fn stored_id(app: &str, id: &str) -> String {
     }
 }
 
-/// What the snapshot id of a state that nothing proves ends with, so that its name says it to
-/// whoever signs a restore of it.
-pub(super) const UNPROVEN: &str = "-unproven";
+pub(super) use crate::types::UNPROVEN;
 
 /// [`stored_id`] of a state that nothing proves.
 #[must_use]

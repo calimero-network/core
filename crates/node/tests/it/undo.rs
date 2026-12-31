@@ -37,7 +37,7 @@ async fn upgradable_in(c: common::Cluster) -> egress::World {
 }
 
 /// Uploads `version`: the same component under another custom section.
-async fn release(w: &egress::World, version: &str) {
+pub(crate) async fn release(w: &egress::World, version: &str) {
     let mut wasm = common::component("fixture-files").to_vec();
     wasm.extend_from_slice(&[0, 6, 5]);
     wasm.extend_from_slice(version.as_bytes());
@@ -63,13 +63,16 @@ fn node(w: &egress::World, i: usize) -> &Arc<Node> {
 }
 
 /// Alice's client on node `i`.
-async fn alice_on(w: &egress::World, i: usize) -> Client {
+pub(crate) async fn alice_on(w: &egress::World, i: usize) -> Client {
     let client = w.c.client(i);
     client.use_session(w.alice.session().await.unwrap()).await;
     client
 }
 
-async fn upgrade(w: &mut egress::World, on: &Client) -> Result<Value, calimero_client::Error> {
+pub(crate) async fn upgrade(
+    w: &mut egress::World,
+    on: &Client,
+) -> Result<Value, calimero_client::Error> {
     upgrade_as(w, on, json!({ "version": "1.1.0" })).await
 }
 

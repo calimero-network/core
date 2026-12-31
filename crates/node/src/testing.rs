@@ -897,6 +897,15 @@ pub fn restore_resume_after(data_dir: &std::path::Path, after: Duration) {
     RESTORE_RESUME.set(data_dir, after);
 }
 
+/// How long groups that go wait for their last pack, by node.
+pub(crate) static LAST_PIECES: PerNode<Duration> = PerNode::new();
+
+/// Have the node of `data_dir` write the last pack of the groups it drops within `within`, so that a
+/// test need not wait out `node::pieces::LAST_PIECE_WITHIN`.
+pub fn last_pieces_within(data_dir: &std::path::Path, within: Duration) {
+    LAST_PIECES.set(data_dir, within);
+}
+
 /// How long a founder waits before each write of an organization's restore, by node.
 pub(crate) static TENANT_RESTORE: PerNode<Duration> = PerNode::new();
 
@@ -1128,7 +1137,7 @@ pub(crate) fn other_groups_restore_point(data_dir: &std::path::Path) -> bool {
 }
 
 /// What an undo is about to do: judge its caller, keep the newest states, write its record, answer that
-/// it is written (on the organization's leader), or seed its groups.
+/// it is written (on the organization's leader), or seed its groups. A restore writes and seeds too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UndoStep {
     Judge,

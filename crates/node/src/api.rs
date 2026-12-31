@@ -1594,7 +1594,13 @@ fn wrong_node() -> ApiError {
 /// sessions (`SystemState::release_may_serve_account`). Asked before a sign-in,
 /// sign-up or refresh spends anything (a challenge, a refresh token), so a
 /// `421 WRONG_NODE` leaves the client free to finish on another node.
-fn serves(node: &Node, account: &str) -> bool {
+/// A node behind on the approval of its release catches up before it says no.
+async fn serves(node: &Node, account: &str) -> bool {
+    may_serve(node, account) || (node.sys_fresh().await && may_serve(node, account))
+}
+
+/// [`serves`], as of what this node has applied.
+fn may_serve(node: &Node, account: &str) -> bool {
     let release = node.own_release();
     node.sys(|s| s.release_may_serve_account(account, &release))
 }
@@ -1603,7 +1609,7 @@ fn serves(node: &Node, account: &str) -> bool {
 fn session_token(node: &Node, claims: SessionClaims) -> Result<String, ApiError> {
     // A session no other node would take is not issued: the client goes to a
     // node its approvers approved instead.
-    if !serves(node, &claims.account) {
+    if !may_serve(node, &claims.account) {
         return Err(wrong_node());
     }
     Ok(node.mint_session(claims))
@@ -3727,6 +3733,26 @@ pub(super) fn operator_signature_required(
     }))
 }
 
+/// The latest time an operator's decision was taken at in the groups that may apply one on
+/// `subject` (an app, `org:<id>`, or the cluster): root, and the organization's.
+fn operator_time(node: &Node, subject: &str) -> u64 {
+    let org = node.sys(|s| match subject.strip_prefix("org:") {
+        Some(org) => Some(org.to_owned()),
+        None => s.apps.records.get(subject).map(|app| app.org.clone()),
+    });
+    let root = node.sys(|s| *s.operator_time);
+    org.map_or(root, |org| {
+        root.max(node.sys_org(&org, |s| *s.operator_time))
+    })
+}
+
+/// Logs the cluster version that changes what the operator signs about an app, where every node
+/// supports it: raised after the statement, the signature would be for another change.
+async fn settle_app_statements(node: &Node) {
+    let feature = crate::system::cluster_version::Feature::OperatorStatements;
+    let _below = node.require_features(&[feature]).await;
+}
+
 /// The operator's proof for `method` on `subject` with `args`, to log with
 /// the decision ([`crate::proof::OperatorProof`]). Without one: `428
 /// OPERATOR_SIGNATURE_REQUIRED`, naming the statement and the exact bytes to
@@ -3739,8 +3765,15 @@ fn operator_proof(
     args: &Value,
     given: Option<OperatorProofBody>,
 ) -> Result<Value, ApiError> {
-    let key = node.sys(|s| s.fleet.operator_key.clone());
-    let mut statement = crate::proof::Statement::new(subject, method, args);
+    let (key, expires) = node.sys(|s| {
+        let expires = s.cluster_brings(crate::system::cluster_version::Feature::OperatorStatements);
+        (s.fleet.operator_key.clone(), expires)
+    });
+    let at = command_time(node);
+    // From the log's time where that is ahead of this node's clock, so what is signed now applies.
+    let from = at.max(operator_time(node, subject));
+    let expires_at = from.saturating_add(crate::proof::OPERATOR_STATEMENT_SECS);
+    let mut statement = crate::proof::Statement::for_operator(subject, method, args, expires_at);
     let Some(given) = given else {
         let Some(key) = key else {
             return Err(ApiError::forbidden(
@@ -3753,10 +3786,11 @@ fn operator_proof(
     let proof = serde_json::to_value(crate::proof::OperatorProof {
         statement,
         signature: given.signature,
+        at,
     })
     .unwrap_or_default();
     // Checked here too, so a bad signature is a 403 and not a log refusal.
-    let _checked = crate::proof::verify_operator(&proof, key.as_ref())
+    let _checked = crate::proof::verify_operator(&proof, key.as_ref(), expires)
         .map_err(|e| ApiError::new(403, "BAD_OPERATOR_SIGNATURE", e))?;
     Ok(proof)
 }

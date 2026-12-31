@@ -223,11 +223,21 @@ impl World {
         let source = self.node(self.at).config.backup_dir.clone().unwrap();
         let bytes = std::fs::read(source.join(&self.app).join(&self.backup)).unwrap();
         let sha256 = hex::encode(calimero_identity::sha256(&bytes));
-        let mut args = json!({ "backup": self.backup, "sha256": sha256 });
+        let node = self.node(self.at);
+        let app = node.sys(|s| s.apps.records[&self.app].clone());
+        let me = node.config.node_id;
+        let mut replicas = vec![me];
+        replicas.extend(app.replicas.iter().copied().filter(|id| *id != me));
+        let found =
+            calimero_node::backup::find(&source, node.cluster_key(), &self.app, &self.backup);
+        let mut args = json!({ "org": app.org, "backup": self.backup, "sha256": sha256,
+            "index": found.unwrap().index, "unproven": false, "group": app.group,
+            "replicas": replicas, "bundle": app.bundle,
+            "computeBundle": app.compute_bundle, "useBackupSecrets": false });
         args.as_object_mut()
             .unwrap()
             .extend(more.as_object().unwrap().clone());
-        let statement = calimero_node::proof::Statement::new(&self.app, "__restore_app", &args);
+        let statement = common::operator_statement(&self.app, "__restore_app", &args);
         let cluster = &self.node(self.at).config.cluster;
         let signature = common::operator_sign(&statement.operator_message(cluster));
         json!({ "nonce": statement.nonce, "signature": hex::encode(signature) })
@@ -550,11 +560,12 @@ async fn a_restore_whose_signature_says_other_secrets_is_refused() {
     }
     assert_eq!((w.group(), w.kept()), (group, 0));
 
-    // One the log refuses, as its signature was used: what it kept goes at once.
-    let body = json!({ "backup": w.backup, "operatorProof": w.signed(json!({})) });
+    // One for the group the app left with the first: what it kept goes at once.
+    let proof = w.signed(json!({}));
+    let body = json!({ "backup": w.backup, "group": group, "operatorProof": proof });
     let _restored = w.sent(body.clone()).await.unwrap();
     let e = w.sent(body).await.unwrap_err();
-    assert!(e.to_string().contains("used already"), "{e}");
+    assert_eq!(e.code(), Some("APP_GROUP_CHANGED"), "{e}");
     assert_eq!(w.kept(), 0);
 }
 

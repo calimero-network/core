@@ -144,7 +144,7 @@ async fn account_recovery_begin(
     let account = node
         .sys(|s| s.recovery.codes.get(&key).cloned())
         .ok_or_else(wrong_recovery_code)?;
-    if !serves(&node, &account) {
+    if !serves(&node, &account).await {
         return Err(wrong_node());
     }
     if recovery_pending(&node, &account).is_some() {
@@ -327,7 +327,7 @@ async fn account_recovery_finish(
             Some(account) => {
                 crate::node::require_caught_up(node.sys_fresh().await)?;
                 let p = recovery_pending(&node, account).ok_or_else(no_account_recovery)?;
-                if !serves(&node, account) {
+                if !serves(&node, account).await {
                     return Err(wrong_node());
                 }
                 if command_time(&node) < p.ready_at {
@@ -385,7 +385,7 @@ async fn account_recovery_finish(
                 .map(|(a, p)| (a.clone(), p.clone()))
         })
         .ok_or_else(no_account_recovery)?;
-    if !serves(&node, &account) {
+    if !serves(&node, &account).await {
         return Err(wrong_node());
     }
     let at = command_time(&node);

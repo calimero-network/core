@@ -30,7 +30,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte or connection cap or a backup limit out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
+ * The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte or connection cap or a backup limit out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`, `uncompressedBackups`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
  *
  * @param org 
  * @param operatorProof 
@@ -68,6 +68,7 @@ import kotlinx.serialization.Contextual
  * @param computeFuel an unsigned 64-bit integer as a decimal string, exact past 2^53
  * @param maxFileBytes 
  * @param maxOrgs 
+ * @param uncompressedBackups 
  */
 @Serializable
 
@@ -182,7 +183,10 @@ data class QuotaChanges (
     val maxFileBytes: kotlin.Long? = null,
 
     @SerialName(value = "maxOrgs")
-    val maxOrgs: kotlin.Long? = null
+    val maxOrgs: kotlin.Long? = null,
+
+    @SerialName(value = "uncompressedBackups")
+    val uncompressedBackups: kotlin.Boolean? = null
 
 ) {
 

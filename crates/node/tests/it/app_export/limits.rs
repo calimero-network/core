@@ -46,7 +46,7 @@ async fn a_refused_stream_slot_spends_no_budget_and_writes_no_row() {
             .send(Request::new(Method::POST, path.clone()))
             .await
             .unwrap();
-        assert_eq!(resp.status().as_u16(), 200);
+        let resp = answered(resp, 200).await;
         held.push(resp);
     }
     for n in 0..40 {
@@ -56,8 +56,7 @@ async fn a_refused_stream_slot_spends_no_budget_and_writes_no_row() {
             .send(Request::new(Method::POST, path.clone()))
             .await
             .unwrap();
-        assert_eq!(resp.status().as_u16(), 429, "attempt {n}");
-        let body: serde_json::Value = resp.json().await.unwrap();
+        let body: serde_json::Value = answered(resp, 429).await.json().await.unwrap();
         assert_eq!(body["error"], "RATE_LIMITED", "attempt {n}");
     }
     let rows = |log: serde_json::Value| log["items"].as_array().unwrap().len();
@@ -178,7 +177,7 @@ async fn full_stream_slots_do_not_keep_an_export_waiting() {
     ] {
         for _ in 0..4 {
             let resp = client.transport().send(view(app, file)).await.unwrap();
-            assert_eq!(resp.status().as_u16(), 200);
+            let resp = answered(resp, 200).await;
             held.push(resp);
         }
     }
@@ -251,14 +250,14 @@ async fn a_node_at_its_cap_of_export_streams_refuses_another() {
             .send(Request::new(Method::POST, path.clone()))
             .await
             .unwrap();
-        assert_eq!(resp.status().as_u16(), 200);
+        let resp = answered(resp, 200).await;
         held.push(resp);
     }
     let refused = (w.bob.transport())
         .send(Request::new(Method::POST, path.clone()))
         .await
         .unwrap();
-    assert_eq!(refused.status().as_u16(), 429);
+    let refused = answered(refused, 429).await;
     assert_eq!(
         refused.headers().get("retry-after").map(|v| v.as_bytes()),
         Some(&b"1"[..])
@@ -299,7 +298,7 @@ async fn a_whole_export_still_gets_a_slot_when_single_file_exports_are_at_their_
             .send(Request::new(Method::POST, path.clone()))
             .await
             .unwrap();
-        assert_eq!(resp.status().as_u16(), 200);
+        let resp = answered(resp, 200).await;
         held.push(resp);
     }
     let e = export_ref(&dave, &w.app, &w.file).await.unwrap_err();
@@ -324,7 +323,7 @@ async fn lowering_the_export_stream_cap_applies_to_the_next_export() {
             .send(Request::new(Method::POST, path.clone()))
             .await
             .unwrap();
-        assert_eq!(resp.status().as_u16(), 200);
+        let resp = answered(resp, 200).await;
         held.push(resp);
     }
     set_export_caps(
@@ -350,7 +349,7 @@ async fn a_refused_approval_spends_no_export_budget() {
             .send(Request::new(Method::POST, path.clone()).json(json!({})))
             .await
             .unwrap();
-        assert_eq!(asked.status().as_u16(), 412);
+        let asked = answered(asked, 412).await;
         let body: serde_json::Value = asked.json().await.unwrap();
         let details = &body["details"];
         let wrong = w.alice_pk.assert(b"not the challenge");
@@ -359,10 +358,10 @@ async fn a_refused_approval_spends_no_export_budget() {
             .send(Request::new(Method::POST, path.clone()).json(json!({ "confirm": confirm })))
             .await
             .unwrap();
-        let status = refused.status().as_u16();
+        let (status, body) = (refused.status().as_u16(), refused.text().await.unwrap());
         assert!(
             (400..500).contains(&status) && status != 429,
-            "attempt {n}: {status}"
+            "attempt {n}: {status} {body}"
         );
     }
     export_ref(&w.alice, &w.app, &w.file)
@@ -401,13 +400,14 @@ async fn a_rate_limited_whole_export_keeps_its_approval() {
         }
     }
     let confirm = refused_with.expect("a whole export was refused for the budget");
-    let mut status = 429;
+    let mut resp = send(&confirm).await.unwrap();
     for _ in 0..80 {
-        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-        status = send(&confirm).await.unwrap().status().as_u16();
-        if status != 429 {
+        if resp.status().as_u16() != 429 {
             break;
         }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        resp = send(&confirm).await.unwrap();
     }
-    assert_eq!(status, 200, "the approval was not spent");
+    // The approval was not spent.
+    answered(resp, 200).await;
 }

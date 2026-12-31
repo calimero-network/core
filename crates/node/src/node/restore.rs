@@ -331,6 +331,15 @@ pub(super) struct Missing {
 /// at its old address, before founding the cluster again.
 pub const OLD_NODE_PROBE: Duration = Duration::from_secs(3);
 
+/// Refuses where a restore into `g` ended with nothing in it: its seed purges the log before the end.
+fn require_filled(g: &Group<AppMachine>) -> Result<(), ApiError> {
+    g.purged().map(|_| ()).ok_or_else(|| {
+        ApiError::conflict(
+            "the restore was ended before the backup was in the app's new group: restore it again",
+        )
+    })
+}
+
 /// The state a backup of system-family group `group` (the system group, or a
 /// tenant group) holds: its rows, read into a state held whole.
 fn state_of_group(cluster_key: &[u8; 32], found: &Found, group: u64) -> eyre::Result<SystemState> {
@@ -452,12 +461,14 @@ fn refuse_unsharded(state: &SystemState) -> eyre::Result<()> {
     Ok(())
 }
 
-/// What a tenant group's backup holds that root's mirror does not: its pending invites (by key)
-/// and the proofs it used.
+/// What a tenant group's backup holds that root's mirror does not: its pending invites (by key),
+/// the proofs it used and its operator time.
 #[derive(Debug, Serialize, Deserialize)]
 struct TenantRestore {
     invites: Vec<(String, Invite)>,
     used_proofs: Vec<String>,
+    #[serde(default)]
+    operator_time: u64, // moved only by proofs used, so never without any
 }
 
 impl TenantRestore {
@@ -468,6 +479,7 @@ impl TenantRestore {
                 .filter(|(_, i)| i.org == org)
                 .collect(),
             used_proofs: tenant.used_proofs.keys().collect(),
+            operator_time: *tenant.operator_time,
         }
     }
 
@@ -477,6 +489,7 @@ impl TenantRestore {
             org: org.to_owned(),
             invites: invites.to_vec(),
             used_proofs: used_proofs.to_vec(),
+            operator_time: self.operator_time,
         };
         let invites = self.invites.chunks(RESTORED_INVITES).map(|i| cmd(i, &[]));
         let proofs = self.used_proofs.chunks(RESTORED_PROOFS);
@@ -1001,7 +1014,8 @@ impl Node {
     /// (answering how many rows), its state at `from_index` of the group it
     /// came from, with the secret values `secrets`, or those kept for the restore; `backup`
     /// names it in the answer. A group that an earlier try filled is not filled again, and a
-    /// restore that one ended is answered as restored, with no rows.
+    /// restore that one ended is answered as restored, with no rows; one that ended with the group
+    /// never filled is `409 CONFLICT`.
     pub(crate) async fn seed_with(
         &self,
         (app_id, group): (&str, GroupId),
@@ -1037,6 +1051,7 @@ impl Node {
             let g = self.app_group(group).ok_or_else(|| {
                 ApiError::unavailable("the restore ended, and the app's replicas moved since")
             })?;
+            require_filled(&g)?;
             return Ok(restored(&g, 0, app.secrets_as_of));
         }
         self.read_secrets_again(&app).await?;
@@ -1056,6 +1071,7 @@ impl Node {
         let rows = if g.read_local(|m, _| m.state.bundle.is_some()) {
             let (now, _org) = Box::pin(self.app_now(app_id, &[])).await?;
             if now.group != group || now.restore.is_none() {
+                require_filled(&g)?;
                 return Ok(restored(&g, 0, now.secrets_as_of));
             }
             0
@@ -1745,6 +1761,7 @@ mod tenant_restore_tests {
                 .map(|i| (format!("{i:064}"), invite.clone()))
                 .collect(),
             used_proofs: (0..proofs).map(|i| format!("{i:064}")).collect(),
+            operator_time: 7,
         }
     }
 
@@ -1761,11 +1778,12 @@ mod tenant_restore_tests {
                 org,
                 invites: i,
                 used_proofs: p,
+                operator_time,
             } = cmd
             else {
                 panic!("{cmd:?}");
             };
-            assert_eq!(org, "acme");
+            assert_eq!((org.as_str(), operator_time), ("acme", 7));
             invites.extend(i.into_iter().map(|(key, _)| key));
             proofs.extend(p);
         }

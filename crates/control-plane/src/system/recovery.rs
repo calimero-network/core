@@ -277,7 +277,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             proof,
             ..
         } => {
-            let (statement, used) = proofs.fresh(proofs.operator(proof)?)?;
+            let (statement, used) = proofs.fresh_operator(proof)?;
             let stated = import_holder_args(holder, slice_sha256, apps);
             proofs.states(&statement, "cluster", "__recover_holder", &|args| {
                 *args == stated
@@ -388,7 +388,7 @@ fn authorize_backup_key(
     proof: &Value,
 ) -> Result<Option<String>, Rejection> {
     let (statement, used) = if *holder == BackupHolder::Operator {
-        proofs.fresh(proofs.operator(proof)?)?
+        proofs.fresh_operator(proof)?
     } else {
         proofs.fresh(proofs.consent_of(actor, proof)?)?
     };
@@ -1030,6 +1030,7 @@ fn import_holder(
         let mut record = slice.apps[&app.app_id].clone();
         record.lineage = pins.remove(&app.app_id).flatten();
         record.moved_with = None; // its run stays behind
+        record.unrestored = false;
         let group = state.apps.next_group.max(1) + 1;
         *state.apps.next_group = group;
         record.group = group;

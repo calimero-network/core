@@ -10,9 +10,9 @@ use serde_json::{Map, Value};
 use crate::transport::{api_error, confirmation, Body, Request, Transport};
 use crate::{retry_unavailable, Error, Passkey, Result};
 
-/// The operator's signer: Ed25519 over the bytes a `428
-/// OPERATOR_SIGNATURE_REQUIRED` names (`details.message`), returning the
-/// 64-byte signature.
+/// The operator's signer: Ed25519 over the statement a `428
+/// OPERATOR_SIGNATURE_REQUIRED` names, under this client's own nonce, returning
+/// the 64-byte signature.
 pub type OperatorSigner<'a> = dyn Fn(&[u8]) -> Vec<u8> + Sync + 'a;
 
 /// One URL path segment: everything but unreserved characters escaped, so an

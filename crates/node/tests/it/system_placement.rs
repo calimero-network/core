@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use calimero_client::{Client, Error};
-use calimero_node::proof::{OperatorProof, Statement};
+use calimero_node::proof::OperatorProof;
 use calimero_node::system::shard::{SYSTEM_GROUP, TENANT_GROUP_BASE};
 use calimero_node::system::{MoveStep, SystemCmd};
 use calimero_node::testing::{self, RemovalStep};
@@ -2259,11 +2259,16 @@ async fn an_operators_request_reaches_the_organizations_voters_when_the_named_no
     c.stop((named - 1) as usize).await;
     // The record names a node the app is not on, which is down.
     let voter = &c.nodes[(voters[0] - 1) as usize].as_ref().unwrap().node;
-    let statement = Statement::new(&app, "__set_replicas", &json!({ "replicas": [named] }));
+    let statement = harness::operator_statement(
+        &app,
+        "__set_replicas",
+        &json!({ "org": org, "replicas": [named] }),
+    );
     let signature = harness::operator_sign(&statement.operator_message(&voter.config.cluster));
     let proof = json!(OperatorProof {
         statement,
         signature: hex::encode(signature),
+        at: 0,
     });
     let begins = voter.sys(|s| MoveStep::Begin {
         org: org.clone(),

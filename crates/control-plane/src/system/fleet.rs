@@ -248,7 +248,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
         // The removal's own signature, judged as `RemoveNode` judges it but not spent: the
         // `RemoveNode` that ends this removal spends it, so the operator signs once.
         SystemCmd::DrainNode { id, proof, .. } => {
-            let (statement, _unspent) = proofs.fresh(proofs.operator(proof)?)?;
+            let (statement, _unspent) = proofs.fresh_operator(proof)?;
             proofs.states(&statement, "cluster", "__remove_node", &|args| {
                 args == &json!({ "id": id })
             })?;
@@ -488,6 +488,10 @@ fn set_org_quotas(
             .is_some_and(|id| state.accounts.records.contains_key(id))
     {
         return Err(UNKNOWN_ACCOUNT);
+    }
+    // Read for an organization alone: for any other payer it would silently do nothing.
+    if quotas.uncompressed_backups.is_some() && !state.tenant_groups.contains_key(&payer) {
+        return Err(NO_SUCH_ORG);
     }
     if !state.fleet.org_quotas.contains_key(&payer)
         && state.fleet.org_quotas.len() >= MAX_ORG_QUOTAS

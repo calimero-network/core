@@ -20,8 +20,8 @@ import OpenAPIRuntime
 /// Signs the statement of a `428 OPERATOR_SIGNATURE_REQUIRED` with the
 /// cluster's operator key.
 public protocol OperatorSigner: Sendable {
-    /// The Ed25519 signature over `message` (the statement's exact bytes, the
-    /// refusal's `details.message` base64-decoded), hex.
+    /// The Ed25519 signature over `message` (the statement the refusal names,
+    /// under a nonce of the client's own), hex.
     func sign(_ message: Data) async throws -> String
 }
 
@@ -86,17 +86,20 @@ enum StepUp {
     }
 
     /// `operatorProof` for a `428 OPERATOR_SIGNATURE_REQUIRED`: the
-    /// operator's signature over the statement, with its nonce.
+    /// operator's signature over the statement. The nonce is made here and not
+    /// taken from the node: it names the expiry, a day from this device's clock.
     static func operatorProof(
         _ required: OperatorSignatureRequired, signer: any OperatorSigner
     ) async throws
         -> JSONValue
     {
-        guard let nonce = required.details["nonce"]?.stringValue,
-            let message = required.details["message"]?.stringValue,
-            let bytes = Data(base64Encoded: message)
-        else { throw required }
-        return ["nonce": .string(nonce), "signature": .string(try await signer.sign(bytes))]
+        let stated = ["cluster", "subject", "method", "args"].compactMap { required.details[$0]?.stringValue }
+        guard stated.count == 4 else { throw required }
+        let expires = UInt64(Date().timeIntervalSince1970) + 24 * 60 * 60
+        let nonce = b64url(randomBytes(16) + withUnsafeBytes(of: expires.bigEndian) { Data($0) })
+        var message = Data("calimero.operator.v1\0".utf8)
+        for part in stated + [nonce] { message.append(Data("\(part)\0".utf8)) }
+        return ["nonce": .string(nonce), "signature": .string(try await signer.sign(message))]
     }
 
     /// The integer `version` a `428`'s statement names in its `args` (JSON

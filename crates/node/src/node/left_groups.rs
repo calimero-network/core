@@ -81,10 +81,17 @@ impl Node {
         let _out = self.apps.write().ok().and_then(|mut a| a.remove(&group));
         g.read_local(|m, _| m.wake_streams());
         if let Some(earlier) = earlier {
-            self.drop_left(earlier.group.id(), Some(earlier.group))
+            let earlier = earlier.group;
+            self.write_last_pieces(&[Arc::clone(&earlier)], self.last_pieces_within())
                 .await;
+            self.drop_left(earlier.id(), Some(earlier)).await;
         }
         true
+    }
+
+    /// Whether `group` is one its app left that waits here for the seed.
+    pub(super) fn waits_for_seed(&self, group: GroupId) -> bool {
+        (self.left().waiting.values()).any(|l| l.group.id() == group)
     }
 
     /// Stop `group` and delete its data, then its note. What fails is done again by a later pass.
@@ -171,19 +178,35 @@ impl Node {
             let of = |(app_id, left): (&AppId, &Left)| (app_id.clone(), left.since);
             left.waiting.iter().map(of).collect()
         };
-        for (app_id, since) in waiting {
-            if since.elapsed() < LEFT_FOR && self.under_restore(&app_id) {
-                continue;
-            }
-            self.stop_read_group(&app_id).await;
-        }
+        let ends = |(app_id, since): &(AppId, Instant)| {
+            since.elapsed() >= LEFT_FOR || !self.under_restore(app_id)
+        };
+        let gone = (waiting.into_iter().filter(ends)).map(|(app, _)| app);
+        self.stop_waiting(gone.collect()).await;
     }
 
     /// Stop the group `app_id` left, if it waits here for a seed.
     pub(super) async fn stop_read_group(&self, app_id: &str) {
-        let left = self.left().waiting.remove(app_id);
-        if let Some(left) = left {
-            self.drop_left(left.group.id(), Some(left.group)).await;
+        self.stop_waiting(vec![app_id.to_owned()]).await;
+    }
+
+    async fn stop_waiting(&self, gone: Vec<AppId>) {
+        let groups: Vec<_> = {
+            let left = self.left();
+            let group = |app: &AppId| Some(Arc::clone(&left.waiting.get(app)?.group));
+            gone.iter().filter_map(group).collect()
+        };
+        // While they still wait here: a backup pass keeps the log of such a group.
+        self.write_last_pieces(&groups, self.last_pieces_within())
+            .await;
+        for g in groups {
+            let id = g.id();
+            // Only itself: the app may have left another group here meanwhile.
+            let itself = |_: &AppId, l: &mut Left| l.group.id() == id;
+            let left = self.left().waiting.extract_if(itself).next();
+            if let Some((_, left)) = left {
+                self.drop_left(id, Some(left.group)).await;
+            }
         }
     }
 
@@ -246,6 +269,12 @@ impl Node {
         let app_id = of(&g);
         let waits = since.elapsed() < LEFT_FOR && self.under_restore(&app_id);
         waits.then_some((g, app_id))
+    }
+
+    /// [`Self::stop_read_group`]. Tests only.
+    #[cfg(feature = "testing")]
+    pub async fn stop_left_group(&self, app_id: &str) {
+        self.stop_read_group(app_id).await;
     }
 
     /// [`Self::out_of_use`]. Tests only.

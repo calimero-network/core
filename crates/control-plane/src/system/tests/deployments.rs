@@ -302,6 +302,7 @@ fn deployer_grants_carry_the_operators_signature_then_the_owners_passkey() {
         serde_json::to_value(crate::proof::OperatorProof {
             statement,
             signature: hex::encode(signature.to_bytes()),
+            at: 0,
         })
         .unwrap()
     };

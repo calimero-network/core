@@ -168,7 +168,7 @@ async fn a_removed_admin_gets_nothing_from_a_node_behind_the_removal() {
     calimero_log::testing::release_apply(&data, tenant);
     let e = whole.expect_err("whole");
     assert_eq!(code(&e).0, 503, "whole: {e}");
-    assert_eq!(one.status().as_u16(), 503, "ref");
+    answered(one, 503).await;
 }
 
 /// A ref the app does not hold, a malformed one and a ref only another app holds are refused.
@@ -251,7 +251,7 @@ async fn a_member_removed_during_an_export_is_cut_off() {
         .send(Request::new(Method::POST, path))
         .await
         .unwrap();
-    assert_eq!(resp.status().as_u16(), 200);
+    let resp = answered(resp, 200).await;
     let mut chunks = futures_util::StreamExt::boxed(resp.bytes_stream());
     let first = futures_util::StreamExt::next(&mut chunks)
         .await
@@ -288,7 +288,7 @@ async fn a_member_demoted_to_guest_exports_nothing_before_roots_mirror_has_it() 
         .send(Request::new(Method::POST, path))
         .await
         .unwrap();
-    assert_eq!(resp.status().as_u16(), 200);
+    let resp = answered(resp, 200).await;
     let mut chunks = futures_util::StreamExt::boxed(resp.bytes_stream());
     let _first = futures_util::StreamExt::next(&mut chunks).await.unwrap();
 

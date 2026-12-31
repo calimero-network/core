@@ -463,7 +463,7 @@ If a move of the app is unfinished (`moving` in `meroctl ops placement`), [end i
 
    The answer names the backup taken. A restore
    is an operator decision: the node answers `428 OPERATOR_SIGNATURE_REQUIRED`
-   over `<app> / __restore_app / { backup, sha256 }` and meroctl signs it.
+   over [all that the restore does](/protocol/operator/#restore) and meroctl signs it.
 
 3. The node checks everything before it asks for the signature: the backup
    opens under this cluster's key for this app (`400 BAD_BACKUP` otherwise:
@@ -702,8 +702,7 @@ cluster (the cluster identity and every app's keys derive from K_c).
    Found a cluster with every node on one release: finish an upgrade first.
 
 5. Every app waits for its own backup (`409 APP_RESTORING`, hosted nowhere).
-   An app of an organization that a joint account owns cannot be restored, so it does not come back ([Under a joint owner](/protocol/identities/#under-a-joint-owner)).
-   Restore each other one as in [Restore an app](#restore-an-app), on the founder, which
+   Restore each one as in [Restore an app](#restore-an-app), on the founder, which
    finds its backup in `--restore-from`, or on any node holding it in its `--backup-dir`:
 
    ```bash
@@ -722,6 +721,11 @@ cluster (the cluster identity and every app's keys derive from K_c).
    the nodes that wrote the backups.
    Where those clocks differ, or a node that was behind wrote the last one, that may be an
    earlier group: if another holds the state you want, restore again with its name.
+
+   For an app of an organization that a joint account owns this choice is final ([Under a joint owner](/protocol/identities/#under-a-joint-owner)).
+   Once its restore is done you cannot restore it again, so look at which backup or minute is its last one first.
+   Its state must be a proven one: where the last minute is not (`409 NOT_PROVEN`), build the nearest earlier one that is.
+   `409 FEATURE_NOT_ACTIVE` means that a registered node runs a release below cluster version 1.0.24: upgrade it, then restore the app.
 
    Each app is restored or refused on its own. One refused `409
    RECOVERY_SEGMENTS_MISSING` lacks bytes of its files in that backup, and nothing was
@@ -1005,7 +1009,9 @@ meroctl ops set-quotas '{"maxFileBytesPerOrg":50000000000}'
 
 `set-quotas` changes the limits it names (a field left out keeps its value). They
 live in the system state, so every node enforces the same limits when commands
-apply; refusals are `429 QUOTA_EXCEEDED`. On a cluster whose sign-up is
+apply; refusals are `429 QUOTA_EXCEEDED`. With `org` in it, it changes one payer's:
+`'{"org":"<org id>","uncompressedBackups":true}'` leaves the [backups](/protocol/operator/#pieces) of that
+organization's apps uncompressed. On a cluster whose sign-up is
 `open`, `maxAccounts` is what bounds the cluster's growth; see below for one
 that is not.
 

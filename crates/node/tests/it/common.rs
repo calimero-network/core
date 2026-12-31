@@ -115,6 +115,16 @@ pub async fn ops_signed_delete(
         .await
 }
 
+/// The operator's statement as a signer makes it now: it expires in a day.
+pub fn operator_statement(
+    subject: &str,
+    method: &str,
+    args: &serde_json::Value,
+) -> calimero_node::proof::Statement {
+    let expires = calimero_node::types::now_secs() + calimero_node::proof::OPERATOR_STATEMENT_SECS;
+    calimero_node::proof::Statement::for_operator(subject, method, args, expires)
+}
+
 /// The operator key's signature over `message`.
 pub fn operator_sign(message: &[u8]) -> Vec<u8> {
     use ed25519_dalek::Signer;

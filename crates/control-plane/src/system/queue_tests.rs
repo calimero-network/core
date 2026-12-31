@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::system::PriceTable;
+use crate::system::{PriceTable, NO_SUCH_ORG};
 use serde_json::json;
 
 use super::{
@@ -962,6 +962,31 @@ fn org_quotas_are_decimal_strings_and_the_file_override_is_read() {
         m.state.payer_quotas("y").2,
         Quotas::default().max_file_bytes_per_org
     );
+}
+
+#[test]
+fn only_an_organization_has_its_backups_left_uncompressed() {
+    let mut m = machine();
+    let of = |uncompressed_backups| OrgQuotas {
+        uncompressed_backups,
+        ..OrgQuotas::default()
+    };
+    let set = |m: &mut SystemMachine, payer: &str, quotas| {
+        m.run_authorized(SystemCmd::SetOrgQuotas {
+            payer: payer.into(),
+            quotas,
+            proof: serde_json::Value::Null,
+        })
+    };
+    assert_eq!(set(&mut m, "x", of(Some(true))), Err(NO_SUCH_ORG));
+    let _group = m.state.tenant_groups.insert("x".into(), 7);
+    let _set = set(&mut m, "x", of(Some(true))).unwrap();
+    assert_eq!(m.state.fleet.org_quotas["x"], of(Some(true)));
+    assert_eq!(
+        serde_json::to_value(of(Some(true))).unwrap(),
+        json!({ "uncompressedBackups": true })
+    );
+    assert_eq!(serde_json::to_value(of(None)).unwrap(), json!({}));
 }
 
 fn price_table(version: u64) -> PriceTable {

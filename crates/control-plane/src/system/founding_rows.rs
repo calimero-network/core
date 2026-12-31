@@ -9,8 +9,9 @@ use super::rows::{self, RowPairs, RowWrites};
 use super::shard::Family;
 use super::{SystemMachine, UsedProofRows};
 
-/// The encoded prefixes of `org`'s own record, its invites and the proofs it used.
-fn prefixes(org: &str) -> [Vec<u8>; 3] {
+/// The encoded prefixes of `org`'s own record, its invites, the proofs it used and its operator
+/// time.
+fn prefixes(org: &str) -> [Vec<u8>; 4] {
     let mut record = vec![KeyPart::Str("orgs".into()), KeyPart::Str("m".into())];
     record.extend(rows::owned(Family::Orgs, org));
     let table = |name: &str| rows::encoded(&[KeyPart::Str(name.into())]);
@@ -18,6 +19,7 @@ fn prefixes(org: &str) -> [Vec<u8>; 3] {
         rows::encoded(&record),
         table("invites"),
         table(<UsedProofRows as rows::Collection>::NAME),
+        rows::Tracked::<u64>::key("operator_time"),
     ]
 }
 

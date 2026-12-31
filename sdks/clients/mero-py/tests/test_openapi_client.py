@@ -13,6 +13,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import time
 from pathlib import Path
 
 
@@ -211,16 +212,20 @@ STATUS = {
 }
 
 
-def test_an_operator_signature_is_answered_with_the_operator_key():
-    message = b"calimero.ops.v1 statement"
-    details = {
-        "subject": "ops",
-        "method": "set_replicas",
-        "args": {},
+def statement(args="{}"):
+    """`details` of a `428`: what the operator is asked to sign."""
+    return {
+        "subject": "app",
+        "method": "m",
+        "args": args,
         "nonce": "n-1",
         "cluster": "c",
-        "message": base64.b64encode(message).decode(),
+        "message": base64.b64encode(b"m").decode(),
     }
+
+
+def test_an_operator_signature_is_answered_with_the_operator_key():
+    details = statement('{"replicas":[1,2,3]}')
     native = Native(
         refusal(428, "OPERATOR_SIGNATURE_REQUIRED", details),
         answer(200, {"status": STATUS, "unchanged": False}),
@@ -232,17 +237,18 @@ def test_an_operator_signature_is_answered_with_the_operator_key():
     )
     assert r.status_code == 200
     proof = native.sent[1]["body"]["operatorProof"]
-    assert proof == {"nonce": "n-1", "signature": native.operator_sign(message)}
+    # The nonce is the client's own, and expires a day from its clock.
+    nonce = proof["nonce"]
+    message = f"calimero.operator.v1\0c\0app\0m\0{details['args']}\0{nonce}\0".encode()
+    assert proof["signature"] == native.operator_sign(message)
+    expires = int.from_bytes(base64.urlsafe_b64decode(nonce)[16:], "big")
+    assert abs(expires - time.time() - 86_400) < 60
     assert native.sent[1]["body"]["replicas"] == [1, 2, 3]
 
 
 def test_an_operator_signature_retry_names_the_integer_version_of_its_statement():
     def sent_after(version):
-        details = {
-            "args": json.dumps({"name": "K", "version": version}),
-            "nonce": "n-1",
-            "message": base64.b64encode(b"m").decode(),
-        }
+        details = statement(json.dumps({"name": "K", "version": version}))
         native = Native(
             refusal(428, "OPERATOR_SIGNATURE_REQUIRED", details),
             answer(200, {}),
@@ -268,7 +274,7 @@ def test_without_an_operator_key_the_428_is_the_answer():
 
 
 def test_not_leader_is_followed_and_the_step_up_goes_to_the_leader():
-    details = {"nonce": "n-1", "message": base64.b64encode(b"m").decode()}
+    details = statement()
     native = Native(
         refusal(421, "NOT_LEADER", {"leaderUrl": "http://node-2"}),
         refusal(428, "OPERATOR_SIGNATURE_REQUIRED", details),

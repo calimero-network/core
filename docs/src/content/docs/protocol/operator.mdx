@@ -40,18 +40,19 @@ quotas, pools, prices, deployers, sign-up, a holder's recovery), the app id (an
 app's upgrade, replica move or restore), `org:<id>` (an organization's run) or
 `operator` (its own backup key); `method` names the decision, among them
 `__approve_release`, `__withdraw_release`, `__approve_outbound`,
-`__manage_package` (`{ package, signer, managed }`), `__upgrade`,
+`__manage_package` (`{ package, signer, managed }`), `__upgrade` (`{ bundle, migrate, org }`),
 `__upgrade_org`, `__upgrade_org_retry`, `__release_deadline`,
 `__register_node` (`{ id, addr, zone }`), `__remove_node` (`{ id }`),
 `__set_quotas` (`{ quotas }`, every limit after the change),
 `__set_org_quotas` (`{ payer, quotas }`), `__set_pools`, `__set_price_table`,
 `__set_joint_accounts` (`{ allowed }`), `__app_names` (`{ names }`, every name),
-`__set_replicas` (`{ replicas }`, the target set sorted; one signature covers
-both writes of the move), `__digest_difference` (`{ group, index, seen, right }`: the difference as the operator saw it), `__restore_app` (`{ backup, sha256 }`, with `bundle` and
-`computeBundle` for a pinned instance),
+`__set_replicas` (`{ replicas, org }`, the target set sorted; one signature covers
+both writes of the move), `__digest_difference` (`{ group, index, seen, right }`: the difference as the operator saw it), `__restore_app` (`{ org, backup, sha256, index, unproven, group, replicas, bundle,
+computeBundle, useBackupSecrets }`: [Restore](#restore)),
 `__set_backup_key` (`{ publicKey }`) and `__recover_holder`
 (`{ holder, slice, apps }`); `args` is the exact JSON text the
-node states; `nonce` is base64url, used once. A decision sent without a proof
+node states; `nonce` is used once and names when the statement expires
+([below](#operator-statements)). A decision sent without a proof
 answers `428 OPERATOR_SIGNATURE_REQUIRED` with `details { subject, method, args,
 nonce, cluster, message }`, `message` being the bytes above in base64: the
 caller signs `message` and sends the same request again with
@@ -59,6 +60,34 @@ caller signs `message` and sends the same request again with
 that does not verify is `403 BAD_OPERATOR_SIGNATURE`; one used before is
 refused by the log. With no key recorded, operator decisions are refused
 (`403`).
+
+### Operator statements
+
+From the cluster version that brings `operatorStatements`
+([the cluster version](/protocol/upgrades/#the-cluster-version)) every operator statement expires.
+Its `nonce` is base64url, without padding, of 24 bytes: 16 random ones, then the expiry in Unix seconds as 8 bytes, big-endian.
+So a nonce is 32 characters, and any other is refused: `403 BAD_OPERATOR_SIGNATURE` by the node, and by the log.
+A node makes statements that expire after 24 hours (`proof::OPERATOR_STATEMENT_SECS`).
+A signer makes the nonce itself in that form, from its own clock, signs the bytes above under it and sends it in `operatorProof`.
+It takes the statement from `details`, and not the expiry, so no node decides how long a signature is good for: `meroctl` and the SDKs sign for a day.
+It signs the text of `args` as it came, since the order of its keys counts.
+
+The expiry is judged where the decision applies, on every node alike.
+The node that takes a signed request puts the time in the log entry (`at` in the proof, outside what is signed).
+Each group keeps the latest such time of the decisions it applied (`operatorTime`), and a statement whose expiry is before that time or before its own entry's is refused.
+A decision moves that time no later than 24 hours before the expiry that was signed.
+So a node whose clock is ahead moves a group's time no further than the signer's clock, for a signer that signs for at most a day.
+A cluster founded again from its backups keeps each group's time.
+A replica move under way ends with the statement that began it, whatever the time is by then.
+
+Known limit: the time in an entry is the word of the node that logs it.
+An expired statement that was never used is refused for certain only once a later decision moved the group's time past its expiry.
+
+From that version the statement of a replica move, an upgrade or a restore also names the organization the app is in (`org`; `scope.org` in `GET /ops/apps`).
+Used signatures are kept by the organization's group, so one is good only there: after the app moves to another organization it is signed for again.
+A replica move under way ends with the statement that began it, also where the app moved since.
+
+Below that version a nonce is any text, and nothing expires.
 
 ## What it can do
 
@@ -290,7 +319,7 @@ A copy without its proof: a founding trusts the node that sealed it, as it does 
 The rows with the operator's and the deployments' secret values (`system::holds_secret_values`) are in frames of their own, which are not compressed, so that their size says nothing of them.
 
 An organization's backup is not its whole state (`Node::back_up_organization`).
-It holds the rows a founding reads of it (`SystemMachine::founding_rows`), as the system group's backup has the rest: the organization's own record, for its metadata, its pending invites and the proofs it used.
+It holds the rows a founding reads of it (`SystemMachine::founding_rows`), as the system group's backup has the rest: the organization's own record, for its metadata, its pending invites, the proofs it used and its [operator time](#operator-statements).
 It is written once one of these rows changed, else once a day (`ORGANIZATION_EVERY`), and after the group's leader changed.
 While the pass before found it `unclear` which backup is the newest, it is written as soon as the group moved on: a node that shares the directory may have written one further on.
 So its index may be behind what the group has applied, and the backup is still the newest and good.
@@ -659,13 +688,30 @@ last proven index (`proven`) and the last full copy (`copy`, `copyWrittenAt`). `
 ### Restore
 
 `POST /ops/apps/{app}/restore` puts an app back to a backup the receiving node
-holds, as the operator's signed decision (`<app> / __restore_app / { backup,
-sha256 }`). The log records `RestoreApp`: the app moves to a new group whose
+holds, as the operator's signed decision (`<app> / __restore_app / <args>`).
+The arguments name all that the restore does:
+
+| Argument | What |
+| --- | --- |
+| `org` | the organization the app is in |
+| `backup`, `sha256`, `index` | the backup or built state: its name, its hash and the log index it is at |
+| `unproven` | whether it is a state that nothing proves |
+| `group` | the group the app leaves: the request's `group`, else the one it is in |
+| `replicas` | the nodes it runs on after, in order; the first seeds it |
+| `bundle`, `computeBundle` | the code it runs after; `computeBundle` is `null` without one |
+| `useBackupSecrets` | whether it takes the backup's secret values |
+
+The log refuses a restore that differs from its statement in any of them.
+So a statement is good for one group, and one the app left since is signed for again.
+Below the cluster version that brings `operatorStatements` the arguments are `{ backup, sha256 }`, with `bundle` and `computeBundle` for a pinned instance and `useBackupSecrets: true` where it is chosen.
+
+The log records `RestoreApp`: the app moves to a new group whose
 first replica is that node, the seed. The seed forms the group alone, writes
 the backup's rows into it (each opened and sealed again for the new group),
 appends `componentRestored`, snapshots and purges its log through that entry,
 then adds the other replicas, which can only catch up from that snapshot, and
-makes them voters; `FinishRestore` ends it. The new group's Raft terms start
+makes them voters; `FinishRestore` ends it. A restore whose end is logged before
+the seed filled the group answers `409 CONFLICT`: restore the app again. The new group's Raft terms start
 again at 1, so `componentRestored` moves the base of run ids past every term
 the restored state carries (D52). The old group is dropped everywhere.
 
@@ -692,6 +738,8 @@ What the operator decides is which backup the app goes back to: a restore is a
 rollback of the app's data, never a way to read it. A backup restores only on
 the cluster that sealed it (the same K_c), for the app its manifest names, on
 the release that wrote it or a later one ([Restore an app](/operate/runbooks/#restore-an-app)).
+An app of an organization that a joint account owns is restored only while it waits for its backup
+after a founding ([Under a joint owner](/protocol/identities/#under-a-joint-owner)).
 
 A caller that decided on what it saw earlier names the app's `group` of then.
 Where the app was restored or undone since, the restore is refused `409 APP_GROUP_CHANGED` and nothing is changed.
@@ -747,6 +795,15 @@ A reader refuses a frame of more than 4 MiB, before and after it is decompressed
 Whoever can list the bucket sees the names, times and sizes of these files.
 They show roughly how much an app changed and how many apps were active.
 Compressed sizes can also give hints about content.
+
+For an app whose backup sizes must say nothing of its contents, the operator turns compression off for its organization:
+`POST /ops/quotas { org, uncompressedBackups: true }`; `null` or `false` turns it on again.
+From a node's next pass on, the log entries of that organization's apps in every pack, and their full copies, are kept as they are, and take up more of the disk and the bucket.
+Their sizes then show only how much was written and how large the state is, and are padded as before.
+Backups written before stay compressed until they are deleted, so set it before the organization's first backup.
+A node that cannot tell which organization an app is in leaves the app uncompressed while any organization has this set.
+The full copies of the system group are compressed whatever is set: they name the cluster's organizations and apps and hold no app's rows.
+An organization's own backup is a snapshot (format 1), which is never compressed.
 
 - **It runs on without its caller.** The request answers once the state is built. `GET` on the same
   path says how the last build of the app on that node went: `running`, what it `built`, or the

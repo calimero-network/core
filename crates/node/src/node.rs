@@ -6095,7 +6095,8 @@ impl Node {
                 continue;
             }
             if let Some(g) = self.app_group(group) {
-                self.write_last_piece(&g, pieces::LAST_PIECE_WITHIN).await;
+                self.write_last_pieces(&[g], self.last_pieces_within())
+                    .await;
             }
             let stopped = self.apps.write().ok().and_then(|mut a| a.remove(&group));
             self.drop_left(group, stopped).await;
@@ -6335,16 +6336,18 @@ impl Node {
         }
     }
 
+    /// The command that brings `org`'s group `g` to root's cluster version, where it is behind.
+    fn tenant_lag(&self, g: &Group<SystemMachine>, org: &str) -> Option<SystemCmd> {
+        g.read_local(|m, _| self.sys(|root| crate::system::tenant_marks_lag(org, &m.state, root)))
+    }
+
     /// What a tenant's leader keeps in step each reconcile. Each step is bounded on its own, so
     /// a slow one does not starve the later ones, and is redone from the groups' state.
     async fn lead_tenant(&self, g: &Group<SystemMachine>, org: &crate::types::OrgId) {
-        let lag = g.read_local(|m, _| {
-            self.sys(|root| crate::system::tenant_marks_lag(org, &m.state, root))
-        });
         // A write of ours still in the log (a cut one) commits before any later entry of the
         // group, so none is proposed behind it (checked before each step): it would wait out
         // its bound for nothing.
-        if let Some(cmd) = lag.filter(|_| !write_in_flight(g)) {
+        if let Some(cmd) = self.tenant_lag(g, org).filter(|_| !write_in_flight(g)) {
             let _cut = self
                 .while_org_lives(org, self.write_tenant(g, org, &cmd))
                 .await;
@@ -6405,7 +6408,16 @@ impl Node {
             self.lead_tenant(&g, &org).await;
         }
         if !seeded && !self.seeds_held() && g.status().is_leader && !write_in_flight(&g) {
-            // First what only the tenant's own backup held: seeded, it takes changes. Each write
+            // The cluster version before all else, or its first entries are judged by an older one.
+            if let Some(cmd) = self.tenant_lag(&g, &org) {
+                let _cut = self
+                    .while_org_lives(&org, self.write_tenant(&g, &org, &cmd))
+                    .await;
+                if self.tenant_lag(&g, &org).is_some() {
+                    return;
+                }
+            }
+            // Then what only the tenant's own backup held: seeded, it takes changes. Each write
             // has a bound of its own, all of them together none, so a large restore ends.
             let restored = tokio::select! {
                 restored = self.restore_tenant(&g, &org) => restored,
@@ -6489,10 +6501,7 @@ impl Node {
         if fresh {
             let _caught_up = self.sys_fresh().await;
             // The cluster version first, else the group judges the command by an older one.
-            let lag = g.read_local(|m, _| {
-                self.sys(|root| crate::system::tenant_marks_lag(org, &m.state, root))
-            });
-            if let Some(cmd) = lag {
+            if let Some(cmd) = self.tenant_lag(&g, org) {
                 let asked = tokio::time::Instant::now();
                 let _synced =
                     Box::pin(self.sys_propose_until(&cmd, true, asked, deadline, true)).await?;

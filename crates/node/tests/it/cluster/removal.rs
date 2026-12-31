@@ -1232,13 +1232,13 @@ async fn a_node_removed_while_the_leader_admits_it_stays_out() {
 /// The operator's signature for a removal of `id`.
 pub(super) fn proof(c: &Cluster, id: u64) -> serde_json::Value {
     let args = json!({ "id": id });
-    let statement =
-        calimero_control_plane::proof::Statement::new("cluster", "__remove_node", &args);
+    let statement = harness::operator_statement("cluster", "__remove_node", &args);
     let signature = harness::operator_sign(&statement.operator_message(&c.name));
     let signature = hex::encode(signature);
     to_value(calimero_control_plane::proof::OperatorProof {
         statement,
         signature,
+        at: 0,
     })
     .unwrap()
 }

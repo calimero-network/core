@@ -746,7 +746,7 @@ async fn a_deployment_sets_a_secret_its_offers_use_and_their_apps_send_it() {
     let mut member = node
         .sys(|s| s.apps.records.get(&member_id).cloned())
         .expect("the member's record");
-    member.app_id = format!("{member_id}-carried");
+    member.app_id = "carriedAAAAAAAAAAAAAAA".to_owned();
     member.name = "notes.echo-carried".to_owned();
     member.group = 0;
     member.deployment = Some(d.clone());

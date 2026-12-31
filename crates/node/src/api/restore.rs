@@ -16,7 +16,7 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{operator, operator_proof, ApiResult, OperatorProofBody};
+use super::{operator, operator_proof, settle_app_statements, ApiResult, OperatorProofBody};
 use crate::backup::BackupError;
 use crate::error::ApiError;
 use crate::node::present_secrets::SeedSecrets;
@@ -24,7 +24,7 @@ use crate::node::restore::{backup_code, AppRestored};
 use crate::node::{off_workers, Node};
 use crate::system::cluster_version::Feature;
 use crate::system::SystemCmd;
-use crate::types::{PendingRestore, RestoreSource};
+use crate::types::{AppRecord, PendingRestore, RestoreSource};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -423,6 +423,7 @@ async fn ops_restore_recovery(
         ));
     };
     let app = node.app(&app_id).await?;
+    let _joint = refuse_joint_living(&node, &app).await?;
     let me = node.config.node_id;
     if node.sys(|s| s.replica_node(&me).is_none()) {
         return Err(ApiError::bad_request(
@@ -478,16 +479,19 @@ async fn ops_restore_recovery(
         sha256: h.body_sha256.clone(),
         index: h.index,
     };
+    settle_app_statements(&node).await;
     let proof = operator_proof(
         &node,
         &app_id,
         "__restore_app",
         &node.sys(|s| {
             let code = (bundle.as_str(), compute_bundle.as_deref());
-            s.restore_args(&app_id, &source, code, use_backup_secrets)
+            let place = (app.group, replicas.as_slice());
+            s.restore_args(&app_id, &source, code, place, use_backup_secrets)
         }),
         signed,
     )?;
+    let expected = (node.feature_logged(Feature::OperatorStatements)).then_some(app.group);
     let moving = claim(&node, &app_id)?;
     node.load_recovery_segments(&at, &app_id, &opened, &key)?;
     let index = h.index;
@@ -509,7 +513,7 @@ async fn ops_restore_recovery(
             left: None,
             proof,
         };
-        let group = logged_restore(&node, &app_id, restore, &file, None).await?;
+        let group = logged_restore(&node, &app_id, restore, &file, expected).await?;
         node.seed_with(
             (&app_id, group),
             index,
@@ -572,7 +576,7 @@ fn refused(e: &BackupError) -> ApiError {
 /// a release the app's owner approved, as a move's does.
 pub(super) async fn restored_replicas(
     node: &Node,
-    app: &crate::types::AppRecord,
+    app: &AppRecord,
     seed: u64,
 ) -> Result<Vec<u64>, ApiError> {
     let mut replicas = vec![seed];
@@ -602,7 +606,7 @@ pub(super) async fn restored_replicas(
 /// older than its floor; judged before the operator signs, and again at apply.
 fn refuse_off_lineage(
     node: &Node,
-    app: &crate::types::AppRecord,
+    app: &AppRecord,
     bundle: &str,
     compute: Option<&str>,
 ) -> Result<(), ApiError> {
@@ -614,6 +618,18 @@ fn refuse_off_lineage(
         Ok(())
     })
     .map_err(crate::node::rejected)
+}
+
+/// Whether a joint account owns the organization of `app`, which the operator then restores only
+/// after a founding left it without its data; judged before they sign, and again at apply.
+async fn refuse_joint_living(node: &Node, app: &AppRecord) -> Result<bool, ApiError> {
+    let joint = node.sys(|s| s.joint_owns(s.orgs.records.get(&app.org)));
+    if joint && app.lacks_its_data() {
+        node.require_features(&[Feature::JointRestores]).await?;
+    }
+    node.sys(|s| s.operator_may_restore(app))
+        .map_err(crate::node::rejected)?;
+    Ok(joint)
 }
 
 /// Restore `app` from a backup this node holds; this node seeds it. Answers
@@ -646,6 +662,7 @@ pub(super) async fn ops_restore(
         return ops_restore_recovery(node, app_id, r, signed).await;
     }
     let app = node.app(&app_id).await?;
+    let joint = refuse_joint_living(&node, &app).await?;
     let mut dirs = node.backup_dirs(&app);
     let kept = (b.backup.as_deref()).and_then(|name| node.kept_state(&app_id, name));
     let built = (b.built.as_deref()).map(|name| node.built_state(&app_id, name));
@@ -724,6 +741,14 @@ pub(super) async fn ops_restore(
             "nothing proves that this is the state the app had; send unproven to restore it all the same",
         ));
     }
+    if joint && found.is_unproven() {
+        return Err(ApiError::new(
+            409,
+            "NOT_PROVEN",
+            "nothing proves that this is the state the app had, and the operator alone does not \
+             take such a state for the members of a joint account",
+        ));
+    }
     found
         .check_release(crate::RELEASE_VERSION)
         .map_err(|e| refused(&e))?;
@@ -753,16 +778,26 @@ pub(super) async fn ops_restore(
         sha256: found.sha256.clone(),
         index: found.index,
     };
+    // One sent again leaves the group the first try is filling, not the one the caller named.
+    let fills = filling.and_then(|r| r.source.as_ref()) == Some(&source);
+    let group = b.group.filter(|_| !fills).unwrap_or(app.group);
+    settle_app_statements(&node).await;
     let proof = operator_proof(
         &node,
         &app_id,
         "__restore_app",
         &node.sys(|s| {
             let code = (bundle.as_str(), compute_bundle.as_deref());
-            s.restore_args(&app_id, &source, code, b.use_backup_secrets)
+            let place = (group, replicas.as_slice());
+            s.restore_args(&app_id, &source, code, place, b.use_backup_secrets)
         }),
         b.operator_proof,
     )?;
+    let expected = if node.feature_logged(Feature::OperatorStatements) {
+        Some(group)
+    } else {
+        b.group
+    };
     let moving = claim(&node, &app_id)?;
     // The restore runs to the end in a task of its own, which holds the
     // guard: a caller that disconnects does not leave it half done.
@@ -780,7 +815,7 @@ pub(super) async fn ops_restore(
             left: None,
             proof,
         };
-        let group = logged_restore(&node, &app_id, restore, &found.path, b.group).await?;
+        let group = logged_restore(&node, &app_id, restore, &found.path, expected).await?;
         node.seed_restore(&app_id, group, &found, &moving, None)
             .await
             .map(|r| {
@@ -847,6 +882,8 @@ async fn logged_restore(
             if node.loses_upgrade_answer() {
                 return Err(ApiError::unavailable("the answer was lost"));
             }
+            #[cfg(feature = "testing")]
+            crate::testing::undo_held(&node.config.data_dir, crate::testing::UndoStep::Seed).await;
             return out["group"]
                 .as_u64()
                 .ok_or_else(|| ApiError::internal("the restore recorded no group"));
