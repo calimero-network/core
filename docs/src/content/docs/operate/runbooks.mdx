@@ -1009,7 +1009,9 @@ meroctl ops set-quotas '{"maxFileBytesPerOrg":50000000000}'
 
 `set-quotas` changes the limits it names (a field left out keeps its value). They
 live in the system state, so every node enforces the same limits when commands
-apply; refusals are `429 QUOTA_EXCEEDED`. On a cluster whose sign-up is
+apply; refusals are `429 QUOTA_EXCEEDED`. With `org` in it, it changes one payer's:
+`'{"org":"<org id>","uncompressedBackups":true}'` leaves the [backups](/protocol/operator/#pieces) of that
+organization's apps uncompressed. On a cluster whose sign-up is
 `open`, `maxAccounts` is what bounds the cluster's growth; see below for one
 that is not.
 

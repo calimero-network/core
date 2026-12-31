@@ -342,14 +342,19 @@ impl<W: Write> PackWriter<W> {
     /// The apps lie in the file as they are named: a caller draws their order anew for each pack,
     /// or whoever sees the files could follow one app by its place.
     pub fn app(&mut self, row: RowOf<'_>) -> eyre::Result<()> {
+        self.app_with(row, false)
+    }
+
+    /// [`Self::app`], but a piece that is `uncompressed` says nothing of its content by its size.
+    pub fn app_with(&mut self, row: RowOf<'_>, uncompressed: bool) -> eyre::Result<()> {
         let whole = !std::mem::replace(&mut self.broken, true);
         eyre::ensure!(whole, "a pack goes on after an app that failed");
-        self.add(row)?;
+        self.add(row, uncompressed)?;
         self.broken = false;
         Ok(())
     }
 
-    fn add(&mut self, row: RowOf<'_>) -> eyre::Result<()> {
+    fn add(&mut self, row: RowOf<'_>, uncompressed: bool) -> eyre::Result<()> {
         let RowOf {
             of,
             committed,
@@ -365,7 +370,7 @@ impl<W: Write> PackWriter<W> {
         eyre::ensure!(!self.full(), "a pack holds no more apps");
         eyre::ensure!(self.named.insert(of.clone()), "a pack names an app once");
         let pieces = match piece {
-            Some(p) => vec![self.piece(&of, p)?],
+            Some(p) => vec![self.piece(&of, p, uncompressed)?],
             None => Vec::new(),
         };
         let last = pieces.last().map(|p| p.last);
@@ -408,7 +413,7 @@ impl<W: Write> PackWriter<W> {
         Ok(())
     }
 
-    fn piece(&mut self, of: &History, p: PieceOf<'_>) -> eyre::Result<Piece> {
+    fn piece(&mut self, of: &History, p: PieceOf<'_>, uncompressed: bool) -> eyre::Result<Piece> {
         let from = self.out.at();
         let mut entries = p.entries;
         let Some(head) = entries.next().transpose()? else {
@@ -426,11 +431,12 @@ impl<W: Write> PackWriter<W> {
             count += 1;
             secret |= command_of(&entry).is_some_and(ComponentCmd::sets_secret);
             if let Some(frame) = list.push(&calimero_cbor::to_vec(&entry)?)? {
-                (self.out).frame_with(ENTRIES, &context, &frame, std::mem::take(&mut secret))?;
+                let whole = std::mem::take(&mut secret) || uncompressed;
+                (self.out).frame_with(ENTRIES, &context, &frame, whole)?;
             }
         }
         if let Some(frame) = list.end() {
-            (self.out).frame_with(ENTRIES, &context, &frame, secret)?;
+            (self.out).frame_with(ENTRIES, &context, &frame, secret || uncompressed)?;
         }
         eyre::ensure!(
             last == Some(p.last),

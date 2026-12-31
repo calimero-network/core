@@ -5541,7 +5541,7 @@ pub struct Quotas {
     pub extra: Map<String, Value>,
 }
 
-/// One payer's limits in place of the cluster's; a limit left out is the cluster's. `maxOrgs`, read for an `account:{id}` payer, is the organizations that account owns, in place of `maxOrgsPerAccount`.
+/// One payer's limits in place of the cluster's; a limit left out is the cluster's. `maxOrgs`, read for an `account:{id}` payer, is the organizations that account owns, in place of `maxOrgsPerAccount`. `uncompressedBackups`, read for an organization, keeps the backups of its apps uncompressed.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OrgQuotas {
     #[serde(rename = "maxConcurrentRuns")]
@@ -5557,6 +5557,9 @@ pub struct OrgQuotas {
     #[serde(rename = "maxOrgs")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_orgs: Option<u64>,
+    #[serde(rename = "uncompressedBackups")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncompressed_backups: Option<bool>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -8325,7 +8328,7 @@ pub struct ConfirmOnly {
     pub confirm: Option<Confirm>,
 }
 
-/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte or connection cap or a backup limit out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
+/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte or connection cap or a backup limit out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`, `uncompressedBackups`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QuotaChanges {
@@ -8458,6 +8461,13 @@ pub struct QuotaChanges {
         with = "crate::route::present"
     )]
     pub max_orgs: Option<Option<u64>>,
+    #[serde(rename = "uncompressedBackups")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::route::present"
+    )]
+    pub uncompressed_backups: Option<Option<bool>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -9565,19 +9575,19 @@ pub struct OpsPricesSetRequestTable {
     pub egress_gib: u64,
 }
 
-/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte or connection cap or a backup limit out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
+/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte or connection cap or a backup limit out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`, `uncompressedBackups`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpsQuotasSetRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub org: Option<String>,
-    #[serde(rename = "maxOrgs")]
+    #[serde(rename = "uncompressedBackups")]
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         with = "crate::route::present"
     )]
-    pub max_orgs: Option<Option<u64>>,
+    pub uncompressed_backups: Option<Option<bool>>,
     /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
     #[serde(
         default,
@@ -9695,6 +9705,13 @@ pub struct OpsQuotasSetRequest {
         with = "crate::route::present"
     )]
     pub max_file_bytes: Option<Option<u64>>,
+    #[serde(rename = "maxOrgs")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::route::present"
+    )]
+    pub max_orgs: Option<Option<u64>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

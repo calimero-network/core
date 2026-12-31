@@ -298,6 +298,7 @@ mod decimal_u64_option {
 
 /// One payer's limits in place of the cluster's; a field left out keeps the cluster's.
 /// `max_orgs`, read for an `account:{id}` payer, replaces `maxOrgsPerAccount`.
+/// `uncompressed_backups` is no limit: it is read for the organization an app is in, whoever pays.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct OrgQuotas {
@@ -309,6 +310,8 @@ pub struct OrgQuotas {
     pub max_file_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_orgs: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uncompressed_backups: Option<bool>,
 }
 
 /// Which write of a replica move a `SetReplicas` is

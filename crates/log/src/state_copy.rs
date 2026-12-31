@@ -41,6 +41,7 @@ pub struct CopyWriter<W> {
     list: ListFrames,
     rows: Rows,
     secret: fn(&[u8]) -> bool,
+    uncompressed: bool,
 }
 
 impl<W: Write> CopyWriter<W> {
@@ -57,7 +58,13 @@ impl<W: Write> CopyWriter<W> {
             list: ListFrames::default(),
             rows: Rows::default(),
             secret,
+            uncompressed: false,
         })
+    }
+
+    /// Compresses none of the rows that come.
+    pub const fn uncompressed(&mut self) {
+        self.uncompressed = true;
     }
 
     pub fn row(&mut self, key: &[u8], value: &[u8]) -> eyre::Result<()> {
@@ -75,7 +82,7 @@ impl<W: Write> CopyWriter<W> {
             item.extend_from_slice(key);
             item.extend_from_slice(piece);
             if let Some(frame) = self.list.push(&item)? {
-                (self.out).frame_with(ROWS, &self.context, &frame, secret)?;
+                self.frame(&frame, secret)?;
             }
         }
         if secret {
@@ -87,9 +94,12 @@ impl<W: Write> CopyWriter<W> {
     /// Writes the rows that are in no frame yet.
     fn write(&mut self, secret: bool) -> eyre::Result<()> {
         let frame = self.list.end();
-        frame.map_or(Ok(()), |f| {
-            (self.out).frame_with(ROWS, &self.context, &f, secret)
-        })
+        frame.map_or(Ok(()), |f| self.frame(&f, secret))
+    }
+
+    fn frame(&mut self, plain: &[u8], secret: bool) -> eyre::Result<()> {
+        let whole = secret || self.uncompressed;
+        (self.out).frame_with(ROWS, &self.context, plain, whole)
     }
 
     pub fn finish(mut self) -> eyre::Result<(W, Rows)> {
@@ -215,6 +225,24 @@ mod tests {
 
         let (empty, none) = written(&[]);
         assert_eq!(read(&empty).unwrap(), (vec![], none));
+    }
+
+    #[test]
+    fn an_uncompressed_copy_is_no_smaller_than_its_rows_and_reads_the_same() {
+        let rows: Vec<Row> = (0..200_u8).map(|n| (vec![n], vec![7; 1_000])).collect();
+        let (small, wrote) = written(&rows);
+        let mut w = CopyWriter::new(Vec::new(), &KEY, b"app", |_| false).unwrap();
+        w.uncompressed();
+        for (k, v) in &rows {
+            w.row(k, v).unwrap();
+        }
+        let (large, same) = w.finish().unwrap();
+        assert_eq!(same, wrote);
+        assert!(small.len() < 20_000, "{}", small.len());
+        // Its rows share frames: one each would take 400 KiB with the padding.
+        let sizes = 200_000..250_000;
+        assert!(sizes.contains(&large.len()), "{}", large.len());
+        assert_eq!(read(&large).unwrap(), (rows, wrote));
     }
 
     #[test]

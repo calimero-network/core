@@ -22,7 +22,8 @@ class QuotaChanges:
     """The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers,
     `maxFuelPerDeveloperPerDay` a decimal string; a byte or connection cap or a backup limit out of range is refused
     `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string,
-    `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
+    `maxFileBytes`, `maxOrgs`, `uncompressedBackups`; `null` clears one). `orgs` is ignored. Any other property is
+    refused `400 UNKNOWN_QUOTA`.
 
         Attributes:
             org (Union[Unset, str]):
@@ -65,6 +66,7 @@ class QuotaChanges:
             compute_fuel (Union[None, Unset, str]): an unsigned 64-bit integer as a decimal string, exact past 2^53
             max_file_bytes (Union[None, Unset, int]):
             max_orgs (Union[None, Unset, int]):
+            uncompressed_backups (Union[None, Unset, bool]):
     """
 
     org: Union[Unset, str] = UNSET
@@ -103,6 +105,7 @@ class QuotaChanges:
     compute_fuel: Union[None, Unset, str] = UNSET
     max_file_bytes: Union[None, Unset, int] = UNSET
     max_orgs: Union[None, Unset, int] = UNSET
+    uncompressed_backups: Union[None, Unset, bool] = UNSET
 
     def to_dict(self) -> dict[str, Any]:
         from ..models.operator_proof import OperatorProof
@@ -197,6 +200,12 @@ class QuotaChanges:
         else:
             max_orgs = self.max_orgs
 
+        uncompressed_backups: Union[None, Unset, bool]
+        if isinstance(self.uncompressed_backups, Unset):
+            uncompressed_backups = UNSET
+        else:
+            uncompressed_backups = self.uncompressed_backups
+
         field_dict: dict[str, Any] = {}
 
         field_dict.update({})
@@ -278,6 +287,8 @@ class QuotaChanges:
             field_dict["maxFileBytes"] = max_file_bytes
         if max_orgs is not UNSET:
             field_dict["maxOrgs"] = max_orgs
+        if uncompressed_backups is not UNSET:
+            field_dict["uncompressedBackups"] = uncompressed_backups
 
         return field_dict
 
@@ -399,6 +410,17 @@ class QuotaChanges:
 
         max_orgs = _parse_max_orgs(d.pop("maxOrgs", UNSET))
 
+        def _parse_uncompressed_backups(data: object) -> Union[None, Unset, bool]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(Union[None, Unset, bool], data)
+
+        uncompressed_backups = _parse_uncompressed_backups(
+            d.pop("uncompressedBackups", UNSET)
+        )
+
         quota_changes = cls(
             org=org,
             operator_proof=operator_proof,
@@ -436,6 +458,7 @@ class QuotaChanges:
             compute_fuel=compute_fuel,
             max_file_bytes=max_file_bytes,
             max_orgs=max_orgs,
+            uncompressed_backups=uncompressed_backups,
         )
 
         return quota_changes

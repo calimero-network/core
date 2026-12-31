@@ -138,8 +138,8 @@ class OpsState(DeepCase):
     exclusive = True  # quotas and pools are the cluster's
     area = "Ops"
     seeds = "account quotas changed, a per-organization quota override, a compute pool"
-    verifies = ("quotas, overrides, pools, the cluster's sign-up policy as before (its invites are `sign-up-invites`'); a quota changed "
-                "and a backup written on each new node")
+    verifies = ("quotas, overrides, pools, the cluster's sign-up policy as before (its invites are `sign-up-invites`'); a quota changed, "
+                "an organization's backups left uncompressed and a backup written on each new node")
 
     def populate(self, w):
         org = new_org(person(w, "quin"), "Quota Org")
@@ -170,7 +170,10 @@ class OpsState(DeepCase):
     def exercise(self, w, s):
         w.fleet.operate("set-quotas", json.dumps({"maxApiKeysPerAccount": 48, "maxClientConnectionsPerNode": 8000,
                                                   "backupKeptDays": 8}))
+        w.fleet.operate("set-quotas", json.dumps({"org": s["org"], "uncompressedBackups": True}))
         self._record(w, s)
+        eq(s["quotas"]["orgs"][s["org"]], {"maxConcurrentRuns": 2, "maxFileBytes": 123456789, "uncompressedBackups": True},
+           "an organization's backups left uncompressed on the new release")
         eq(s["quotas"].get("maxApiKeysPerAccount"), 48, "a quota changed on the new release")
         eq(s["quotas"].get("maxClientConnectionsPerNode"), 8000, "a connection cap set on the new release")
         eq(s["quotas"].get("backupKeptDays"), 8, "a backup limit set on the new release")

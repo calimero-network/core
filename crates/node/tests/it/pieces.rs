@@ -3653,3 +3653,64 @@ async fn a_leader_that_heard_another_s_word_between_two_passes_keeps_its_log() {
         );
     }
 }
+
+/// By their sizes alone the backups of an app say how well its content compresses.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_organization_s_backups_stay_uncompressed_while_the_operator_wants_it() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    let org = node.sys(|s| s.apps.records[&w.app].org.to_string());
+    let set = async |value: serde_json::Value| {
+        let body = json!({ "org": &org, "uncompressedBackups": value });
+        let ops = ops_of(&w, &node).await;
+        let _set = ops_signed(&ops, "ops/quotas", body).await.unwrap();
+        until(EVENTUALLY, "the node knows it", || {
+            let known = |s: &calimero_node::system::SystemState| {
+                (s.fleet.org_quotas.get(&*org)).and_then(|q| q.uncompressed_backups)
+            };
+            node.sys(known) == value.as_bool()
+        })
+        .await;
+    };
+    let ops = ops_of(&w, &node).await;
+    let body = json!({ "org": "none", "uncompressedBackups": true });
+    let e = ops_signed(&ops, "ops/quotas", body).await.unwrap_err();
+    assert_eq!(e.code(), Some("REJECTED"), "{e}");
+
+    let large = 60_000;
+    let write = async || {
+        let args = json!({ "key": "large", "value": "v".repeat(large) });
+        let apps = w.alice.apps();
+        let _done = (apps.call(&w.app, "put", Some(args), None, None, None).await).unwrap();
+    };
+    let piece = |minute: u64| {
+        let ours = |r: &Row| r.of.app == w.app;
+        let of = read(&node).into_iter().find(|p| p.minute == minute);
+        let of = of.unwrap();
+        let n = of.rows.iter().position(ours).unwrap();
+        let name = files(&node)
+            .into_iter()
+            .find(|f| f.starts_with(&minute.to_string()))
+            .unwrap();
+        let file = std::fs::File::open(packs_of(&node).join(&name)).unwrap();
+        Pack::open(file, node.cluster_key(), &name, "99.0.0")
+            .unwrap()
+            .piece_bytes(n)
+    };
+
+    write().await;
+    pass(&node, START).await.unwrap();
+    assert!(piece(START) < large as u64 / 4, "{}", piece(START));
+    set(json!(true)).await;
+    write().await;
+    pass_and_copies(&node, START + 1).await;
+    assert!(piece(START + 1) >= large as u64, "{}", piece(START + 1));
+    let copy = copies_of(&node, &w.app).pop().unwrap();
+    let dir = node.config.backup_dir.as_ref().unwrap();
+    let bytes = dir.join(&w.app).join(copy).metadata().unwrap().len();
+    assert!(bytes >= large as u64, "{bytes}");
+    set(json!(null)).await;
+    write().await;
+    pass(&node, START + 2).await.unwrap();
+    assert!(piece(START + 2) < large as u64 / 4, "{}", piece(START + 2));
+}

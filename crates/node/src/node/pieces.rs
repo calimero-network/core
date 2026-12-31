@@ -42,6 +42,7 @@ use crate::backup::{
 };
 use crate::component::{decode_entry, ComponentCmd};
 use crate::system::cluster_version::Feature;
+use crate::system::OrgQuotas;
 
 /// How often every app has a row in a pack, in minutes: until its next row nothing says that a
 /// quiet app's minutes were quiet.
@@ -1502,6 +1503,19 @@ impl Node {
         }
     }
 
+    /// Whether the operator wants the backups of `app` uncompressed. While root does not name the
+    /// app, it may be of any organization that has it so: a size once uploaded stays known.
+    fn backs_up_uncompressed(&self, app: &str) -> bool {
+        self.sys(|s| {
+            let set = |of: &OrgQuotas| of.uncompressed_backups == Some(true);
+            let orgs = &s.fleet.org_quotas;
+            match s.apps.records.get(app) {
+                Some(app) => orgs.get(&app.org).is_some_and(set),
+                None => orgs.values().any(set),
+            }
+        })
+    }
+
     /// Has the engine keep as much log for the packs as the operator allows now.
     pub(super) fn allow_held_logs(&self) {
         let limits = self.backup_limits();
@@ -1944,7 +1958,7 @@ impl Node {
                 doubt: r.doubt,
                 piece,
             };
-            match pack.app(named) {
+            match pack.app_with(named, self.backs_up_uncompressed(&r.of.app)) {
                 Err(e) if failed.get() => return Err(Void::Pack(e)),
                 Err(e) => return Err(Void::App(row, e)),
                 Ok(()) => {}
@@ -2276,7 +2290,13 @@ impl Node {
             sha256: String::new(),
             needed_to_read: Vec::new(),
         };
-        let write = |out: &mut CopyWriter<_>| rows(&mut |k, v| out.row(k, v));
+        let whole = of.app != crate::backup::SYSTEM && self.backs_up_uncompressed(&of.app);
+        let write = |out: &mut CopyWriter<_>| {
+            if whole {
+                out.uncompressed();
+            }
+            rows(&mut |k, v| out.row(k, v))
+        };
         let (name, new) = copy::write_new(dir, key, manifest, write)?;
         Ok((name, new, kept.is_some()))
     }

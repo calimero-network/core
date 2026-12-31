@@ -4963,6 +4963,7 @@ class Ops(Group):
         compute_fuel=UNSET,
         max_file_bytes=UNSET,
         max_orgs=UNSET,
+        uncompressed_backups=UNSET,
         operator_proof=None,
     ):
         """Change quotas (`POST /ops/quotas`, `ops_quotas_set`).
@@ -5007,6 +5008,7 @@ class Ops(Group):
             compute_fuel: body `computeFuel`
             max_file_bytes: body `maxFileBytes`
             max_orgs: body `maxOrgs`
+            uncompressed_backups: body `uncompressedBackups`
             operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
 
         Returns: OpsQuotasSetResponse200
@@ -5051,6 +5053,7 @@ class Ops(Group):
                 "computeFuel": compute_fuel,
                 "maxFileBytes": max_file_bytes,
                 "maxOrgs": max_orgs,
+                "uncompressedBackups": uncompressed_backups,
             },
             operator_proof=operator_proof,
         )

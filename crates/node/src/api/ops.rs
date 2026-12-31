@@ -1624,6 +1624,7 @@ async fn ops_org_quotas_set(
             "computeFuel",
             "maxFileBytes",
             "maxOrgs",
+            "uncompressedBackups",
         ]
         .contains(&k.as_str())
         {

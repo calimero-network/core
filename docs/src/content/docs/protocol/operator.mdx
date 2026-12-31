@@ -796,6 +796,15 @@ Whoever can list the bucket sees the names, times and sizes of these files.
 They show roughly how much an app changed and how many apps were active.
 Compressed sizes can also give hints about content.
 
+For an app whose backup sizes must say nothing of its contents, the operator turns compression off for its organization:
+`POST /ops/quotas { org, uncompressedBackups: true }`; `null` or `false` turns it on again.
+From a node's next pass on, the log entries of that organization's apps in every pack, and their full copies, are kept as they are, and take up more of the disk and the bucket.
+Their sizes then show only how much was written and how large the state is, and are padded as before.
+Backups written before stay compressed until they are deleted, so set it before the organization's first backup.
+A node that cannot tell which organization an app is in leaves the app uncompressed while any organization has this set.
+The full copies of the system group are compressed whatever is set: they name the cluster's organizations and apps and hold no app's rows.
+An organization's own backup is a snapshot (format 1), which is never compressed.
+
 - **It runs on without its caller.** The request answers once the state is built. `GET` on the same
   path says how the last build of the app on that node went: `running`, what it `built`, or the
   `error` it ended with. Neither is relayed to another node.

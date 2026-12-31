@@ -118,8 +118,8 @@ def sync_detailed(
             the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal
             string; a byte or connection cap or a backup limit out of range is refused `400
             BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a
-            decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any
-            other property is refused `400 UNKNOWN_QUOTA`.
+            decimal string, `maxFileBytes`, `maxOrgs`, `uncompressedBackups`; `null` clears one).
+            `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -166,8 +166,8 @@ def sync(
             the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal
             string; a byte or connection cap or a backup limit out of range is refused `400
             BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a
-            decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any
-            other property is refused `400 UNKNOWN_QUOTA`.
+            decimal string, `maxFileBytes`, `maxOrgs`, `uncompressedBackups`; `null` clears one).
+            `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -209,8 +209,8 @@ async def asyncio_detailed(
             the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal
             string; a byte or connection cap or a backup limit out of range is refused `400
             BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a
-            decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any
-            other property is refused `400 UNKNOWN_QUOTA`.
+            decimal string, `maxFileBytes`, `maxOrgs`, `uncompressedBackups`; `null` clears one).
+            `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -255,8 +255,8 @@ async def asyncio(
             the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal
             string; a byte or connection cap or a backup limit out of range is refused `400
             BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a
-            decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any
-            other property is refused `400 UNKNOWN_QUOTA`.
+            decimal string, `maxFileBytes`, `maxOrgs`, `uncompressedBackups`; `null` clears one).
+            `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

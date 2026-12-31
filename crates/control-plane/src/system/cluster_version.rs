@@ -1774,6 +1774,7 @@ mod tests {
             compute_fuel: Some(5),
             max_file_bytes: Some(10),
             max_orgs: None,
+            uncompressed_backups: None,
         };
         let _prev = m.state.fleet.org_quotas.insert("c2".into(), c2);
         let dev_own = OrgQuotas {

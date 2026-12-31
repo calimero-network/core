@@ -489,6 +489,10 @@ fn set_org_quotas(
     {
         return Err(UNKNOWN_ACCOUNT);
     }
+    // Read for an organization alone: for any other payer it would silently do nothing.
+    if quotas.uncompressed_backups.is_some() && !state.tenant_groups.contains_key(&payer) {
+        return Err(NO_SUCH_ORG);
+    }
     if !state.fleet.org_quotas.contains_key(&payer)
         && state.fleet.org_quotas.len() >= MAX_ORG_QUOTAS
     {
