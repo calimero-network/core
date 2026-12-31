@@ -4661,9 +4661,12 @@ async fn a_move_that_votes_its_leader_out_ends_though_its_app_went_to_another_or
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_move_signed_for_the_organization_its_app_left_ends_when_sent_again() {
-    let version = Some("1.0.13");
-    a_move_whose_app_leaves_ends("voting", Leaves::AFollower, version, None).await;
-    a_move_whose_app_leaves_ends("voted", Leaves::AFollower, version, None).await;
+    a_move_whose_app_leaves_ends("voting", Leaves::AFollower, Some("1.0.13"), None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_move_that_voted_ends_when_sent_again_though_its_app_went_to_another_organization() {
+    a_move_whose_app_leaves_ends("voted", Leaves::AFollower, Some("1.0.13"), None).await;
 }
 
 /// Below the cluster version that names moves too, where such a move writes the record once.

@@ -2823,7 +2823,11 @@ async fn every_replica_cuts_its_log_when_the_cadence_is_size_aware() {
         let _index = put(&c, "k", &format!("{i}{value}")).await;
     }
     for (id, engine) in &engines {
-        let cut = || c.groups[id].metrics().purged.is_some();
+        // The first cut may come before the last entries.
+        let cut = || {
+            let left = engine.log_bytes(1).unwrap().unwrap();
+            c.groups[id].metrics().purged.is_some() && left <= SMALL_LOG.min
+        };
         for _ in 0..80 {
             if cut() {
                 break;
