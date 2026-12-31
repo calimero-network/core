@@ -1594,7 +1594,13 @@ fn wrong_node() -> ApiError {
 /// sessions (`SystemState::release_may_serve_account`). Asked before a sign-in,
 /// sign-up or refresh spends anything (a challenge, a refresh token), so a
 /// `421 WRONG_NODE` leaves the client free to finish on another node.
-fn serves(node: &Node, account: &str) -> bool {
+/// A node behind on the approval of its release catches up before it says no.
+async fn serves(node: &Node, account: &str) -> bool {
+    may_serve(node, account) || (node.sys_fresh().await && may_serve(node, account))
+}
+
+/// [`serves`], as of what this node has applied.
+fn may_serve(node: &Node, account: &str) -> bool {
     let release = node.own_release();
     node.sys(|s| s.release_may_serve_account(account, &release))
 }
@@ -1603,7 +1609,7 @@ fn serves(node: &Node, account: &str) -> bool {
 fn session_token(node: &Node, claims: SessionClaims) -> Result<String, ApiError> {
     // A session no other node would take is not issued: the client goes to a
     // node its approvers approved instead.
-    if !serves(node, &claims.account) {
+    if !may_serve(node, &claims.account) {
         return Err(wrong_node());
     }
     Ok(node.mint_session(claims))

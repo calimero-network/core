@@ -375,6 +375,38 @@ async fn a_replica_behind_on_an_approval_answers_the_approved_node_once_it_has_i
     assert_eq!((status, &v["result"]), (200, &json!("v1")), "{v}");
 }
 
+/// A node that has not applied the approval of its own release yet, as one that just joined,
+/// catches up before it sends a person to another node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_behind_on_its_own_approval_signs_the_person_in_once_it_has_it() {
+    let c = split_cluster().await;
+    let (alice, mut key, account, app, _bundle) = alices_app(&c).await;
+    let org = running(&c, 0)
+        .node
+        .sys(|s| s.apps.records[&app].org.clone());
+    let node = &running(&c, 2).node;
+    let approved = || node.sys(|s| s.release_may_serve_account(&account, "2.0.0"));
+    harness::poll::eventually(harness::poll::EVENTUALLY, "it knows her", || async {
+        (!approved()).then_some(()).ok_or("not yet")
+    })
+    .await;
+    let dir = node.config.data_dir.clone();
+    calimero_log::testing::hold_apply(&dir, SYSTEM_GROUP);
+    let _ok = alice
+        .orgs()
+        .release_approval(&org, "2.0.0", Some(true), Some(&mut key))
+        .await
+        .unwrap();
+    let on3 = c.client(2);
+    let caught_up = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!approved(), "the node must still be behind");
+        calimero_log::testing::release_apply(&dir, SYSTEM_GROUP);
+    };
+    let (signed_in, ()) = tokio::join!(on3.sign_in(&mut key), caught_up);
+    let _session = signed_in.unwrap();
+}
+
 /// A node that is behind on root asks a node registered meanwhile to try again, also when it passes
 /// on an operator's request, and answers it once it has the registration. It refuses one that
 /// nobody registered.
