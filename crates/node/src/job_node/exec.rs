@@ -193,6 +193,7 @@ impl OutputWriter {
         produced: &Arc<Mutex<Vec<SealedFile>>>,
         room: Room,
     ) -> Result<Self, FileError> {
+        #[expect(clippy::disallowed_methods, reason = "a job node keeps no log")]
         let file = File::create(&part).map_err(|_| FileError::Unavailable)?;
         Ok(Self {
             sealer: Some(SegmentWriter::new()),

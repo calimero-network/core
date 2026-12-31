@@ -188,6 +188,29 @@ pub enum Feature {
     /// A live refresh token is forgotten a day after its expiry (`Sessions::forget_expired`). An
     /// apply rule, judged by the version the session's own group logged; nothing is refused.
     ExpiredSignIns,
+    /// A [package key](https://calimero-network.github.io/core/protocol/identities/#package-keys):
+    /// an older node would drop its limit and read it as its account's, held to nothing.
+    PackageKeys,
+    /// The system group's backup is a compressed full copy, which an older node does not read.
+    /// Nothing is refused for it.
+    CompressedSystemBackups,
+    /// A node drained while apps still keep replicas on it (`DrainNode::before_moves`), so a
+    /// cluster can go below 3 nodes: an older node would refuse the entry.
+    DrainBeforeMoves,
+    /// An app restored to another release of its package names that release in its record
+    /// (`RestoreApp`), where an older node leaves it to be told from the bundle. An apply rule.
+    RestoredReleases,
+    /// What an operator's statement must say: when it expires, for a change of an app its
+    /// organization ([`SystemState::statement_org`]), and for a restore the group the app leaves, its
+    /// replicas and its code ([`SystemState::restore_args`]). And a new app's id has the form a node
+    /// gives one. Apply rules, judged at the entry's position; no command is refused for it
+    /// ([Operator statements](https://calimero-network.github.io/core/protocol/operator/#operator-statements)).
+    OperatorStatements,
+    /// The operator restores an app of an organization a joint account owns while a founding left
+    /// it without its data ([Under a joint owner](https://calimero-network.github.io/core/protocol/identities/#under-a-joint-owner)).
+    /// And no restore ends before it began, for any app that waits for its backup. Apply rules,
+    /// judged at the entry's position; below it such a restore is refused.
+    JointRestores,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -235,6 +258,12 @@ pub const FEATURES: &[Feature] = &[
     Feature::ProvenHistory,
     Feature::BackupPieces,
     Feature::ExpiredSignIns,
+    Feature::PackageKeys,
+    Feature::CompressedSystemBackups,
+    Feature::DrainBeforeMoves,
+    Feature::RestoredReleases,
+    Feature::OperatorStatements,
+    Feature::JointRestores,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -288,6 +317,12 @@ impl Feature {
             Self::ProvenHistory => "provenHistory",
             Self::BackupPieces => "backupPieces",
             Self::ExpiredSignIns => "expiredSignIns",
+            Self::PackageKeys => "packageKeys",
+            Self::CompressedSystemBackups => "compressedSystemBackups",
+            Self::DrainBeforeMoves => "drainBeforeMoves",
+            Self::RestoredReleases => "restoredReleases",
+            Self::OperatorStatements => "operatorStatements",
+            Self::JointRestores => "jointRestores",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -344,6 +379,13 @@ impl Feature {
             Self::BackupPieces => "1.0.17",
             // Above 1.0.17, the newest version a feature built beside it already takes.
             Self::ExpiredSignIns => "1.0.18",
+            // Above 1.0.18, which rc.49 already advertises.
+            Self::PackageKeys => "1.0.19",
+            Self::CompressedSystemBackups => "1.0.20",
+            Self::DrainBeforeMoves => "1.0.21",
+            Self::RestoredReleases => "1.0.22",
+            Self::OperatorStatements => "1.0.23",
+            Self::JointRestores => "1.0.24",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -719,6 +761,9 @@ impl SystemCmd {
                 fleet_version: Some(_),
                 ..
             } => vec![Feature::RepeatedRemovals],
+            Self::DrainNode {
+                before_moves: true, ..
+            } => vec![Feature::DrainBeforeMoves],
             Self::CreatePublicLink { link, .. } if link.max_body_bytes > 0 => {
                 vec![Feature::VisitorBodies]
             }
@@ -734,6 +779,9 @@ impl SystemCmd {
             | Self::SpendJointExport { .. }
             | Self::SetJointAccounts { .. } => vec![Feature::JointAccounts],
             Self::SetAppNames { .. } => vec![Feature::AppNames],
+            Self::CreateApiKey { record, .. } if record.package.is_some() => {
+                vec![Feature::PackageKeys]
+            }
             _ => Vec::new(),
         }
     }
@@ -806,10 +854,11 @@ mod tests {
     const V1_0: &str = "1.0.0";
     const V1_1: &str = "1.1.0";
     const V1_2: &str = "1.2.0";
-    const NEWEST_RELEASE: &str = "1.0.0-rc.48";
-    const NEWEST_SHIPPED: &str = "1.0.13"; // what it advertises as `clusterVersion`
+    const NEWEST_RELEASE: &str = "1.0.0-rc.49";
+    const NEWEST_SHIPPED: &str = "1.0.18"; // what it advertises as `clusterVersion`
     const BEFORE_1_0_2: &str = "1.0.1"; // refuses the features 1.0.2 brings
     const BEFORE_1_0_13: &str = "1.0.12"; // refuses the features 1.0.13 brings
+    const BEFORE_1_0_14: &str = "1.0.13"; // refuses the features 1.0.14 brings
 
     /// `cmd` uses exactly `feature`: refused `409 FEATURE_NOT_ACTIVE` naming it at the
     /// cluster version before 1.0.2, and let through at the one this build supports.
@@ -956,6 +1005,22 @@ mod tests {
         assert!(install(json!([])).features().is_empty());
         let pinned = json!([{ "code": "pinsLineage", "member": null, "package": "p" }]);
         assert!(approval(pinned).features().is_empty());
+    }
+
+    /// An older node drops a package key's package, and would read it as held to nothing.
+    #[test]
+    fn a_package_key_is_made_only_from_its_cluster_version_on() {
+        let create = |record| SystemCmd::CreateApiKey {
+            hash: "h".into(),
+            record: serde_json::from_value(record).unwrap(),
+            consent: Value::Null,
+            then: Vec::new(),
+        };
+        let plain = json!({ "keyId": "k", "account": "alice", "label": "", "expiresAt": 1 });
+        assert!(create(plain.clone()).features().is_empty());
+        let mut package_key = plain;
+        package_key["package"] = json!("chat");
+        assert_gated(&create(package_key), Feature::PackageKeys);
     }
 
     /// An older node cannot decode a session's move.
@@ -1275,7 +1340,7 @@ mod tests {
             entry["args"][field] = value;
             let chosen: SystemCmd = serde_json::from_value(entry).unwrap();
             let at = |version| admit(Some(version), Some(version), &chosen.features());
-            let Admission::Refused(refused) = at(NEWEST_SHIPPED) else {
+            let Admission::Refused(refused) = at(BEFORE_1_0_14) else {
                 panic!("{op} is let through below its version");
             };
             assert_eq!(refused.feature, Feature::PresentSecrets, "{op}");
@@ -1541,7 +1606,7 @@ mod tests {
     /// otherwise.
     #[test]
     fn features_outside_the_shipped_list_need_more_than_it_advertises() {
-        const SHIPPED: [&str; 26] = [
+        const SHIPPED: [&str; 40] = [
             "clusterVersion",
             "foundingUntilVoters",
             "operatorSecretLimits",
@@ -1568,6 +1633,20 @@ mod tests {
             "secretLimitsPerOrg",
             "embedPages",
             "embedSites",
+            "eventByteBudget",
+            "callUnits",
+            "repeatedRemovals",
+            "replicaMoveSteps",
+            "tenantLeaderBackups",
+            "carriedStandings",
+            "waitingMoves",
+            "wholeUndos",
+            "presentSecrets",
+            "sessionMoves",
+            "namedRestorePoints",
+            "provenHistory",
+            "backupPieces",
+            "expiredSignIns",
         ];
         for &f in FEATURES {
             let above = check(Some(NEWEST_SHIPPED), &[f]).is_err();
@@ -1695,6 +1774,7 @@ mod tests {
             compute_fuel: Some(5),
             max_file_bytes: Some(10),
             max_orgs: None,
+            uncompressed_backups: None,
         };
         let _prev = m.state.fleet.org_quotas.insert("c2".into(), c2);
         let dev_own = OrgQuotas {

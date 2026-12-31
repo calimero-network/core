@@ -71,6 +71,8 @@ When the rise is intended, record the new numbers and commit the baseline with t
 
     scripts/check-storage-cost.py --update
 
+The gate measures one replica's compacted tables. What a whole cluster keeps per live byte (copies, small apps, files, backups, uploads and memory) is the nightly `crates/node/tests/fault/footprint.py`, whose limits are its `LIMITS`.
+
 ## Adding a bench
 
 1. `benches/<question>.rs` in the crate that owns the code, one file per question, named for the question.

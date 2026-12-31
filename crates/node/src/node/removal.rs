@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use calimero_log::{Group, NodeId, WriteError};
 use serde_json::json;
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 
-use super::{system_write_deadline, Node};
+use super::{leads, system_write_deadline, Node};
 use crate::error::ApiError;
 use crate::membership::SYSTEM_VOTERS;
 use crate::system::SystemMachine;
@@ -304,16 +304,13 @@ impl Node {
         Ok(())
     }
 
-    /// Ask the voter furthest along, of those that answer and are not struck, to lead the system
-    /// group. With none, this node leads on, and asks again on a later pass.
+    /// Hand the system group to a voter that is not struck and takes it. With none, this node leads
+    /// on, and asks again on a later pass.
     async fn hand_on_the_system_group(&self) {
-        let voters = self.system.status().voters;
-        let fit = self.fit_to_lead(&self.system, voters, &self.system.answering(), 0);
-        if let Some(next) = fit.first().copied() {
-            if let Err(e) = self.system.hand_lead_to(next).await {
-                debug!(next, error = %e, "the lead was not handed on");
-            }
-        }
+        let (answering, one) = (self.system.answering(), tokio::sync::Semaphore::new(1));
+        let until = tokio::time::Instant::now() + leads::ALL_WITHIN;
+        let system = Arc::clone(&self.system);
+        let _lead = leads::hand_on(self, system, &answering, 0, &one, until).await;
     }
 
     async fn finish_removal(&self, id: NodeId) -> Result<(), StillMember> {

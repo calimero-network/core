@@ -302,6 +302,7 @@ fn deployer_grants_carry_the_operators_signature_then_the_owners_passkey() {
         serde_json::to_value(crate::proof::OperatorProof {
             statement,
             signature: hex::encode(signature.to_bytes()),
+            at: 0,
         })
         .unwrap()
     };
@@ -4169,4 +4170,41 @@ fn an_owner_does_not_mark_an_instance_out_of_its_cap() {
         .is_quota());
     let _ok = m.run_unproven(set(json!({ "title": "mine" }))).unwrap();
     assert_eq!(m.state.apps.records["i1"].metadata["title"], "mine");
+}
+
+/// Every row a secret value is in is one a compressed backup keeps apart.
+#[test]
+fn the_rows_that_hold_secret_values_are_told_by_their_keys() {
+    const PLAIN: &str = "a-plain-secret-value";
+    let value = || crate::secrets::SecretValue(PLAIN.into());
+    let mut state = SystemState::default();
+    let own = crate::secrets::InstanceSecret {
+        value: value(),
+        fingerprint: String::new(),
+        set_by: String::new(),
+        set_at: 1,
+    };
+    let _new =
+        (state.deployments.deployment_secrets).insert("d".into(), [("KEY".to_owned(), own)].into());
+    let operators = crate::system::OperatorSecret {
+        value: value(),
+        fingerprint: String::new(),
+        set_at: 1,
+        packages: BTreeSet::new(),
+        signers: BTreeSet::new(),
+        hosts: BTreeSet::new(),
+        grants: BTreeSet::new(),
+        limits: Default::default(),
+    };
+    let _new = (state.deployments.operator_secrets).insert("KEY".into(), operators);
+    let rows = state.to_rows().unwrap();
+    let holds = |v: &[u8]| v.windows(PLAIN.len()).any(|w| w == PLAIN.as_bytes());
+    let secret: Vec<_> = rows.iter().filter(|(_, v)| holds(v)).collect();
+    assert_eq!(secret.len(), 2);
+    assert!(secret
+        .iter()
+        .all(|(k, _)| crate::system::holds_secret_values(k)));
+    assert!(!rows
+        .iter()
+        .all(|(k, _)| crate::system::holds_secret_values(k)));
 }

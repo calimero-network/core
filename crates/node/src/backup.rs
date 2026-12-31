@@ -2,7 +2,8 @@
 //! bucket), and the keys the cluster derives per app from its cluster key K_c
 //! (`crate::cluster_key`).
 //!
-//! A backup is the app group's Raft snapshot file as the log wrote it, sealed
+//! A backup is the app group's Raft snapshot file as the log wrote it (the
+//! system group's a compressed copy of its state, [`copy`]), sealed
 //! frame by frame under K_c, beside its manifest ([`Manifest`]): which app,
 //! group and index it holds, the file's SHA-256, and the release and backup
 //! format that wrote it, sealed under a key derived from K_c and bound to the
@@ -13,18 +14,23 @@
 //!
 //! Spec: [Backups](https://calimero-network.github.io/core/protocol/operator/#backups)
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use calimero_log::store::Sealer;
+use calimero_log::SteadyFile;
 use ring::hmac;
-use tracing::warn;
+use tracing::{info, warn};
 
+use crate::system::shard::{session_group, SESSION_SHARDS};
+
+pub(crate) mod brought_back;
 pub mod build;
 pub mod chain;
 mod checked;
+pub(crate) mod clean_up;
 pub mod copy;
 mod found;
 mod manifest;
@@ -34,15 +40,16 @@ pub(crate) mod uploads;
 
 use checked::Opened;
 pub(crate) use checked::{
-    check_newest, reason, stamp, CheckedGroup, Covered, FileStamp, RELIST_AFTER,
+    check_newest, reason, stamp, CheckedGroup, Covered, FileStamp, SegmentsKept, RELIST_AFTER,
 };
 pub use checked::{BackupReport, BehindGroup, Checked, GroupBackup, KeyCopy, PiecesBackup};
 use found::backup_names;
 pub use found::{find, find_in, find_newest, find_unread, latest, Found, Row};
 pub(crate) use found::{instead_of, unread_after};
+pub(crate) use manifest::read_manifest;
 use manifest::{
     bad, check_release, manifest_aad, manifest_path, manifest_sealer, not_the_one, open_plain,
-    open_sealed, parse_name, read_manifest, ManifestHead, MANIFEST_MAGIC,
+    open_sealed, parse_name, ManifestHead, MANIFEST_MAGIC,
 };
 pub use manifest::{
     file_name, open_manifest, seal_manifest, stored_id, unproven_id, BackupError, Manifest, FORMAT,
@@ -122,10 +129,64 @@ pub fn tenant_subject(org: &str) -> String {
     format!("tenant-{org}")
 }
 
-/// The subject of session group `k`'s backup, beside the system backup.
+/// The subject under which releases before 1.0.0-rc.50 backed session group `k` up.
 #[must_use]
 pub fn session_subject(k: u32) -> String {
     format!("session-{k}")
+}
+
+/// Deletes the backups of the session groups an earlier release left in `dir`, this cluster's. What
+/// does not go is tried again at the next call; no session backup is read, so none does harm.
+pub(crate) fn drop_session_backups(dir: &Path, cluster_key: &[u8; 32]) {
+    let mut gone = 0;
+    for k in 0..SESSION_SHARDS {
+        let subject = session_subject(k);
+        if let Err(e) = drop_backups_of(dir, &subject, session_group(k), cluster_key, &mut gone) {
+            let error_kind = e.kind().to_string();
+            warn!(subject, %error_kind, "an old backup of a session group does not go; it is tried again");
+        }
+    }
+    if gone > 0 {
+        info!(backups = gone, "deleted old backups of session groups");
+    }
+}
+
+/// Deletes the backups of `subject` in `dir` that are of `group` and whose manifest `cluster_key`
+/// opens, counting them in `gone`, then its directory once that is empty. Nothing goes unless the
+/// whole directory lists.
+fn drop_backups_of(
+    dir: &Path,
+    subject: &str,
+    group: u64,
+    cluster_key: &[u8; 32],
+    gone: &mut usize,
+) -> std::io::Result<()> {
+    let at = dir.join(subject);
+    match at.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+        // A link may lead out of the backup directory.
+        Ok(found) if !found.is_dir() => return Ok(()),
+        Ok(_) => {}
+    }
+    for sealed in names(&at)? {
+        let Some(name) = sealed.strip_suffix(MANIFEST_SUFFIX) else {
+            continue;
+        };
+        let of_group = parse_name(name).is_some_and(|(_, of, _)| of == group);
+        if !of_group || !matches!(read_manifest(&at, cluster_key, subject, name), Ok(Some(_))) {
+            continue;
+        }
+        // The manifest last: it says whose the file is if this stops here.
+        uploads::remove(&at.join(name))?;
+        uploads::remove(&aside(&at, name))?;
+        uploads::remove(&at.join(&sealed))?;
+        *gone += 1;
+    }
+    match std::fs::remove_dir(&at) {
+        Err(e) if e.kind() == std::io::ErrorKind::DirectoryNotEmpty => Ok(()),
+        done => done,
+    }
 }
 
 /// Where the cluster key K_c is kept in a backup directory: one file per
@@ -288,11 +349,15 @@ pub fn keep_cluster_key(
 }
 
 /// Opens the plain file at `path`: a pipe there would keep whoever reads it waiting.
+#[expect(clippy::disallowed_methods, reason = "opened to read")]
 pub(crate) fn open_file(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt as _;
 
     let mut options = std::fs::File::options();
-    let file = (options.read(true).custom_flags(libc::O_NONBLOCK)).open(path)?;
+    let file = match brought_back::open(path) {
+        Some(opened) => opened?.into(),
+        None => (options.read(true).custom_flags(libc::O_NONBLOCK)).open(path)?,
+    };
     if !file.metadata()?.is_file() {
         let kind = std::io::ErrorKind::InvalidInput;
         return Err(std::io::Error::new(kind, "it is not a plain file"));
@@ -385,7 +450,7 @@ pub fn keep_code(
 }
 
 /// Write `name` in `dir` whole or not at all: under a temporary name, made durable, then renamed.
-fn put_file(dir: &Path, name: &str, bytes: &[u8]) -> eyre::Result<()> {
+pub(crate) fn put_file(dir: &Path, name: &str, bytes: &[u8]) -> eyre::Result<()> {
     put_file_written(dir, name, bytes, None)
 }
 
@@ -396,9 +461,19 @@ fn put_file_written(
     bytes: &[u8],
     at: Option<SystemTime>,
 ) -> eyre::Result<()> {
-    put_aside(dir, name, bytes, at)?;
-    std::fs::rename(aside(dir, name), dir.join(name))?;
+    let tmp = aside(dir, name);
+    let put =
+        put_aside(dir, name, bytes, at).and_then(|()| Ok(std::fs::rename(&tmp, dir.join(name))?));
+    gone_if_failed(put, &tmp)?;
     sync_dir(dir)
+}
+
+/// Removes `tmp` where `put` failed: the next try may take another name.
+fn gone_if_failed(put: eyre::Result<()>, tmp: &Path) -> eyre::Result<()> {
+    if put.is_err() {
+        let _gone = std::fs::remove_file(tmp);
+    }
+    put
 }
 
 /// Where `name` of `dir` lies until it gets its name.
@@ -407,6 +482,10 @@ fn aside(dir: &Path, name: &str) -> PathBuf {
 }
 
 /// Writes `bytes`, durable, to where `name` waits for its name.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "its callers hold these bytes in memory: a manifest, a key, one segment"
+)]
 fn put_aside(dir: &Path, name: &str, bytes: &[u8], at: Option<SystemTime>) -> eyre::Result<()> {
     let tmp = aside(dir, name);
     std::fs::write(&tmp, bytes)?;
@@ -422,11 +501,23 @@ fn put_aside(dir: &Path, name: &str, bytes: &[u8], at: Option<SystemTime>) -> ey
 /// # Errors
 /// It does not list whole: a name left out would pass for a file that is gone.
 pub(crate) fn names(dir: &Path) -> std::io::Result<Vec<String>> {
+    use std::io::ErrorKind::NotFound;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    match brought_back::open(dir) {
+        None => {}
+        Some(Err(e)) if e.kind() == NotFound => return Ok(Vec::new()),
+        Some(opened) => {
+            let entries = rustix::fs::Dir::new(opened?)?;
+            let name = |name: &std::ffi::CStr| OsStr::from_bytes(name.to_bytes()).to_owned();
+            let mut all = whole(entries.map(|e| Ok(name(e?.file_name()))))?;
+            all.retain(|name| !matches!(name.as_str(), "." | ".."));
+            return Ok(all);
+        }
+    }
     match std::fs::read_dir(dir) {
         // A link that leads nowhere is not a directory that was never made.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && dir.symlink_metadata().is_err() => {
-            Ok(Vec::new())
-        }
+        Err(e) if e.kind() == NotFound && dir.symlink_metadata().is_err() => Ok(Vec::new()),
         entries => whole(entries?.map(|e| Ok(e?.file_name()))),
     }
 }
@@ -539,6 +630,32 @@ pub fn write(
     write_as(dir, cluster_key, snapshot, manifest, id)
 }
 
+/// [`write()`] a backup of `rows` alone, `(key, value)`. Answers its name.
+///
+/// # Errors
+/// As [`write()`].
+pub fn write_rows(
+    dir: &Path,
+    cluster_key: &[u8; 32],
+    rows: &[(Vec<u8>, Vec<u8>)],
+    manifest: &Manifest,
+) -> eyre::Result<String> {
+    let (id, group) = (&manifest.snapshot_id, manifest.group);
+    let at = dir.join(&manifest.app);
+    std::fs::create_dir_all(&at)?;
+    let rows_at = at.join(format!(".{id}.rows.tmp"));
+    let wrote = calimero_log::write_snapshot_file(cluster_key, group, id, &rows_at, rows)
+        .and_then(|()| write(dir, cluster_key, &rows_at, manifest));
+    let removed = std::fs::remove_file(&rows_at);
+    let _wrote = wrote?;
+    removed?;
+    Ok(file_name(
+        manifest.index,
+        group,
+        &stored_id(&manifest.app, id),
+    ))
+}
+
 /// [`write`], with `id` as the backup's snapshot id.
 fn write_as(
     dir: &Path,
@@ -576,29 +693,33 @@ fn write_as(
     // once both are there.
     // Each on the disk before the rename names it: a crash then never leaves a
     // backup listed whose file or manifest is empty or short.
-    let tmp = path.join(format!(".{name}.tmp"));
-    if manifest.app == SYSTEM {
-        let _bytes = std::fs::copy(snapshot, &tmp)?;
-    } else {
-        calimero_log::filter_snapshot_file(
-            cluster_key,
-            manifest.group,
-            &live_id,
-            snapshot,
-            &manifest.snapshot_id,
-            &tmp,
-            |_| false,
-        )?;
-    }
-    // Held here, once the copy is written: two backups of one snapshot meet
-    // on the same temporary file.
-    #[cfg(feature = "testing")]
-    crate::testing::backup_file_write(dir);
-    std::fs::File::open(&tmp)?.sync_all()?;
-    manifest.sha256 = file_sha256(&tmp)?;
-    let sealed = seal_manifest(cluster_key, &name, &manifest)?;
-    put_file(&path, &format!("{name}{MANIFEST_SUFFIX}"), &sealed)?;
-    std::fs::rename(&tmp, &out)?;
+    let tmp = aside(&path, &name);
+    let mut put = || -> eyre::Result<()> {
+        if manifest.app == SYSTEM {
+            let mut from = std::fs::File::open(snapshot)?;
+            let _bytes = std::io::copy(&mut from, &mut SteadyFile::create(&tmp)?)?;
+        } else {
+            calimero_log::filter_snapshot_file(
+                cluster_key,
+                manifest.group,
+                &live_id,
+                snapshot,
+                &manifest.snapshot_id,
+                &tmp,
+                |_| false,
+            )?;
+        }
+        // Held here, once the copy is written: two backups of one snapshot meet
+        // on the same temporary file.
+        #[cfg(feature = "testing")]
+        crate::testing::backup_file_write(dir);
+        std::fs::File::open(&tmp)?.sync_all()?;
+        manifest.sha256 = file_sha256(&tmp)?;
+        let sealed = seal_manifest(cluster_key, &name, &manifest)?;
+        put_file(&path, &format!("{name}{MANIFEST_SUFFIX}"), &sealed)?;
+        Ok(std::fs::rename(&tmp, &out)?)
+    };
+    gone_if_failed(put(), &tmp)?;
     #[cfg(feature = "testing")]
     crate::testing::backup_renamed(dir)?;
     sync_dir(&path)?;

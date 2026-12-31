@@ -244,6 +244,48 @@ async fn the_cluster_key_goes_only_to_releases_every_apps_approver_approved() {
     .expect("nodes 1 to 3 run this release and hold the key");
 }
 
+/// A person takes back an alias and a delegation of theirs through any node that may sign them in,
+/// one whose release the app's organization does not approve included: neither opens the app.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_person_takes_back_an_alias_through_a_node_the_app_may_not_be_on() {
+    let mut c = Cluster::start_dense_with(3, |cfg| cfg.tee_release = Some("1.0.0".into())).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let _home = home_org(&alice).await;
+    let (app, _) = &deploy(&alice, "kv", kv_wasm(), json!({})).await;
+    let strict = alice.apps().get(app).await.map(wire).unwrap()["org"].clone();
+    let strict = strict.as_str().unwrap();
+    let open = alice
+        .orgs()
+        .create("open", None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    for org in [strict, open["orgId"].as_str().unwrap()] {
+        let approved = alice
+            .orgs()
+            .release_approval(org, "2.0.0", None, Some(&mut pk));
+        let _ok = approved.await.unwrap();
+    }
+    let new = c
+        .join_with(|cfg| cfg.tee_release = Some("2.0.0".into()))
+        .await;
+    let withdrawn = alice
+        .orgs()
+        .release_approval(strict, "2.0.0", Some(false), Some(&mut pk));
+    let _ok = withdrawn.await.unwrap();
+    let _ok = alice.auth().alias_set("main", app).await.unwrap();
+
+    // That node's session alone: a client that refreshed it might be given another node's.
+    let signed_in = c.client(new).sign_in(&mut pk).await.unwrap();
+    let there = c.client(new);
+    there.use_api_key(&signed_in.session_token).await;
+    let e = there.apps().undelegate(app, "none").await.unwrap_err();
+    assert_eq!(e.code(), Some("NOT_DELEGATED"), "{e}");
+    let _ok = there.auth().alias_delete("main").await.unwrap();
+    let e = there.apps().get(app).await.unwrap_err();
+    assert_eq!(e.code(), Some("UNAUTHENTICATED"), "the app itself: {e}");
+}
+
 /// A node whose own view of the cluster is empty, as before it applies the system group, gives
 /// the cluster key to no other release.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

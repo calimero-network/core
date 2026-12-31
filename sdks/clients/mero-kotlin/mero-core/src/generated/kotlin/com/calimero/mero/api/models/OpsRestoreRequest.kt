@@ -38,6 +38,7 @@ import kotlinx.serialization.Contextual
  * @param useBackupSecrets 
  * @param built 
  * @param unproven 
+ * @param group 
  * @param operatorProof 
  */
 @Serializable
@@ -58,6 +59,9 @@ data class OpsRestoreRequest (
 
     @SerialName(value = "unproven")
     val unproven: kotlin.Boolean? = null,
+
+    @SerialName(value = "group")
+    val group: kotlin.Long? = null,
 
     @SerialName(value = "operatorProof")
     val operatorProof: OperatorProof? = null

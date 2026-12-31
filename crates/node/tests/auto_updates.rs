@@ -9,6 +9,7 @@
 //! process's.
 
 #![allow(
+    clippy::disallowed_methods,
     clippy::unwrap_used,
     reason = "a test's panic is its report; clippy.toml exempts #[test] fns, not their helpers"
 )]
@@ -1661,28 +1662,39 @@ async fn an_update_that_would_move_the_units_members_waits_for_a_person() {
 /// new member (or that member's own) sends data out is red, waits for a person, creates nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_update_creates_the_member_it_adds_on_its_own_unless_that_member_sends_data_out() {
+    let sending = &["https://api.example.com/"];
+    let chatty = (
+        "com.test.add-chatty",
+        "com.test.add-chatty-kv",
+        &sending[..],
+    );
+    only_the_quiet_member_is_created(chatty, Value::Null).await;
+}
+
+/// The same where the member it adds sends nothing, but one that member creates does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_update_creates_the_member_it_adds_on_its_own_unless_a_member_of_that_one_sends_data_out(
+) {
+    let index =
+        json!({ "package": "com.test.add-nested-index", "range": "^0.1", "version": "0.1.0" });
+    let nested = ("com.test.add-nested", "com.test.add-nested-kv", &[][..]);
+    only_the_quiet_member_is_created(nested, json!({ "index": index })).await;
+}
+
+async fn only_the_quiet_member_is_created(
+    (held_notes, held_kv, held_sends): (&str, &str, &[&str]),
+    held_uses: Value,
+) {
     let c = Cluster::start(3).await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
     let publisher = ed25519_dalek::SigningKey::from_bytes(&[59; 32]);
     let org = home_org(&alice).await;
     let uses = |kv: &str| json!({ "kv": { "package": kv, "range": "^0.1", "version": "0.1.0" } });
-    let index = "com.test.add-nested-index";
-    let nested_uses = json!({ "index": { "package": index, "range": "^0.1", "version": "0.1.0" } });
-    let _ = alice
-        .packages()
-        .upload(
-            release_sending(
-                index,
-                "0.1.0",
-                &kv_wasm(),
-                &publisher,
-                Value::Null,
-                &["https://api.example.com/"],
-            ),
-            None,
-        )
-        .await
-        .unwrap();
+    if let Some(index) = held_uses["index"]["package"].as_str() {
+        let sending = &["https://api.example.com/"];
+        let mpk = release_sending(index, "0.1.0", &kv_wasm(), &publisher, Value::Null, sending);
+        let _ = alice.packages().upload(mpk, None).await.unwrap();
+    }
     let pairs = [
         (
             "com.test.add-quiet",
@@ -1690,18 +1702,7 @@ async fn an_update_creates_the_member_it_adds_on_its_own_unless_that_member_send
             &[][..],
             Value::Null,
         ),
-        (
-            "com.test.add-chatty",
-            "com.test.add-chatty-kv",
-            &["https://api.example.com/"][..],
-            Value::Null,
-        ),
-        (
-            "com.test.add-nested",
-            "com.test.add-nested-kv",
-            &[][..],
-            nested_uses,
-        ),
+        (held_notes, held_kv, held_sends, held_uses),
     ];
     let mut apps = Vec::new();
     for (notes, kv, sends, kv_uses) in pairs.clone() {
@@ -1734,14 +1735,14 @@ async fn an_update_creates_the_member_it_adds_on_its_own_unless_that_member_send
         let mpk = release_of(
             notes,
             "0.2.0",
-            &variant(&kv_wasm(), notes),
+            &variant(&kv_wasm(), "0.2.0"),
             &publisher,
             uses(kv),
         );
         let _ = alice.packages().upload(mpk, None).await.unwrap();
     }
-    let (quiet, chatty, nested) = (&apps[0], &apps[1], &apps[2]);
-    for (app, class) in [(quiet, "green"), (chatty, "red"), (nested, "red")] {
+    let (quiet, held_app) = (&apps[0], &apps[1]);
+    for (app, class) in [(quiet, "green"), (held_app, "red")] {
         let update = get_until(&alice, &format!("apps/{app}/update"), 15, |u| {
             u["available"]["version"] == "0.2.0"
         })
@@ -1764,14 +1765,12 @@ async fn an_update_creates_the_member_it_adds_on_its_own_unless_that_member_send
     for _ in 0..3 {
         let _ = pass(&c).await;
     }
-    for app in [chatty, nested] {
-        let held = get(&alice, &format!("apps/{app}")).await.unwrap();
-        assert_eq!(held["release"]["version"], "0.1.0", "{held}");
-        assert!(
-            held["links"].is_null(),
-            "a held update created its member: {held}"
-        );
-    }
+    let held = get(&alice, &format!("apps/{held_app}")).await.unwrap();
+    assert_eq!(held["release"]["version"], "0.1.0", "{held}");
+    assert!(
+        held["links"].is_null(),
+        "a held update created its member: {held}"
+    );
 }
 
 /// The nodes of `c` wait only briefly for the record of an upgrade another one may be writing.

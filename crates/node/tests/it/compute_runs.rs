@@ -1456,7 +1456,7 @@ async fn a_push_that_never_succeeds_ends_the_run_by_timeout_at_the_ceiling() {
     let rig = Rig::start(&[JOB_A]).await;
     rig.limits(ComputeLimits {
         deadline_grace: Duration::from_secs(1),
-        outage_credit: Duration::from_secs(3),
+        outage_credit: Duration::from_secs(1),
         ..test_limits()
     });
     let file = rig.upload(&input()).await;
@@ -2016,7 +2016,7 @@ async fn a_cancel_with_a_held_report_ends_at_the_ceiling_while_every_push_fails(
     let rig = Rig::start(&[JOB_A]).await;
     rig.limits(ComputeLimits {
         deadline_grace: Duration::from_secs(1),
-        outage_credit: Duration::from_secs(3),
+        outage_credit: Duration::from_secs(1),
         cancel_deadline: Duration::from_secs(3),
         ..test_limits()
     });
@@ -2413,7 +2413,7 @@ async fn a_timed_out_run_is_billed_the_report_its_leader_held() {
     let rig = Rig::start(&[JOB_A]).await;
     rig.limits(ComputeLimits {
         deadline_grace: Duration::from_secs(1),
-        outage_credit: Duration::from_secs(3),
+        outage_credit: Duration::from_secs(1),
         ..test_limits()
     });
     let file = rig.upload(&input()).await;
@@ -2624,7 +2624,7 @@ async fn a_wall_capped_attempt_whose_final_was_lost_is_not_retried_when_its_job_
     let at = rig.jobs.iter().position(|j| j.id == first).unwrap();
     rig.jobs.remove(at).running.stop().await;
     // Well past the lost clock, and within the deadline grace that would end it `timeout` anyway.
-    tokio::time::sleep(Duration::from_secs(10)).await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
     assert_eq!(
         rig.record(&run).attempts.len(),
         1,

@@ -174,7 +174,15 @@ pub struct NodeArgs {
     #[arg(long, env = "MEROD_SNAPSHOT_SCALE_BYTES")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snapshot_scale_bytes: Option<u64>,
-    /// The node database's block cache, in MiB [default: 128]: one cache every group the
+    /// Read apps' records from the node's database, through its block cache, rather than keep
+    /// a copy of them all in memory. Nodes of one cluster may differ, and a node started with
+    /// the other value brings its rows to it. A store once started so is read by no release
+    /// before 1.0.0-rc.50.
+    #[arg(long, env = "MEROD_RECORDS_ON_DISK", num_args = 0..=1, default_missing_value = "true")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub records_on_disk: Option<bool>,
+    /// The node database's block cache, in MiB [default: 128, or with `--records-on-disk` a
+    /// quarter of the machine's memory]: one cache every group the
     /// node holds reads through (they share one database). `calimero_db_block_cache_bytes`
     /// shows its use.
     #[arg(long, env = "MEROD_BLOCK_CACHE_MIB", value_parser = clap::value_parser!(u64).range(1..))]
@@ -526,6 +534,7 @@ impl NodeArgs {
             app_read_lease: self.app_read_lease.or(base.app_read_lease),
             snapshot_every: self.snapshot_every.or(base.snapshot_every),
             snapshot_scale_bytes: self.snapshot_scale_bytes.or(base.snapshot_scale_bytes),
+            records_on_disk: self.records_on_disk.or(base.records_on_disk),
             block_cache_mib: self.block_cache_mib.or(base.block_cache_mib),
             write_buffer_mib: self.write_buffer_mib.or(base.write_buffer_mib),
             max_wal_mib: self.max_wal_mib.or(base.max_wal_mib),
@@ -593,6 +602,23 @@ pub fn raft_config(
         },
         ..base
     }
+}
+
+/// The block cache of a node that reads apps' records from disk, unless it is told one: a
+/// quarter of the memory it may use, in MiB. `None` where that is not known (not Linux).
+pub fn quarter_of_memory() -> Option<u64> {
+    let machine = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let cgroup = std::fs::read_to_string("/sys/fs/cgroup/memory.max").unwrap_or_default();
+    quarter_mib(&machine, &cgroup)
+}
+
+/// A quarter of `/proc/meminfo`'s total, or of the cgroup's `memory.max` where it is less.
+fn quarter_mib(meminfo: &str, cgroup_max: &str) -> Option<u64> {
+    let total = meminfo.lines().find_map(|l| l.strip_prefix("MemTotal:"))?;
+    let total_kib: u64 = total.trim().strip_suffix(" kB")?.trim().parse().ok()?;
+    // "max" where the cgroup sets no limit.
+    let limit_kib = (cgroup_max.trim().parse::<u64>()).map_or(u64::MAX, |bytes| bytes / 1024);
+    Some((total_kib.min(limit_kib) / 1024 / 4).max(1))
 }
 
 /// What the node's database may use (`--block-cache-mib`, `--write-buffer-mib`,
@@ -724,6 +750,29 @@ mod tests {
         assert_eq!(set.block_cache_bytes, 64 * 1024 * 1024);
         assert_eq!(set.write_buffer_bytes, 32 * 1024 * 1024);
         assert_eq!(set.max_wal_bytes, 16 * 1024 * 1024);
+    }
+
+    #[test]
+    fn a_quarter_of_memory_is_of_the_machine_or_its_cgroup() {
+        const MEMINFO: &str = "MemTotal:       16384000 kB\nMemFree:          123 kB\n";
+        assert_eq!(quarter_mib(MEMINFO, "max\n"), Some(4000));
+        assert_eq!(quarter_mib(MEMINFO, ""), Some(4000));
+        assert_eq!(quarter_mib(MEMINFO, "2147483648\n"), Some(512));
+        assert_eq!(quarter_mib("MemFree: 1 kB\n", "max"), None);
+    }
+
+    #[test]
+    fn records_on_disk_is_off_unless_the_flag_or_the_file_says_so() {
+        let given = |flags: &[&str]| {
+            let args = [&["merod"], flags].concat();
+            Flags::try_parse_from(args).unwrap().node
+        };
+        let file: NodeArgs = toml::from_str("records-on-disk = true").unwrap();
+        assert_eq!(given(&[]).records_on_disk, None);
+        assert_eq!(given(&["--records-on-disk"]).records_on_disk, Some(true));
+        assert_eq!(given(&[]).over(file.clone()).records_on_disk, Some(true));
+        let off = given(&["--records-on-disk=false"]).over(file);
+        assert_eq!(off.records_on_disk, Some(false));
     }
 
     #[derive(clap::Parser)]

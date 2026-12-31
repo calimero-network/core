@@ -18,7 +18,6 @@ import com.calimero.mero.api.models.RecoveryStartBody
 import com.calimero.mero.api.models.ViewsRequest
 import com.calimero.mero.crypto.DeviceSigner
 import com.calimero.mero.crypto.Hex
-import com.calimero.mero.crypto.fromBase64
 import com.calimero.mero.crypto.randomBytes
 import com.calimero.mero.http.MeroCallFactory
 import com.calimero.mero.http.NetworkException
@@ -67,6 +66,7 @@ import okio.Buffer
 import okio.BufferedSource
 import java.io.IOException
 import java.net.URLEncoder
+import java.nio.ByteBuffer
 import java.util.concurrent.TimeUnit
 
 /** How a [CalimeroClient] reaches and trusts a cluster (mero-js `CalimeroClientOptions`). */
@@ -669,11 +669,7 @@ class CalimeroClient(
                 } catch (e: OperatorSignatureRequired) {
                     val signer = stepUp.operator ?: throw e
                     if (binary || sent?.containsKey("operatorProof") == true) throw e
-                    val proof =
-                        buildJsonObject {
-                            put("nonce", e.nonce)
-                            put("signature", Hex.encode(signer.sign(fromBase64(e.statement))))
-                        }
+                    val proof = operatorProof(signer, e)
                     val version = e.version?.takeIf { sent?.containsKey("version") != true }
                     mapOf<String, JsonElement>("operatorProof" to proof) + listOfNotNull(version?.let { "version" to it })
                 }
@@ -701,6 +697,24 @@ class CalimeroClient(
             if (!response.isSuccessful) throw refusal(response)
             response
         }
+
+    /**
+     * The `operatorProof` for the statement [required] names. The nonce is made here and not taken
+     * from the node: it names the expiry, a day from this device's clock.
+     */
+    private suspend fun operatorProof(
+        signer: DeviceSigner,
+        required: OperatorSignatureRequired,
+    ): JsonObject {
+        val stated = listOf("cluster", "subject", "method", "args").map { required.details.string(it) ?: throw required }
+        val expires = TimeUnit.MILLISECONDS.toSeconds(System.currentTimeMillis()) + TimeUnit.DAYS.toSeconds(1)
+        val nonce = b64url(randomBytes(16) + ByteBuffer.allocate(Long.SIZE_BYTES).putLong(expires).array())
+        val message = (listOf("calimero.operator.v1") + stated + nonce).joinToString("") { "$it\u0000" }
+        return buildJsonObject {
+            put("nonce", nonce)
+            put("signature", Hex.encode(signer.sign(message.encodeToByteArray())))
+        }
+    }
 
     /** A passkey's `confirm` for a `412`'s [challenge]: `{ challengeId, assertion }`. A declined prompt is [ConfirmCancelled]. */
     private suspend fun assertionFor(

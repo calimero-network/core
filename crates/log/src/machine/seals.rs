@@ -408,7 +408,7 @@ async fn a_replica_led_elsewhere_keeps_no_file() {
     assert!(matches!(now.snapshot, SnapshotData::Pending(_)));
 
     let (at, _, file) = sm.clone().file_through(1).await.unwrap();
-    assert_eq!((at, files(dir.path())), (1, 1));
+    assert_eq!((at.unwrap().index, files(dir.path())), (1, 1));
     // A point no newer takes nothing from the reader.
     let point = sm.get_snapshot_builder().await.build_snapshot().await;
     drop(point.unwrap());

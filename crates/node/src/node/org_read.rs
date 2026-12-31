@@ -165,6 +165,16 @@ impl Node {
         self.org_fresh(org).await
     }
 
+    /// [`Node::caught_up_for`] of app `app_id`, for a peer that applied `org` up to `index`.
+    /// Tests only.
+    #[cfg(feature = "testing")]
+    pub async fn judges_app_at(&self, app_id: &str, org: &str, index: u64) -> bool {
+        let at = self
+            .tenant_group_of(org)
+            .map(|group| super::OrgIndex { group, index });
+        self.caught_up_for(app_id, None, at).await
+    }
+
     /// Whether a test told this node to read organization `org` as a node without a copy does
     /// ([`Node::read_org_remotely`]): its own copy is then never read (`Node::sys_org` reads
     /// root's mirror, as on such a node). Always false outside tests.
@@ -330,19 +340,23 @@ impl Node {
     /// An organization root names no group or voters for (deleted, or not founded yet) is held
     /// where it was.
     pub(crate) fn meant_to_hold(&self, org: &str) -> bool {
+        self.named_to_hold(org)
+            || self
+                .hosted_tenant_copy(org)
+                .is_some_and(|g| self.votes_by(&g))
+    }
+
+    /// [`Node::meant_to_hold`] by root's record alone.
+    pub(crate) fn named_to_hold(&self, org: &str) -> bool {
         let me = self.config.node_id;
-        let named = self.sys_machine(|m| {
+        self.sys_machine(|m| {
             let s = &m.state;
             let Some(group) = s.tenant_groups.get(org) else {
                 return true;
             };
             voters_of(s, *group).is_none_or(|v| v.contains(&me))
                 || m.apps_on(me).any(|a| a.org == org)
-        });
-        named
-            || self
-                .hosted_tenant_copy(org)
-                .is_some_and(|g| self.votes_by(&g))
+        })
     }
 
     /// Whether `copy` says that this node votes, until it has known no leader for `read_wait`:
@@ -516,6 +530,36 @@ impl Node {
         let answer = self.ask_org_leader_for(body, run.is_none()).await;
         let _heard = wait.ended(answer.is_some());
         answer.map(|a| (a.app, a.upgraded))
+    }
+
+    /// Whether `app_id` of organization `org` is deleted for certain: root, read fresh, names it in
+    /// no organization, and `org`'s own group, asked at its leader, holds it no more or is gone too.
+    pub async fn app_is_deleted(&self, org: &str, app_id: &str) -> bool {
+        let named = |s: &crate::system::SystemState| s.apps.records.contains_key(app_id);
+        if !self.sys_caught_up().await || self.sys(named) {
+            return false;
+        }
+        let org_is_gone = |s: &crate::system::SystemState| {
+            !s.orgs.records.contains_key(org) && !s.tenant_groups.contains_key(org)
+        };
+        if self.sys(org_is_gone) {
+            return true;
+        }
+        let here = OrgReadRequest {
+            org: org.to_owned(),
+            accounts: Vec::new(),
+            invite: None,
+            members: false,
+            app: Some(app_id.to_owned()),
+            run: None,
+        };
+        match self.org_read_here(&here).await {
+            Ok(answer) => answer.app.is_none(),
+            Err(_leads_elsewhere) => {
+                let answer = self.app_from_leader(org, app_id, None).await;
+                answer.is_some_and(|(app, _)| app.is_none())
+            }
+        }
     }
 
     /// Whether organization `org`'s invite `key` is spent (its group holds it no more), and if

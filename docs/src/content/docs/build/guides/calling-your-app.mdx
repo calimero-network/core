@@ -124,9 +124,10 @@ meroctl --node eu whoami
   a session bound to its package: see [Ship a frontend](/build/guides/frontends/).
 - **API keys** are for scripts and services. An account holder creates one
   with a passkey step-up (`meroctl account api-key create [--instance C]...
-  [--read-only] [--ttl-secs N]`, or `client.auth.apikeyCreate` in mero-js);
-  the key is shown once. `--instance` limits it to some apps and `--read-only`
-  to views.
+  [--package P [--org O]] [--read-only] [--ttl-secs N]`, or `client.auth.apikeyCreate` in mero-js);
+  the key is shown once. `--instance` limits it to some instances, `--package`
+  to one app (all its instances, and it can create more), `--org` with it to one
+  organization, and `--read-only` to views.
 - Sessions refresh themselves: a `401` on a session the client holds the
   refresh token of is refreshed once and the request sent again.
 - `421 WRONG_NODE` means the node runs a release the account's owners have

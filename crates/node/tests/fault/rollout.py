@@ -40,8 +40,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import subprocess
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -56,6 +58,7 @@ MIN_NEW_NODES = 3
 MOVE_TIMEOUT_S = 180  # one app's move: its data streams to three new replicas
 MOVE_JOBS = int(os.environ.get("ROLLOUT_MOVE_JOBS", "8"))  # apps moved at once after the first
 STEP_TIMEOUT_S = 120
+STOP_S = 20  # what the runbook gives a node to stop after SIGTERM before it is killed
 # A node that could not catch up with the cluster refuses before it acts (`require_caught_up`) and
 # asks to be tried again, as calimero-client does for a 503: meroctl's `raw` does not, so `cli` does,
 # on calimero-client's schedule (`CALL_RETRIES`: 200 ms doubling to 2 s, 6 retries, about 9 s in all).
@@ -95,6 +98,7 @@ class Fleet(Cluster):
         self.identity = ""
         #: What a case says an uploader has of the backup directory; without it, nothing.
         self.upload_state = self.workdir / "backup-upload-state.json"
+        self.move_requests = Counter()  # how often a rollout asked to move each app
         (self.workdir / "operator.key").write_text(OPERATOR_SEED)
 
     # ---- the node set
@@ -128,9 +132,6 @@ class Fleet(Cluster):
             # In the environment: an earlier release has no such flag, and passes the variable over.
             self.node_env.setdefault(i, {})["MEROD_BACKUP_UPLOAD_STATE"] = str(self.upload_state)
         super().start_node(i, wait)
-
-    def running(self):
-        return [i for i, p in self.procs.items() if p is not None and p.poll() is None]
 
     def stop(self):
         for i in list(self.procs):
@@ -221,16 +222,26 @@ class Fleet(Cluster):
             raise
 
     def retire_job(self, i):
-        self.operate("remove-node", str(i))
-        self.kill(i)
+        self.remove(i)
         self.jobs.discard(i)
-        self.removed.add(i)
 
     def remove(self, i):
         """`DELETE /ops/nodes/{i}` (meroctl follows the system leader), then the process stops."""
         self.operate("remove-node", str(i))
+        self.removed.add(i)  # nobody is sent there while it stops
+        self.shut_down(i)
+
+    def shut_down(self, i):
+        """Stop node `i` as the runbook says (operate/runbooks, "Stop or restart a node")."""
+        p = self.procs[i]
+        if p is None:
+            return
+        p.send_signal(signal.SIGTERM)
+        try:
+            p.wait(STOP_S)
+        except subprocess.TimeoutExpired:
+            print(f"    node {i} did not stop within {STOP_S} s of SIGTERM: killed", flush=True)
         self.kill(i)
-        self.removed.add(i)
 
 
 def _answers(fleet, i):
@@ -346,7 +357,7 @@ def _move_all(fleet, batch, log, jobs):
     def one(item):
         app, target = item
         log(f"rollout: move {app['app']} {app['replicas']} -> {target}")
-        _move(fleet, app["app"], target, log)
+        move(fleet, app["app"], target, log)
 
     if len(batch) == 1 or jobs <= 1:
         for item in batch:
@@ -376,12 +387,13 @@ def system_ready(fleet, nodes, members=()):
     return {"leader": s["leader"], "voters": voters, "learners": learners}
 
 
-def _move(fleet, app, target, log, attempts=3):
+def move(fleet, app, target, log, attempts=3, node=None):
     """Send the move and poll the placement, as mdma does; an unanswered or refused
-    request, or a placement that never shows it, is sent again next round."""
+    request, or a placement that never shows it, is sent again next round. Sent to `node`, if given."""
     for attempt in range(1, attempts + 1):
+        fleet.move_requests[app] += 1
         try:
-            fleet.operate("move", app, "--replicas", ",".join(map(str, target)))
+            fleet.operate("move", app, "--replicas", ",".join(map(str, target)), node=node)
         except rv2.CliError as e:
             log(f"    move {app} (attempt {attempt}) answered: {e.stderr.strip().splitlines()[0][:300]}")
         try:

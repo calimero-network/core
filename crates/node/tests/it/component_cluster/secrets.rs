@@ -746,7 +746,7 @@ async fn a_deployment_sets_a_secret_its_offers_use_and_their_apps_send_it() {
     let mut member = node
         .sys(|s| s.apps.records.get(&member_id).cloned())
         .expect("the member's record");
-    member.app_id = format!("{member_id}-carried");
+    member.app_id = "carriedAAAAAAAAAAAAAAA".to_owned();
     member.name = "notes.echo-carried".to_owned();
     member.group = 0;
     member.deployment = Some(d.clone());
@@ -1871,6 +1871,9 @@ async fn an_operator_secrets_total_stops_every_grantee_once_they_reach_it_togeth
     }
     // The instances may run on different nodes: once every node logged what it sent, each
     // reads the same total.
+    for r in c.nodes.iter().flatten() {
+        r.node.flush_secret_use().await;
+    }
     let usage = crate::harness::poll::eventually(
         crate::harness::poll::EVENTUALLY,
         "the nodes logged the total",

@@ -333,10 +333,19 @@ fn a_minute_no_pack_names_or_calls_complete_is_refused_with_the_nearest() {
         e.to_string().contains("before it is none, after it 2"),
         "{e}"
     );
-    assert_eq!(
-        plan(&b, 9).unwrap_err(),
-        Refusal::NotNamed(near(Some(4), None))
-    );
+    // Only after the last minute that can be had may a later pack still say more.
+    let quiet = "named only every 10 minutes: ask again after that, or take the nearest";
+    let e = plan(&b, 9).unwrap_err();
+    assert_eq!(e, Refusal::NotNamed(near(Some(4), None)));
+    assert!(e.to_string().contains(quiet), "{e}");
+    for near in [
+        near(Some(1), Some(4)),
+        near(None, Some(2)),
+        near(None, None),
+    ] {
+        let e = Refusal::NotNamed(near);
+        assert!(!e.to_string().contains(quiet), "{e}");
+    }
     let empty = plan(&backups(vec![], vec![]), 1).unwrap_err();
     assert_eq!((&empty, empty.code()), (&Refusal::None, "BACKUP_NOT_FOUND"));
 }

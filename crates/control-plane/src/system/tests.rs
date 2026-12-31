@@ -195,17 +195,64 @@ pub(super) fn operator_signer() -> (ed25519_dalek::SigningKey, crate::proof::Ope
     (key, public)
 }
 
+const TAKEN: u64 = 1_800_000_000; // when the operator's statements here are taken
+const DAY: u64 = crate::proof::OPERATOR_STATEMENT_SECS;
+
 /// The operator's signature over `method` on `subject` with `args`.
 pub(super) fn signed(subject: &str, method: &str, args: &serde_json::Value) -> serde_json::Value {
+    signed_until((subject, method, args), TAKEN + DAY, TAKEN)
+}
+
+/// [`signed`] with a statement that expires at `expires_at`, taken at `at`.
+fn signed_until(
+    (subject, method, args): (&str, &str, &serde_json::Value),
+    expires_at: u64,
+    at: u64,
+) -> serde_json::Value {
+    let statement = crate::proof::Statement::for_operator(subject, method, args, expires_at);
+    sign_statement(statement, at)
+}
+
+fn sign_statement(statement: crate::proof::Statement, at: u64) -> serde_json::Value {
     use ed25519_dalek::Signer;
     let (key, public) = operator_signer();
-    let statement = crate::proof::Statement::new(subject, method, args);
     let signature = key.sign(&statement.operator_message(&public.cluster));
     serde_json::to_value(crate::proof::OperatorProof {
         statement,
         signature: hex::encode(signature.to_bytes()),
+        at,
     })
     .unwrap()
+}
+
+/// Once statements expire, a signature over a nonce of any other form is refused.
+#[test]
+fn an_operator_nonce_is_base64url_of_the_length_that_names_its_expiry() {
+    use crate::proof::{verify_operator, Statement};
+    let (_, public) = operator_signer();
+    let verify = |nonce: &str, expires| {
+        let statement = Statement {
+            nonce: nonce.into(),
+            ..Statement::new("app", "__purge", &json!({}))
+        };
+        let proof = sign_statement(statement, 0);
+        verify_operator(&proof, Some(&public), expires).map(|(p, _)| p.statement.expires_at())
+    };
+    let b64 = |n: usize| calimero_identity::b64url(&vec![7; n]);
+    let expiry = u64::from_be_bytes([7; 8]);
+    assert_eq!(verify(&b64(24), true).unwrap(), Ok(expiry));
+    let padded = format!("{}=", b64(24));
+    let standard = "+".repeat(32);
+    let bad = [b64(16), b64(23), b64(25), padded, standard, String::new()];
+    for nonce in bad {
+        let _said = verify(&nonce, true).expect_err(&nonce);
+        assert!(verify(&nonce, false).is_ok(), "{nonce} below the version");
+    }
+}
+
+/// Moves `m` to the cluster version that brings `feature`.
+fn bring(m: &mut SystemMachine, feature: super::cluster_version::Feature) {
+    *m.state.cluster_version = Some(feature.since().into());
 }
 
 /// A cluster with the operator's key, alice (owner of `org`), bob (a
@@ -775,12 +822,13 @@ fn undo(app: &str) -> SystemCmd {
 /// The operator's key in tests, and its signature over a statement.
 fn operator_signed(subject: &str, method: &str, args: &serde_json::Value) -> serde_json::Value {
     use ed25519_dalek::Signer;
-    let statement = crate::proof::Statement::new(subject, method, args);
+    let statement = crate::proof::Statement::for_operator(subject, method, args, u64::MAX);
     let key = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
     let signature = key.sign(&statement.operator_message("c"));
     serde_json::to_value(crate::proof::OperatorProof {
         statement,
         signature: hex::encode(signature.to_bytes()),
+        at: 0,
     })
     .unwrap()
 }

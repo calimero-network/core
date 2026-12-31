@@ -1,13 +1,16 @@
 //! Storage writes: who may write, the per-run write and byte limits, `storage.add`, key caps.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use calimero_app_host::{
-    stored_key, HostDenied, InvocationKind, RunLimit, RunLimitKind, Status, Usage, GENERATION,
-    MAX_KEY_BYTES, MAX_RUN_BYTES, MAX_WRITES,
+    stored_key, Entries, HostCore, HostDenied, InvocationKind, ReadFault, RunLimit, RunLimitKind,
+    StateView, Status, TrapKind, Usage, GENERATION, MAX_KEY_BYTES, MAX_RUN_BYTES, MAX_WRITES,
+    STATE_UNAVAILABLE,
 };
 
-use crate::common::{base, cbor, core_for, event, inv};
+use crate::common::{base, cbor, core_for, event, inv, NoDirectory};
 
 #[test]
 fn view_writes_are_denied() {
@@ -306,4 +309,88 @@ fn added(start: Option<Vec<u8>>, delta: i64) -> Result<Vec<u8>, HostDenied> {
         .expect("under the run's limits");
     let out = host.finish(Status::Ok, Vec::new(), Usage::default());
     Ok(out.diff[0].value.clone().unwrap())
+}
+
+/// State on a disk: a read from memory alone finds nothing there, and `broken` answers no read.
+struct OnDisk {
+    broken: bool,
+    held: BTreeMap<Vec<u8>, Vec<u8>>,
+}
+
+impl OnDisk {
+    fn fault(&self, cached: bool) -> Result<(), ReadFault> {
+        match (cached, self.broken) {
+            (true, _) => Err(ReadFault::NotCached),
+            (false, true) => Err(ReadFault::Failed),
+            (false, false) => Ok(()),
+        }
+    }
+}
+
+impl StateView for OnDisk {
+    fn get(&self, key: &[u8], cached: bool) -> Result<Option<Vec<u8>>, ReadFault> {
+        self.fault(cached)?;
+        StateView::get(&self.held, key, cached)
+    }
+
+    fn range<'s>(&'s self, start: &[u8], end: &[u8], reverse: bool, cached: bool) -> Entries<'s> {
+        let entries = StateView::range(&self.held, start, end, reverse, cached);
+        // The fault meets the scan after its first entry.
+        Box::new(entries.enumerate().map(move |(i, entry)| {
+            if i > 0 {
+                self.fault(cached)?;
+            }
+            entry
+        }))
+    }
+}
+
+fn on_disk(broken: bool) -> HostCore {
+    let held = base(&[(b"a", &cbor(1)), (b"b", &cbor(2))]);
+    let state = Arc::new(OnDisk { broken, held });
+    let inv = inv(InvocationKind::Call);
+    HostCore::new("app", state, 0, inv, Arc::new(NoDirectory)).unwrap()
+}
+
+type Read = fn(&mut HostCore) -> Result<(), HostDenied>;
+
+const READS: [Read; 3] = [
+    |h| h.storage_get(b"a").map(drop),
+    |h| h.storage_add(b"a", 1).map(drop),
+    |h| {
+        let cursor = h.range_open(b"", b"", false)?;
+        h.range_next(cursor, 10).map(drop)
+    },
+];
+
+/// A read the state cannot answer ends the run, whatever the guest makes of it: read as an
+/// absent key, it would let the run write from a state that never was.
+#[test]
+fn a_read_that_fails_ends_the_run_as_unavailable() {
+    for read in READS {
+        let mut host = on_disk(true);
+        assert_eq!(
+            read(&mut host),
+            Err(HostDenied(STATE_UNAVAILABLE.to_owned()))
+        );
+        let out = host.finish(Status::Ok, Vec::new(), Usage::default());
+        assert!(
+            matches!(&out.status, Status::Trap { kind: TrapKind::Unavailable, detail }
+                if detail == STATE_UNAVAILABLE),
+            "{:?}",
+            out.status
+        );
+    }
+}
+
+/// An attempt, which runs on an async worker, never waits for the disk: it ends, and the run
+/// made in full reads the same key.
+#[test]
+fn an_attempt_leaves_a_read_from_the_disk_to_the_full_run() {
+    for read in READS {
+        let mut attempt = on_disk(false).with_attempt(Instant::now() + Duration::from_secs(60));
+        let over = read(&mut attempt).unwrap_err();
+        assert_ne!(over.0, STATE_UNAVAILABLE);
+        assert_eq!(read(&mut on_disk(false)), Ok(()));
+    }
 }

@@ -1,11 +1,13 @@
 //! Three engines in one process, wired by an in-memory transport.
 
 #![allow(
+    clippy::disallowed_methods,
     clippy::unwrap_used,
     reason = "a test's panic is its report; clippy.toml exempts #[test] fns, not their helpers"
 )]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -199,6 +201,7 @@ fn config() -> Config {
         snapshot_scale_bytes: None,
         log_budget: SMALL_LOG,
         memory: Default::default(),
+        ordered_tags: &[],
     }
 }
 
@@ -403,6 +406,46 @@ async fn strong_read_needs_the_leader() {
         c.groups[follower].read_strong(|m, _| m.map.len()).await,
         Err(WriteError::NotLeader { .. })
     ));
+}
+
+/// A strong read under way as its leader grants another node's vote waits for who wins.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_strong_read_whose_leader_stands_down_waits_for_the_winner() {
+    let c = cluster(3).await;
+    for _ in 0..5 {
+        let lead = leader(&c).await;
+        let last = put(&c, "k", "v").await;
+        let g = &c.groups[&lead];
+        let others = || c.groups.values().filter(|g| g.node_id() != lead);
+        let elect = |on| others().for_each(|g| g.raft().runtime_config().elect(on));
+        wait_for("the others have the write", || {
+            others().all(|g| g.applied() >= last)
+        })
+        .await;
+        // Its lease runs out, and nobody else stands yet.
+        elect(false);
+        c.net
+            .mute
+            .lock()
+            .unwrap()
+            .extend(others().map(|g| g.node_id()));
+        tokio::time::sleep(Duration::from_millis(config().election_max_ms + 100)).await;
+
+        let m = g.metrics();
+        let candidate = openraft::Vote::new(m.current_term + 1, others().next().unwrap().node_id());
+        let vote = openraft::raft::VoteRequest::new(candidate, m.last_applied);
+        let engine = Arc::clone(&c.net.engines.read().unwrap()[&lead]);
+        let stands_down = async {
+            let _granted = engine.handle_rpc(1, RpcRequest::Vote(vote)).await;
+            c.net.mute.lock().unwrap().clear();
+            elect(true);
+        };
+        let (read, ()) = tokio::join!(biased; g.read_strong(|_, _| ()), stands_down);
+        assert!(
+            !matches!(read, Err(WriteError::NotLeader { leader: None })),
+            "it did not wait"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1530,6 +1573,75 @@ async fn a_row_a_replica_cannot_read_stops_it_rather_than_applying_differently()
     );
 }
 
+/// A machine whose `restore`, a step of the group's open, waits for `go`.
+struct SlowToOpen {
+    open: Arc<AtomicUsize>,
+    most: Arc<AtomicUsize>,
+    go: Arc<AtomicBool>,
+}
+
+impl Machine for SlowToOpen {
+    fn apply(&mut self, _index: u64, _command: &[u8], _state: &mut StateTx<'_>) -> Vec<u8> {
+        Vec::new()
+    }
+
+    fn restore(&mut self, _data: &[u8]) -> eyre::Result<()> {
+        let open = self.open.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        self.most
+            .fetch_max(open, std::sync::atomic::Ordering::SeqCst);
+        while !self.go.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.open.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+struct Released(Arc<AtomicBool>);
+
+impl Drop for Released {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// An open whose caller went away still runs, and may write rows: neither another open of the
+/// group nor its removal runs beside it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_abandoned_open_ends_before_the_group_is_opened_or_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let wire = Arc::new(Wire(Arc::new(Net::default()), 1));
+    let engine = Engine::open(1, dir.path(), &KEY, wire, config()).unwrap();
+    let (open, most, go) = (Arc::default(), Arc::default(), Arc::default());
+    let machine = || SlowToOpen {
+        open: Arc::clone(&open),
+        most: Arc::clone(&most),
+        go: Arc::clone(&go),
+    };
+    // A failure lets the opens end too: the runtime waits for them.
+    let _ends = Released(Arc::clone(&go));
+    let soon = Duration::from_millis(200);
+    for _ in 0..2 {
+        let abandoned = tokio::time::timeout(soon, engine.start_group(1, machine())).await;
+        assert!(abandoned.is_err());
+    }
+    assert_eq!(
+        most.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "two opens at once"
+    );
+    let removal = tokio::time::timeout(soon, engine.remove_group(1)).await;
+    assert!(removal.is_err(), "removed under an open");
+
+    go.store(true, std::sync::atomic::Ordering::SeqCst);
+    let both = tokio::join!(
+        engine.start_group(1, machine()),
+        engine.start_group(1, machine())
+    );
+    assert!(both.0.is_ok() != both.1.is_ok(), "one of two starts runs");
+    assert_eq!(most.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
 /// A stopped node's stored commit index (group 1).
 fn commit_record(dir: &tempfile::TempDir) -> Option<LogId> {
     let db = Db::open(dir.path(), &KEY).unwrap();
@@ -2250,6 +2362,69 @@ async fn replicas_that_applied_the_same_entries_hold_the_same_digest() {
     drop(g4);
 }
 
+/// Replicas that lay their rows out differently hold the same state and digest: a new node
+/// filled by a snapshot of the other layout, and one that starts again with the other layout.
+async fn a_new_layout_joins(old: &'static [u8], new: &'static [u8]) {
+    let mut c = DiskCluster::with(
+        3,
+        &[],
+        Config {
+            ordered_tags: old,
+            ..config()
+        },
+    )
+    .await;
+    let mut last = 0;
+    for i in 0..40 {
+        last = c.put(&format!("k{}", i % 7), &i.to_string()).await;
+    }
+    let _all = digests_at(&c, last).await;
+    // The log node 4 could replay instead is purged.
+    for g in c.groups.values() {
+        g.snapshot_through(last, Duration::from_secs(10))
+            .await
+            .unwrap();
+        g.purge_log_through(last, Duration::from_secs(10))
+            .await
+            .unwrap();
+    }
+    c.config.ordered_tags = new;
+    let _g = c.start_node(4, tempfile::tempdir().unwrap()).await;
+    c.groups[&c.leader().await]
+        .add_learner(4, "node-4".into(), calimero_log::testing::soon())
+        .await
+        .unwrap();
+    last = c.put("after", "join").await;
+    let _all = digests_at(&c, last).await;
+    let applied = c.applies[&4].lock().unwrap().clone();
+    assert!(applied.len() <= 1, "node 4 came by snapshot: {applied:?}");
+
+    let _g = c.restart(1).await;
+    last = c.put("k1", "last").await;
+    let all = digests_at(&c, last).await;
+    for (id, d) in &all {
+        assert!(
+            matches!(all[&2].compare(d), Comparison::Agree { index } if index >= last - 1),
+            "node {id}: {:?}",
+            all[&2].compare(d)
+        );
+        for (key, value) in [("k1", "last"), ("k6", "34"), ("after", "join")] {
+            let held = c.groups[id].read_local(|m, _| m.get(key));
+            assert_eq!(held.as_deref(), Some(value), "node {id}: {key}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_with_ordered_rows_joins_replicas_with_hidden_ones() {
+    a_new_layout_joins(&[], b"k").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_with_hidden_rows_joins_replicas_with_ordered_ones() {
+    a_new_layout_joins(b"k", &[]).await;
+}
+
 /// A replica that applies an entry differently from the others (as one that
 /// misread a row, or skipped an entry, would) holds another digest from that
 /// entry on, and comparing tells it apart; the replicas that agree still agree.
@@ -2598,7 +2773,7 @@ async fn the_engine_drives_snapshots_when_the_cadence_is_size_aware() {
         put(format!("k{i}"), &value).await;
     }
     let first = group.sealed_snapshot(Duration::from_secs(10));
-    let (first, ..) = first.await.unwrap();
+    let first = first.await.unwrap().0.unwrap().index;
     for i in 0..30 {
         put("n".to_owned(), &i.to_string()).await;
     }
@@ -2648,7 +2823,11 @@ async fn every_replica_cuts_its_log_when_the_cadence_is_size_aware() {
         let _index = put(&c, "k", &format!("{i}{value}")).await;
     }
     for (id, engine) in &engines {
-        let cut = || c.groups[id].metrics().purged.is_some();
+        // The first cut may come before the last entries.
+        let cut = || {
+            let left = engine.log_bytes(1).unwrap().unwrap();
+            c.groups[id].metrics().purged.is_some() && left <= SMALL_LOG.min
+        };
         for _ in 0..80 {
             if cut() {
                 break;
@@ -3849,7 +4028,8 @@ mod snapshot_leases {
             let late = late.unwrap_err().to_string();
             assert!(late.contains("not sealed within"), "{late}");
             release_build(&c.dir(*id), 1);
-            let (at, _, file) = g.sealed_snapshot(Duration::from_secs(10)).await.unwrap();
+            let (last_in, _, file) = g.sealed_snapshot(Duration::from_secs(10)).await.unwrap();
+            let at = last_in.unwrap().index;
             assert!(at >= last && file.exists(), "node {id}: {at}");
             wait_for("openraft to know of it", || {
                 g.metrics().snapshot.is_some_and(|l| l.index >= at)
@@ -3874,11 +4054,11 @@ mod snapshot_leases {
         let first = c.put("k", "old").await;
         let g = &c.groups[&c.leader().await];
         let old = g.sealed_snapshot(Duration::from_secs(10)).await.unwrap();
-        assert_eq!(old.0, first);
+        assert_eq!(old.0.unwrap().index, first);
         let last = c.put("k", "new").await;
         g.lag_applied(first);
         let sealed = g.sealed_snapshot(Duration::from_secs(10)).await.unwrap();
-        assert_eq!(sealed.0, last);
+        assert_eq!(sealed.0.unwrap().index, last);
     }
 
     /// openraft cannot be told of the file: it is handed out all the same.
@@ -3890,7 +4070,8 @@ mod snapshot_leases {
         let g = &c.groups[&follower];
         assert!(g.wait_applied(last, Duration::from_secs(5)).await);
         g.raft().shutdown().await.unwrap();
-        let (at, _, file) = g.sealed_snapshot(Duration::from_secs(10)).await.unwrap();
+        let (last_in, _, file) = g.sealed_snapshot(Duration::from_secs(10)).await.unwrap();
+        let at = last_in.unwrap().index;
         assert!(at >= last && file.exists());
     }
 
@@ -4311,22 +4492,55 @@ async fn a_leader_voted_down_holds_no_proposals_for_an_undecided_voter_change() 
     let e = written(within(300)).await.unwrap_err();
     assert!(e.to_string().contains(locked), "{e}");
 
+    vote_down(&c, lid, others.clone().next().unwrap()).await;
+    let e = written(within(1_000)).await.unwrap_err();
+    assert!(!e.to_string().contains(locked), "{e}");
+}
+
+/// Leader `lid` hears another voter's later vote.
+async fn vote_down(c: &Cluster, lid: NodeId, by: NodeId) {
+    let g = &c.groups[&lid];
     let raft = g.raft();
     let last = raft.with_raft_state(|st| st.log_ids.last().cloned());
     let last = last.await.unwrap();
-    let candidate = openraft::Vote::new(1_000, others.clone().next().unwrap());
+    let candidate = openraft::Vote::new(1_000, by);
     let engine = c.net.engines.read().unwrap()[&lid].clone();
     for _ in 0..50 {
         let vote = openraft::raft::VoteRequest::new(candidate, last);
         let _answer = engine.handle_rpc(1, RpcRequest::Vote(vote)).await;
         if !g.status().is_leader {
-            break;
+            return;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(!g.status().is_leader, "it still leads");
-    let e = written(within(1_000)).await.unwrap_err();
-    assert!(!e.to_string().contains(locked), "{e}");
+    panic!("it still leads");
+}
+
+/// A voter change whose leader is voted down is answered then, as one that may still commit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_voter_change_is_answered_once_its_leader_is_voted_down() {
+    let c = cluster(3).await;
+    let _first = put(&c, "a", "1").await;
+    let lid = leader(&c).await;
+    let g = Arc::clone(&c.groups[&lid]);
+    let others: Vec<NodeId> = c.groups.keys().copied().filter(|id| *id != lid).collect();
+    c.net.down.lock().unwrap().extend(&others);
+    let last = g.status().last_log;
+    let until = tokio::time::Instant::now() + Duration::from_secs(10);
+    let changing = Arc::clone(&g);
+    let change = tokio::spawn(async move { changing.change_voters([lid].into(), until).await });
+    while g.status().last_log == last {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    vote_down(&c, lid, others[0]).await;
+    let deposed = tokio::time::Instant::now();
+    let changed = change.await.unwrap();
+    let took = deposed.elapsed();
+    assert!(
+        matches!(changed, Err(WriteError::Unavailable(_))),
+        "{changed:?} after {took:?}"
+    );
+    assert!(took < Duration::from_secs(2), "{took:?}");
 }
 
 /// A follower whose install of a snapshot takes longer than its leader waits for one answer.
@@ -5027,7 +5241,7 @@ mod held_logs {
         assert_eq!((g.applied(), g.since_applied()), (last, None));
         let began = std::time::Instant::now();
         let sealed = g.sealed_snapshot_at_digest(Duration::from_secs(10), quiet);
-        assert_eq!(sealed.await.unwrap().0, last);
+        assert_eq!(sealed.await.unwrap().0.unwrap().index, last);
         assert!(began.elapsed() < quiet, "{:?}", began.elapsed());
     }
 

@@ -89,8 +89,8 @@ def sync_detailed(
     node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the
     leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and
     `stateBytes` (what its state's rows take here) and `backup` (its newest backup, while this node
-    backs it up). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's
-    entries per second; `after` is a group id.
+    backs it up; a session group has none). Ids and counts only, as this node sees them now. Two reads'
+    `applied` give a group's entries per second; `after` is a group id.
 
     **Who:** the ops token.
 
@@ -130,8 +130,8 @@ def sync(
     node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the
     leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and
     `stateBytes` (what its state's rows take here) and `backup` (its newest backup, while this node
-    backs it up). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's
-    entries per second; `after` is a group id.
+    backs it up; a session group has none). Ids and counts only, as this node sees them now. Two reads'
+    `applied` give a group's entries per second; `after` is a group id.
 
     **Who:** the ops token.
 
@@ -166,8 +166,8 @@ async def asyncio_detailed(
     node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the
     leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and
     `stateBytes` (what its state's rows take here) and `backup` (its newest backup, while this node
-    backs it up). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's
-    entries per second; `after` is a group id.
+    backs it up; a session group has none). Ids and counts only, as this node sees them now. Two reads'
+    `applied` give a group's entries per second; `after` is a group id.
 
     **Who:** the ops token.
 
@@ -205,8 +205,8 @@ async def asyncio(
     node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the
     leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and
     `stateBytes` (what its state's rows take here) and `backup` (its newest backup, while this node
-    backs it up). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's
-    entries per second; `after` is a group id.
+    backs it up; a session group has none). Ids and counts only, as this node sees them now. Two reads'
+    `applied` give a group's entries per second; `after` is a group id.
 
     **Who:** the ops token.
 

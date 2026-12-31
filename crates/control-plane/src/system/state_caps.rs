@@ -2,10 +2,12 @@
 //! per organization, and the metadata bytes of an organization and of the organizations an
 //! account owns. Every node holds the system state in memory and writes all of it into each
 //! snapshot, so each bound is a quota checked at apply and before a write is proposed. A package's record is
-//! bounded too, only before its install or handover is proposed.
+//! bounded too, only before its install or handover is proposed, and so are the publisher keys an
+//! organization, an account and the cluster bind, only before a binding is proposed.
 //!
 //! Spec: [Limits](https://calimero-network.github.io/core/protocol/limits/#quotas)
 
+use std::collections::BTreeMap;
 use std::io::Write;
 
 use serde_json::Value;
@@ -28,6 +30,14 @@ pub const MAX_METADATA_BYTES_PER_ACCOUNT: u64 = 2 * 1024 * 1024;
 /// for what a handover of its signing key adds.
 pub const MAX_PACKAGE_RECORD_BYTES: u64 = 768 * 1024;
 
+/// Publisher keys one organization binds.
+pub const MAX_PUBLISHER_KEYS_PER_ORG: usize = 32;
+/// Publisher keys the organizations one account owns bind, summed.
+pub const MAX_PUBLISHER_KEYS_PER_ACCOUNT: usize = 64;
+/// Publisher keys the cluster knows: the bound ones, and those whose generation it keeps after
+/// their organization was deleted.
+pub const MAX_PUBLISHER_KEYS: usize = 8_192;
+
 /// Where a metadata write lands in its organization.
 #[derive(Clone, Copy, Debug)]
 pub enum MetadataSlot<'a> {
@@ -39,10 +49,12 @@ pub enum MetadataSlot<'a> {
 impl SystemState {
     /// The bounds `cmd` would cross, judged before it is proposed: a new team past
     /// `maxTeamsPerOrg`, metadata past `maxMetadataBytesPerOrg` or `maxMetadataBytesPerAccount`,
-    /// or a package's record too large for one log entry. Every other command passes.
+    /// a package's record too large for one log entry, or a publisher key past the number that
+    /// may be bound. Every other command passes.
     ///
     /// # Errors
-    /// `429 QUOTA_EXCEEDED`: apply would refuse it too, but for a package's record.
+    /// `429 QUOTA_EXCEEDED`: apply would refuse it too, but for a package's record and a
+    /// publisher key.
     pub fn check_state_caps(&self, cmd: &SystemCmd) -> Result<(), Rejection> {
         match cmd {
             SystemCmd::CreateTeam { org, .. } => self.check_new_team(org),
@@ -67,6 +79,9 @@ impl SystemState {
                 release,
             } => self.check_package_record(package, signer_id, release),
             SystemCmd::HandOverPackage { package, to, .. } => self.check_handover(package, to),
+            SystemCmd::BindPublisher { signer_id, org, .. } => {
+                self.check_publisher_key(signer_id, org)
+            }
             _ => Ok(()),
         }
     }
@@ -132,6 +147,49 @@ impl SystemState {
             return Err(Rejection::quota(
                 "releases of this package after a handover: uninstall one no app runs",
             ));
+        }
+        Ok(())
+    }
+
+    /// `signer` bound to `org` keeps the keys of the organization, of its owner's organizations
+    /// and of the cluster within their bounds. A key the organization already binds passes, and
+    /// one the cluster knows does not count again toward [`MAX_PUBLISHER_KEYS`]. Apply does not
+    /// judge it.
+    fn check_publisher_key(&self, signer: &str, org: &str) -> Result<(), Rejection> {
+        let (bound, unbound) = (&self.packages.publishers, &self.packages.unbound_publishers);
+        let held = bound.get(signer);
+        if held.is_some_and(|b| b.org == org) {
+            return Ok(());
+        }
+        let mut keys: BTreeMap<&str, usize> = BTreeMap::new();
+        for binding in bound.values() {
+            *keys.entry(&binding.org).or_default() += 1;
+        }
+        if keys
+            .get(org)
+            .is_some_and(|n| *n >= MAX_PUBLISHER_KEYS_PER_ORG)
+        {
+            return Err(Rejection::quota("publisher keys in this organization"));
+        }
+        if let Some(owner) = self.orgs.records.get(org).and_then(owner_of) {
+            let owns = |org: &str| {
+                let organization = self.orgs.records.get(org);
+                organization.is_some_and(|o| o.role(owner) == Some(OrgRole::Owner))
+            };
+            let owned: usize = keys
+                .iter()
+                .filter(|(org, _)| owns(org))
+                .map(|(_, n)| n)
+                .sum();
+            if owned >= MAX_PUBLISHER_KEYS_PER_ACCOUNT {
+                return Err(Rejection::quota(
+                    "publisher keys in the organizations its owner owns",
+                ));
+            }
+        }
+        let known = held.is_some() || unbound.contains_key(signer);
+        if !known && bound.len() + unbound.len() >= MAX_PUBLISHER_KEYS {
+            return Err(Rejection::quota("publisher keys on this cluster"));
         }
         Ok(())
     }
@@ -260,7 +318,7 @@ mod tests {
     use serde_json::json;
 
     use super::super::orgs::new_org;
-    use super::super::{tenant_sync, RejectionKind, SystemMachine};
+    use super::super::{tenant_sync, PublisherBinding, RejectionKind, SystemMachine};
     use super::*;
     use crate::types::TeamJoin;
 
@@ -531,6 +589,83 @@ mod tests {
         assert_eq!(large.len(), 1);
         assert_eq!(large[0].package, Some("p"));
         assert!(syncs.len() > 1, "the cluster's records are sent");
+    }
+
+    fn key(n: usize) -> String {
+        format!("did:key:z6Mk{n:0>44}")
+    }
+
+    /// Whether key `n` may be bound to `org`.
+    fn binds(s: &SystemState, n: usize, org: &str) -> bool {
+        let judged = s.check_state_caps(&SystemCmd::BindPublisher {
+            signer_id: key(n),
+            org: org.into(),
+            cluster: "c".into(),
+            proof: crate::system::PublisherProof {
+                public_key: String::new(),
+                signature: String::new(),
+            },
+            actor: "alice".into(),
+            consent: Value::Null,
+            standing: None,
+        });
+        let refused = judged.map_err(|e| e.kind());
+        assert!(matches!(
+            refused,
+            Ok(()) | Err(RejectionKind::QuotaExceeded)
+        ));
+        refused.is_ok()
+    }
+
+    fn bound_to(s: &mut SystemState, keys: std::ops::Range<usize>, org: &str) {
+        for n in keys {
+            let binding = PublisherBinding {
+                org: org.into(),
+                generation: 1,
+            };
+            let _new = s.packages.publishers.insert(key(n), binding);
+        }
+    }
+
+    /// The number of publisher keys an organization binds is bounded, and so is the number its
+    /// owner's organizations bind; another account's organization has bounds of its own.
+    #[test]
+    fn publisher_keys_are_bounded_per_organization_and_account() {
+        let mut s = machine().state;
+        for (id, owner) in [("org3", "alice"), ("other", "bob")] {
+            let o = new_org(id.into(), id.into(), owner.into(), None);
+            let _prev = s.orgs.records.insert(id.into(), o);
+        }
+        bound_to(&mut s, 0..MAX_PUBLISHER_KEYS_PER_ORG - 1, "org");
+        assert!(binds(&s, 1_000, "org"));
+        bound_to(&mut s, 0..MAX_PUBLISHER_KEYS_PER_ORG, "org");
+        assert!(!binds(&s, 1_000, "org"));
+        assert!(binds(&s, 0, "org"), "a key it binds is bound again");
+
+        assert!(binds(&s, 1_000, "org2"));
+        let rest = MAX_PUBLISHER_KEYS_PER_ORG..MAX_PUBLISHER_KEYS_PER_ACCOUNT;
+        bound_to(&mut s, rest, "org2");
+        assert!(!binds(&s, 1_000, "org3"));
+        assert!(binds(&s, 1_000, "other"));
+    }
+
+    /// The number of publisher keys a cluster knows is bounded, the unbound ones included; one
+    /// it knows is bound again, also past the bound.
+    #[test]
+    fn publisher_keys_are_bounded_on_the_cluster() {
+        let mut s = machine().state;
+        for n in 1..MAX_PUBLISHER_KEYS - 1 {
+            let _new = s.packages.unbound_publishers.insert(key(n), 1);
+        }
+        bound_to(&mut s, 0..1, "org2");
+        assert!(binds(&s, 20_000, "org"));
+        let _new = s.packages.unbound_publishers.insert(key(20_001), 1);
+        assert!(!binds(&s, 20_000, "org"));
+        assert!(binds(&s, 1, "org"));
+
+        let _new = s.packages.unbound_publishers.insert(key(20_002), 1);
+        assert!(!binds(&s, 20_000, "org"));
+        assert!(binds(&s, 1, "org"));
     }
 
     #[test]

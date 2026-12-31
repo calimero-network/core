@@ -30,11 +30,14 @@ use tokio::sync::watch;
 
 use crate::digest::{DigestAt, Installed, Recorded, StateDigest, DIGEST_EVERY, INSTALLED_META};
 use crate::leases::{SnapshotLease, SEAL_RESERVE_BYTES};
+use crate::records::{Count, CountAt, COUNT_META};
 use crate::sizes::{
     row_bytes, settle_state, stage_state_bytes, StateBytesAt, Tally, STATE_BYTES_META,
 };
+use crate::steady_file::SteadyFile;
 use crate::store::{
     load_generation, off_workers, wait_off_workers, Column, Db, GroupState, StateTx, Transaction,
+    GENERATION_META,
 };
 use crate::types::{
     Bytes, Entry, GroupId, LogId, SnapshotMeta, StorageError, StoredMembership, TypeConfig,
@@ -311,11 +314,26 @@ fn load_installed(
 fn totals_of_rows(db: &Db, group: GroupId, generation: u32) -> eyre::Result<(StateDigest, u64)> {
     let (mut d, mut bytes) = (StateDigest::default(), 0);
     db.scan_state(group, generation, &[], |k, v| {
-        d = d.plus(StateDigest::of_row(k, v));
-        bytes += row_bytes(k, v);
+        let (k, v) = db.portable(group, k, v);
+        d = d.plus(StateDigest::of_row(&k, &v));
+        bytes += row_bytes(&k, &v);
         Ok(true)
     })?;
     Ok((d, bytes))
+}
+
+/// Stage how many ordered rows a state holds at `index`; a node that orders none keeps no count.
+fn stage_count(
+    db: &Db,
+    tx: &mut Transaction,
+    group: GroupId,
+    index: u64,
+    count: Count,
+) -> eyre::Result<()> {
+    if db.ordered_tags.is_empty() {
+        return Ok(());
+    }
+    db.stage_meta(tx, group, COUNT_META, &CountAt { index, count })
 }
 
 /// The state row an in-memory machine's checkpoint lives in (and so where a
@@ -417,7 +435,7 @@ struct FrameWriter<'a> {
     frames: &'a crate::store::Sealer,
     group: GroupId,
     id: String,
-    out: BufWriter<std::fs::File>,
+    out: BufWriter<SteadyFile>,
     buf: Vec<u8>,
     rows: u32,
     n: u64,
@@ -621,6 +639,14 @@ fn load<M: Machine>(db: &Db, state: &GroupState, st: &mut Applied<M>) -> eyre::R
     st.recorded.clear();
     let (group, index) = (state.group(), st.applied_index());
     let generation = state.generation.load(Ordering::Acquire);
+    if !db.ordered_tags.is_empty() {
+        let kept = db.get_meta::<CountAt>(group, COUNT_META)?;
+        let count = match kept.filter(|k| k.index == index) {
+            Some(k) => k.count,
+            None => db.count_records(group, generation)?,
+        };
+        state.flags.set_records(count);
+    }
     let kept = db.size_row::<StateBytesAt>(group, STATE_BYTES_META)?;
     let mut bytes = kept.filter(|k| k.index == index).map(|k| k.bytes);
     if M::IN_MEMORY {
@@ -732,6 +758,7 @@ impl<M: Machine> StateMachine<M> {
         let generation = load_generation(&db, group)?;
         // A crash mid-install leaves rows of a generation never switched to.
         db.drop_other_generations(group, generation)?;
+        db.settle_records(group, generation)?;
         let state = GroupState::new(Arc::clone(&db), group, generation);
         machine.attach(state.clone());
         let mut applied = Applied {
@@ -831,6 +858,7 @@ impl<M: Machine> StateMachine<M> {
         }
         let digest = st.digest.plus(tx.digest_delta());
         let size = st.size.plus(tx.size_change()).checked("state", &self.state);
+        let records = tx.records();
         // The batch's writes and the index they bring the state to land
         // together; readers, held off by the lock, see neither until then.
         let mut batch = Transaction::default();
@@ -838,6 +866,7 @@ impl<M: Machine> StateMachine<M> {
         (tx.into_batch(&mut batch)).map_err(|e| not_applied(unreadable, e.to_string()))?;
         if !M::IN_MEMORY && last > 0 {
             stage_state_bytes(&self.db, &mut batch, self.group, last, size).map_err(io)?;
+            stage_count(&self.db, &mut batch, self.group, last, records).map_err(io)?;
             self.db
                 .stage_meta(
                     &mut batch,
@@ -870,6 +899,7 @@ impl<M: Machine> StateMachine<M> {
         if !self.db.losing_unsynced(self.group) {
             self.db.commit(&batch, false).map_err(io)?;
         }
+        self.state.flags.set_records(records);
         st.machine.committed();
         if !M::IN_MEMORY {
             st.digest = digest;
@@ -972,7 +1002,7 @@ impl<M: Machine> StateMachine<M> {
         let generation = self.state.generation.load(Ordering::Acquire);
         let mut record = self.stand(&st, generation)?;
         let file = self.db.leases.create(self.snapshot_path(&record.file));
-        let mut out = BufWriter::new(std::fs::File::create(&file)?);
+        let mut out = BufWriter::new(SteadyFile::create(&file)?);
         out.write_all(&first_line())?;
         let mut w = FrameWriter {
             frames: &self.db.snapshot_sealer,
@@ -986,16 +1016,17 @@ impl<M: Machine> StateMachine<M> {
         let prefix = crate::store::state_prefix(self.group, generation);
         let (then, mut bytes) = (st.size, 0);
         let mut guard = Some(st);
-        self.db.scan_pinned(Column::State, &prefix, |k, v| {
+        self.db.scan_uncached(Column::State, &prefix, |k, v| {
             // The view is open: let applies continue.
             drop(guard.take());
             let Some(key) = k.strip_prefix(prefix.as_slice()) else {
                 return Ok(false);
             };
-            // Stored as it is; sealed in the file, which may leave this disk.
-            let sealed = self.db.seal_state(self.group, key, v)?;
-            w.row(key, &sealed)?;
-            bytes += row_bytes(key, v);
+            // In the shape every node reads; sealed in the file, which may leave this disk.
+            let (key, v) = self.db.portable(self.group, key, v);
+            let sealed = self.db.seal_state(self.group, &key, &v)?;
+            w.row(&key, &sealed)?;
+            bytes += row_bytes(&key, &v);
             Ok(true)
         })?;
         drop(guard);
@@ -1120,25 +1151,24 @@ impl<M: Machine> StateMachine<M> {
         }
     }
 
-    /// A file of the group's state at `index` or later, sealed now unless there is one: its
-    /// index, id and lease.
+    /// A file of the group's state at `index` or later, sealed now unless there is one: the
+    /// state's last entry, the file's id and its lease.
     pub(crate) async fn file_through(
         mut self,
         index: u64,
-    ) -> eyre::Result<(u64, String, SnapshotLease)> {
+    ) -> eyre::Result<(Option<LogId>, String, SnapshotLease)> {
         let turn = Arc::clone(&self.state.flags.sealing).lock_owned().await;
         tokio::task::spawn_blocking(move || {
             let _turn = turn;
             let there = current_snapshot_file(&self.db, self.group)?;
-            if let Some(there) = there.filter(|(at, ..)| *at >= index) {
+            if let Some(there) = there.filter(|(last, ..)| last.map_or(0, |l| l.index) >= index) {
                 return Ok(there);
             }
             let built = self.build()?;
             let SnapshotData::File(file) = built.snapshot else {
                 eyre::bail!("group {}: a sealed snapshot has no file", self.group);
             };
-            let at = built.meta.last_log_id.map_or(0, |l| l.index);
-            Ok((at, file.id, file.path))
+            Ok((built.meta.last_log_id, file.id, file.path))
         })
         .await?
     }
@@ -1212,11 +1242,11 @@ impl<M: Machine> StateMachine<M> {
         st: &mut Applied<M>,
         next: u32,
         meta: &SnapshotMeta,
-        (digest, bytes): (StateDigest, u64),
+        (digest, bytes, count): (StateDigest, u64, Count),
     ) -> eyre::Result<()> {
         let (db, group) = (&self.db, self.group);
         let mut switch = Transaction::default();
-        db.stage_meta(&mut switch, group, "generation", &next)?;
+        db.stage_meta(&mut switch, group, GENERATION_META, &next)?;
         db.stage_meta(
             &mut switch,
             group,
@@ -1238,8 +1268,10 @@ impl<M: Machine> StateMachine<M> {
         }
         let size = st.size.reset(bytes);
         stage_state_bytes(db, &mut switch, group, at.index, size)?;
+        stage_count(db, &mut switch, group, at.index, count)?;
         db.commit(&switch, true)?;
         self.state.generation.store(next, Ordering::Release);
+        self.state.flags.set_records(count);
         st.size = size;
         // A state that came by snapshot, not by the entries recorded before.
         st.recorded.clear();
@@ -1277,11 +1309,12 @@ impl<M: Machine> StateMachine<M> {
         let db = Arc::clone(&self.db);
         let file = std::fs::File::open(&path)?;
         let (mut digest, mut bytes) = (StateDigest::default(), 0);
+        let mut count = Count::default();
         let read = read_frames(&db.snapshot_sealer, group, &id, file, |key, sealed| {
             let plain = db.open_state(group, key, sealed)?;
             digest = digest.plus(StateDigest::of_row(key, &plain));
             bytes += row_bytes(key, &plain);
-            db.stage_state(&mut batch, group, next, key, Some(&plain))?;
+            db.stage_portable(&mut batch, (group, next), key, &plain, &mut count)?;
             pending += key.len() + plain.len();
             if pending >= INSTALL_BATCH_BYTES {
                 db.commit(&batch, false)?;
@@ -1304,7 +1337,7 @@ impl<M: Machine> StateMachine<M> {
             self.state.begin_install();
             let mut st = self.shared.write().map_err(|e| eyre::eyre!("{e}"))?;
             // A core started again since then has read the state already, and reads it no more.
-            self.switch_to(&mut st, next, meta, (digest, bytes))
+            self.switch_to(&mut st, next, meta, (digest, bytes, count))
                 .inspect_err(|_| self.read_back(&mut st))?;
             self.state.end_install();
         }
@@ -1614,6 +1647,7 @@ fn replace_state_with<M: Machine>(
     let mut pending = 0_usize;
     let mut rows = 0_u64;
     let (mut digest, mut bytes) = (StateDigest::default(), 0);
+    let mut count = Count::default();
     let read = read(&mut |key, plain| {
         #[cfg(feature = "testing")]
         if db.replace_fails(group) {
@@ -1621,7 +1655,7 @@ fn replace_state_with<M: Machine>(
         }
         digest = digest.plus(StateDigest::of_row(key, &plain));
         bytes += row_bytes(key, &plain);
-        db.stage_state(&mut batch, group, next, key, Some(&plain))?;
+        db.stage_portable(&mut batch, (group, next), key, &plain, &mut count)?;
         pending += key.len() + plain.len();
         rows += 1;
         if pending >= INSTALL_BATCH_BYTES {
@@ -1643,7 +1677,7 @@ fn replace_state_with<M: Machine>(
     {
         let mut st = shared.write().map_err(|e| eyre::eyre!("{e}"))?;
         let mut switch = Transaction::default();
-        db.stage_meta(&mut switch, group, "generation", &next)?;
+        db.stage_meta(&mut switch, group, GENERATION_META, &next)?;
         db.stage_meta(&mut switch, group, REPLACED_META, &true)?;
         // So a snapshot served from here on holds the replaced state.
         db.stage_drop_meta(&mut switch, group, "snapshot");
@@ -1657,8 +1691,10 @@ fn replace_state_with<M: Machine>(
         db.stage_meta(&mut switch, group, INSTALLED_META, &from)?;
         let size = st.size.reset(bytes);
         stage_state_bytes(db, &mut switch, group, at.index, size)?;
+        stage_count(db, &mut switch, group, at.index, count)?;
         db.commit(&switch, true)?;
         state.generation.store(next, Ordering::Release);
+        state.flags.set_records(count);
         st.size = size;
         (st.machine.restore(&[])).map_err(|e| e.wrap_err(NotRestored))?;
         // Another state at the same index: what was recorded before no longer holds.
@@ -1737,13 +1773,12 @@ pub(crate) fn follow_leader(state: &GroupState, elsewhere: bool) -> eyre::Result
     Ok(())
 }
 
-/// The file of the snapshot a group serves, and the index it is at.
+/// The file of the snapshot a group serves, and the last entry of its state.
 pub(crate) fn current_snapshot_file(
     db: &Db,
     group: GroupId,
-) -> eyre::Result<Option<(u64, String, SnapshotLease)>> {
-    Ok(served(db, group)?
-        .and_then(|(r, file)| Some((r.meta.last_log_id.map_or(0, |l| l.index), r.id, file?))))
+) -> eyre::Result<Option<(Option<LogId>, String, SnapshotLease)>> {
+    Ok(served(db, group)?.and_then(|(r, file)| Some((r.meta.last_log_id, r.id, file?))))
 }
 
 /// The digest the node kept of the state in snapshot `id`, while the group serves that one.
@@ -1814,7 +1849,7 @@ pub fn filter_snapshot_file(
         ring::hmac::HMAC_SHA256,
         &crate::store::derive(storage_key, HIDDEN_KEYS_LABEL),
     );
-    let mut out = BufWriter::new(std::fs::File::create(dst)?);
+    let mut out = BufWriter::new(SteadyFile::create(dst)?);
     out.write_all(&first_line())?;
     let mut w = FrameWriter {
         frames: &keys.frames,
@@ -1841,8 +1876,10 @@ pub fn filter_snapshot_file(
     w.finish()
 }
 
-/// A snapshot file of `rows` (machine key, plain value) as a build writes one. Tests only.
-#[cfg(any(test, feature = "testing"))]
+/// A snapshot file of `rows` (machine key, plain value) alone, as a build writes one.
+///
+/// # Errors
+/// The file cannot be written.
 pub fn write_snapshot_file(
     storage_key: &[u8; 32],
     group: GroupId,
@@ -1851,7 +1888,7 @@ pub fn write_snapshot_file(
     rows: &[(Vec<u8>, Vec<u8>)],
 ) -> eyre::Result<()> {
     let keys = crate::store::SnapshotKeys::new(storage_key);
-    let mut out = BufWriter::new(std::fs::File::create(path)?);
+    let mut out = BufWriter::new(SteadyFile::create(path)?);
     out.write_all(&first_line())?;
     let mut w = FrameWriter {
         frames: &keys.frames,
@@ -1913,13 +1950,23 @@ pub fn read_snapshot_rows(
     file: impl Read,
     mut f: impl FnMut(PortableRow) -> eyre::Result<()>,
 ) -> eyre::Result<()> {
+    let portable = portable_rows(storage_key, group);
+    read_snapshot(storage_key, group, snapshot_id, file, |k, plain| {
+        f(portable(k, plain))
+    })
+}
+
+/// What a row of `group`'s state, as [`read_snapshot_file`] and a full copy hold it, is as a
+/// [`PortableRow`].
+pub fn portable_rows(
+    storage_key: &[u8; 32],
+    group: GroupId,
+) -> impl Fn(&[u8], &[u8]) -> PortableRow {
     let hider = ring::hmac::Key::new(
         ring::hmac::HMAC_SHA256,
         &crate::store::derive(storage_key, HIDDEN_KEYS_LABEL),
     );
-    read_snapshot(storage_key, group, snapshot_id, file, |k, plain| {
-        f(portable_row(&hider, group, k, plain))
-    })
+    move |key, plain| portable_row(&hider, group, key, plain)
 }
 
 /// The label the hider key is derived under (`Db::open`).
@@ -2330,7 +2377,7 @@ mod large_rows {
             frames: &db.snapshot_sealer,
             group: 4,
             id: "src".into(),
-            out: BufWriter::new(std::fs::File::create(&path).unwrap()),
+            out: BufWriter::new(SteadyFile::create(&path).unwrap()),
             buf: Vec::new(),
             rows: 0,
             n: 0,

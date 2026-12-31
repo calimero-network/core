@@ -6,14 +6,22 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use calimero_log::types::LogId;
 use calimero_log::{Group, GroupId};
 use tracing::{info, warn};
 
+use super::pieces::Applied;
 use super::{applied_here, backup_files, off_workers, Node};
 use crate::app::AppMachine;
+use crate::backup::pack::History;
 use crate::backup::{reason, CheckedGroup, Covered, SegmentHash};
 use crate::cluster_key::is_being_founded;
+use crate::system::cluster_version::Feature;
 use crate::system::SystemMachine;
+
+/// How often an organization none of whose backed up rows changed is backed up again, so that the
+/// age of its newest backup tells whether it is still backed up.
+const ORGANIZATION_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
 impl Node {
     /// Write encrypted snapshots of the app groups this node leads, and of
@@ -116,7 +124,8 @@ impl Node {
     /// group's newest backup in the directory ([`crate::backup::check_newest`]) for
     /// [`Self::backups_checked`].
     ///
-    /// A backup is the group's snapshot file as the log wrote it: streamed
+    /// A backup is the group's snapshot file as the log wrote it, or the system group's rows of it
+    /// compressed ([`Self::back_up_as_copy`]): streamed
     /// from disk, sealed frame by frame, never the whole state in memory.
     /// Its file work (the copy, the kept code and cluster key, each synced)
     /// runs off the async workers ([`off_workers`]).
@@ -135,8 +144,11 @@ impl Node {
         }
         // One backup at a time on this node: two of one snapshot share its temporary file.
         let _one = self.backing_up.lock().await;
+        self.allow_held_logs();
         let release = self.own_release();
         self.check_backup_dir(&dir, &release).await?;
+        // Only now: until then the directory may be another cluster's.
+        off_workers(|| crate::backup::drop_session_backups(&dir, &self.cluster_key));
         let (kept, written_at) = off_workers(|| {
             let kept = crate::backup::keep_cluster_key(
                 &dir,
@@ -169,7 +181,6 @@ impl Node {
         let fresh = futures_util::future::join_all(listed.iter().map(|item| async move {
             match item {
                 Listed::Root => Some(self.sys_fresh().await),
-                Listed::Session(k, _) => Some(self.session_group_fresh(*k).await),
                 Listed::Tenant(org, _) => self.tenant_fresh_with(org, Duration::ZERO).await,
                 Listed::App(..) => Some(true),
             }
@@ -177,6 +188,8 @@ impl Node {
         .await;
         if !everything {
             failed.extend(self.write_pieces(&dir, &listed).await);
+            // Only now: of a group this node leads since, the pass took over what was kept.
+            self.forget_silent_leaders();
         }
         let in_pieces = self.backs_apps_up_in_pieces();
         let mut covered: Vec<Covered> = Vec::new();
@@ -241,13 +254,13 @@ impl Node {
                     }
                     done
                 }
-                // Each session group from this node's replica brought up to its
-                // group's leader (whoever leads it: the session groups' leadership
-                // moves as it spreads over the voters, and a group backed up only by
-                // its leader could be backed up by no one). A cluster founded again
-                // folds their sessions into root's state (`Node::refound`).
-                Listed::Session(_, g) | Listed::Tenant(_, g) => {
-                    self.back_up_group(&dir, &subject, g, ours, || Ok(())).await
+                Listed::Tenant(_, g) => {
+                    let found = last.as_ref().and_then(|l| l.group(&subject));
+                    let unclear =
+                        found.is_some_and(|f| f.reason.as_deref() == Some(reason::UNCLEAR));
+                    let ours = || ours() && self.still_holds(item);
+                    self.back_up_organization(&dir, &subject, g, unclear, ours)
+                        .await
                 }
                 Listed::App(_, g) => {
                     let before = last.as_ref().and_then(|l| l.groups.get(&subject));
@@ -331,7 +344,11 @@ impl Node {
                         report.behind.push(crate::backup::BehindGroup {
                             subject: subject.clone(),
                             index: Some(index),
-                            applied: index,
+                            applied: match item {
+                                Listed::Root => applied_here(&self.system),
+                                Listed::Tenant(_, g) => applied_here(g),
+                                Listed::App(_, g) => applied_here(g),
+                            },
                         });
                     }
                     report.backed_up.push(subject.clone());
@@ -426,26 +443,21 @@ impl Node {
     fn is_stopped(&self, item: &Listed) -> bool {
         match item {
             Listed::Root => self.system.stopped(),
-            Listed::Session(_, g) | Listed::Tenant(_, g) => g.stopped(),
+            Listed::Tenant(_, g) => g.stopped(),
             Listed::App(_, g) => g.stopped(),
         }
         .is_some()
     }
 
     /// The groups a backup takes, in the order it takes them: with `everything`
-    /// every one, else those [`Self::backs_up`] says: the system group, each session group, each
-    /// tenant group (its pending invites and used proofs are in no other backup: root mirrors
-    /// its records, not those), then the app groups, each only while it is the group its
+    /// every one, else those [`Self::backs_up`] says: the system group, each
+    /// tenant group (its metadata, pending invites and used proofs are in no other backup: root
+    /// mirrors its other records), then the app groups, each only while it is the group its
     /// app is in here ([`Self::serves_app`]). A group a restore or an undo moved its
     /// app out of is held until the next reconcile drops it, beside the app's new
     /// group: its snapshot is not the app's state, and is not backed up under the app.
     pub(super) fn backup_groups(&self, everything: bool) -> Vec<Listed> {
         let mut listed = vec![Listed::Root];
-        listed.extend(
-            self.hosted_sessions_by_shard()
-                .into_iter()
-                .map(|(k, g)| Listed::Session(k, g)),
-        );
         // Judged below with the lock released: `backs_up` takes it again.
         let tenants = self
             .tenants
@@ -473,7 +485,7 @@ impl Node {
     }
 
     /// Whether this node backs `item` up while its cluster has its leaders: an app group's and a
-    /// tenant group's own leader, the system group's for that group and the session groups. The
+    /// tenant group's own leader, the system group's for that group. The
     /// system group's leader also stands in for a tenant group it is meant to hold, unless
     /// another leader answers ([`Self::led_elsewhere`]); below
     /// [`Self::tenant_leaders_back_up`] it alone backs up tenant groups, every one it holds. A node
@@ -484,7 +496,7 @@ impl Node {
         }
         let leads_system = self.system_status().is_leader;
         match item {
-            Listed::Root | Listed::Session(..) => leads_system,
+            Listed::Root => leads_system,
             Listed::Tenant(..) if !self.tenant_leaders_back_up() => leads_system,
             Listed::Tenant(org, g) => {
                 g.status().is_leader || (leads_system && self.meant_to_hold(org))
@@ -505,13 +517,11 @@ impl Node {
             && self.tenant_leaders_back_up()
     }
 
-    /// Whether `item` is a tenant or session group this node has applied nothing of and does not
+    /// Whether `item` is a tenant group this node has applied nothing of and does not
     /// lead: its empty state, written last, would leave unclear which backup is the newest.
     fn holds_nothing_of(&self, item: &Listed) -> bool {
         match item {
-            Listed::Session(_, g) | Listed::Tenant(_, g) => {
-                g.applied() == 0 && !g.status().is_leader
-            }
+            Listed::Tenant(_, g) => g.applied() == 0 && !g.status().is_leader,
             Listed::Root | Listed::App(..) => false,
         }
     }
@@ -590,12 +600,6 @@ impl Node {
     fn still_holds(&self, item: &Listed) -> bool {
         match item {
             Listed::Root => true,
-            Listed::Session(k, g) => self
-                .sessions
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(k)
-                .is_some_and(|h| Arc::ptr_eq(h, g)),
             Listed::Tenant(org, g) => self
                 .tenants
                 .read()
@@ -637,12 +641,19 @@ impl Node {
         hold()?;
         #[cfg(feature = "testing")]
         crate::testing::backup_listed(&at).await;
-        let (index, snapshot_id, file) = self.fresh_snapshot(g).await?;
+        let (last, snapshot_id, file) = self.fresh_snapshot(g).await?;
+        let index = last.map_or(0, |l| l.index);
+        #[cfg(feature = "testing")]
+        crate::testing::copy_sealed(&at).await;
         if index > applied {
             hold()?;
         }
         if !ours() {
             return Ok(None);
+        }
+        if subject == crate::backup::SYSTEM && self.feature_logged(Feature::CompressedSystemBackups)
+        {
+            return self.back_up_as_copy(dir, subject, g, last, (&snapshot_id, &file));
         }
         let manifest = crate::backup::Manifest {
             format: crate::backup::FORMAT,
@@ -662,8 +673,124 @@ impl Node {
             let name = crate::backup::file_name(index, g.id(), &id);
             let sealed = at.join(format!("{name}{}", crate::backup::MANIFEST_SUFFIX));
             let files = vec![at.join(name), sealed];
-            self.backups_written.note(at, g.id(), index, files);
+            self.backups_written
+                .note(at, (g.id(), g.status().term), index, files);
             Ok(Some((index, wrote)))
+        })
+    }
+
+    /// Test hook: backs the session groups up, as releases before 1.0.0-rc.50 did.
+    #[cfg(feature = "testing")]
+    pub async fn back_up_sessions(&self) -> eyre::Result<()> {
+        let dir = self.config.backup_dir.as_deref();
+        let dir = dir.ok_or_else(|| eyre::eyre!("no backup directory"))?;
+        for (k, g) in self.hosted_sessions_by_shard() {
+            let subject = crate::backup::session_subject(k);
+            let wrote = self.back_up_group(dir, &subject, &g, || true, || Ok(()));
+            let _wrote = wrote.await?;
+        }
+        Ok(())
+    }
+
+    /// Keeps the sealed file of `g`'s state as of `last` in `dir` as a compressed full copy.
+    fn back_up_as_copy<M: calimero_log::Machine>(
+        &self,
+        dir: &std::path::Path,
+        subject: &str,
+        g: &Group<M>,
+        last: Option<LogId>,
+        file: (&str, &std::path::Path),
+    ) -> eyre::Result<Option<(u64, bool)>> {
+        let of = History {
+            app: subject.to_owned(),
+            group: g.id(),
+            founding: (self.founding_id())
+                .ok_or_else(|| eyre::eyre!("this node holds no cluster yet"))?,
+        };
+        let last = last.ok_or_else(|| eyre::eyre!("nothing is applied of the group"))?;
+        off_workers(|| {
+            // When it is written, as every backup of a whole state says.
+            let at = Applied {
+                at: crate::types::now_secs(),
+                guessed: true,
+            };
+            let (name, wrote, _) = self.copy_sealed(dir, &of, file, last, &at, None)?;
+            let at = dir.join(subject);
+            let sealed = at.join(format!("{name}{}", crate::backup::MANIFEST_SUFFIX));
+            let files = vec![at.join(name), sealed];
+            self.backups_written
+                .note(at, (g.id(), g.status().term), last.index, files);
+            Ok(Some((last.index, wrote)))
+        })
+    }
+
+    /// Back up organization group `g` of `subject` into `dir`, as [`Self::back_up_group`] does, but
+    /// only the rows a founding reads of it (`SystemMachine::founding_rows`), and only once one of
+    /// them changed or [`ORGANIZATION_EVERY`] passed: the index answered is the backup's.
+    /// While it is `unclear` which backup is the newest, once the group moved, to be past the others.
+    async fn back_up_organization(
+        &self,
+        dir: &std::path::Path,
+        subject: &str,
+        g: &Group<SystemMachine>,
+        unclear: bool,
+        ours: impl Fn() -> bool,
+    ) -> eyre::Result<Option<(u64, bool)>> {
+        #[cfg(feature = "testing")]
+        if crate::testing::WHOLE_ORGANIZATIONS.get(&self.config.data_dir) == Some(true) {
+            return self.back_up_group(dir, subject, g, ours, || Ok(())).await;
+        }
+        let at = dir.join(subject);
+        #[cfg(feature = "testing")]
+        crate::testing::backup_listed(&at).await;
+        let every = ORGANIZATION_EVERY;
+        #[cfg(feature = "testing")]
+        let every =
+            (crate::testing::ORGANIZATION_BACKUP_EVERY.get(&self.config.data_dir)).unwrap_or(every);
+        off_workers(|| {
+            // Taken before the state is read: a change of leader meanwhile makes the next pass write.
+            let term = g.status().term;
+            let last = self.backups_written.lately(&at, g.id(), term, every);
+            let (index, rows) = g.read_local(|m, applied| {
+                let unchanged = |last: &u64| {
+                    *last == applied || !unclear && !m.founding_rows_changed_since(*last)
+                };
+                match last.filter(unchanged) {
+                    Some(last) => Ok((last, None)),
+                    None => m.founding_rows().map(|rows| (applied, Some(rows))),
+                }
+            })?;
+            // Asked once they are read: of a group dropped meanwhile some may be gone.
+            if !ours() {
+                return Ok(None);
+            }
+            let Some(rows) = rows else {
+                return Ok(Some((index, false)));
+            };
+            // The rows, and the backup made of them.
+            let bytes: usize = rows.iter().map(|(k, v)| 2 * (k.len() + v.len())).sum();
+            let fits = backup_files::leaves_room(dir, bytes.try_into()?);
+            eyre::ensure!(fits, backup_files::NoRoom);
+            let written_at = crate::types::now_secs();
+            let node = self.config.node_id;
+            let manifest = crate::backup::Manifest {
+                format: crate::backup::FORMAT,
+                merod: crate::RELEASE_VERSION.to_owned(),
+                release: self.own_release(),
+                app: subject.to_owned(),
+                group: g.id(),
+                index,
+                // One written again at the same index, or by another node, is another backup.
+                snapshot_id: format!("{index}-{node}-{written_at}"),
+                sha256: String::new(),
+                written_at,
+                node,
+            };
+            let name = crate::backup::write_rows(dir, &self.cluster_key, &rows, &manifest)?;
+            let sealed = at.join(format!("{name}{}", crate::backup::MANIFEST_SUFFIX));
+            let files = vec![at.join(name), sealed];
+            self.backups_written.note(at, (g.id(), term), index, files);
+            Ok(Some((index, true)))
         })
     }
 
@@ -700,8 +827,6 @@ impl Node {
 pub(super) enum Listed {
     /// The system group (root), which a node never stops holding.
     Root,
-    /// The session group of shard `k`.
-    Session(u32, Arc<Group<SystemMachine>>),
     /// An organization's tenant group.
     Tenant(crate::types::OrgId, Arc<Group<SystemMachine>>),
     /// An app's group, under the app's id.
@@ -713,7 +838,6 @@ impl Listed {
     fn subject(&self) -> String {
         match self {
             Self::Root => crate::backup::SYSTEM.to_owned(),
-            Self::Session(k, _) => crate::backup::session_subject(*k),
             Self::Tenant(org, _) => crate::backup::tenant_subject(org),
             Self::App(app, _) => app.clone(),
         }
@@ -723,7 +847,7 @@ impl Listed {
     fn group(&self) -> Option<GroupId> {
         match self {
             Self::Root => None,
-            Self::Session(_, g) | Self::Tenant(_, g) => Some(g.id()),
+            Self::Tenant(_, g) => Some(g.id()),
             Self::App(_, g) => Some(g.id()),
         }
     }

@@ -37,6 +37,7 @@ pub mod job_receipts;
 pub(crate) mod job_ticks;
 pub mod jobs;
 mod proofs;
+pub mod records;
 mod runs;
 pub mod tables;
 pub mod xcall;
@@ -1183,8 +1184,8 @@ impl FromIterator<(Vec<u8>, Vec<u8>)> for Kv {
 }
 
 impl host::StateView for Kv {
-    fn get(&self, key: &[u8]) -> Option<Vec<u8>> {
-        self.0.get(key).cloned()
+    fn get(&self, key: &[u8], _cached: bool) -> Result<Option<Vec<u8>>, host::ReadFault> {
+        Ok(self.0.get(key).cloned())
     }
 
     fn range<'s>(
@@ -1192,7 +1193,8 @@ impl host::StateView for Kv {
         start: &[u8],
         end: &[u8],
         reverse: bool,
-    ) -> Box<dyn Iterator<Item = host::KeyValue> + 's> {
+        _cached: bool,
+    ) -> host::Entries<'s> {
         use std::ops::Bound;
         // `[start, end)`, an empty `end` unbounded, as `StateView` says; an empty
         // range when `start >= end` (which `OrdMap::range` would panic on).
@@ -1206,7 +1208,7 @@ impl host::StateView for Kv {
         let iter = self
             .0
             .range::<_, [u8]>(bounds)
-            .map(|(k, v)| (k.clone(), v.clone()));
+            .map(|(k, v)| Ok((k.clone(), v.clone())));
         if reverse {
             Box::new(iter.rev())
         } else {
@@ -1397,7 +1399,8 @@ impl ComponentHead {
 pub struct ComponentState {
     pub head: ComponentHead,
     /// The app's data, stored keys (generation prefix included). Shared with
-    /// running calls and views as their `StateView`.
+    /// running calls and views as their `StateView`. Empty on a node that keeps
+    /// records on disk ([`records`]).
     pub kv: Kv,
     /// The blobs the app holds, host records.
     pub blobs: BlobTable,
@@ -1409,10 +1412,12 @@ impl ComponentState {
     /// Read the app's storage and blob rows into memory (after a restart or a snapshot install).
     pub fn load(&mut self, state: &GroupState) -> eyre::Result<()> {
         let mut kv = Kv::default();
-        state.scan_hidden(rows::CKV, |k, v| {
-            let _prev = kv.insert(k.to_vec(), v.to_vec());
-            Ok(true)
-        })?;
+        if !state.orders(rows::CKV) {
+            state.scan_hidden(rows::CKV, |k, v| {
+                let _prev = kv.insert(k.to_vec(), v.to_vec());
+                Ok(true)
+            })?;
+        }
         self.kv = kv;
         self.blobs.load(state)
     }
@@ -1533,7 +1538,15 @@ impl AppMachine {
     /// The state a component's run reads: the current version, shared.
     #[must_use]
     pub fn view(&self) -> Arc<dyn host::StateView> {
-        Arc::new(self.state.component.kv.clone())
+        match self.records_on_disk() {
+            Some(group) => Arc::new(records::DiskRecords(group.records(rows::CKV))),
+            None => Arc::new(self.state.component.kv.clone()),
+        }
+    }
+
+    /// The group, if this node reads its records from disk.
+    pub(crate) fn records_on_disk(&self) -> Option<&GroupState> {
+        self.state.kv.group().filter(|g| g.orders(rows::CKV))
     }
 
     /// The blobs a component's run sees: the current records, shared.
@@ -1660,7 +1673,8 @@ impl AppMachine {
         }
         if outcome.status == Status::Ok {
             let c = &self.state.component;
-            let deltas = (!outcome.joins.is_empty()).then(|| diff_deltas(&c.kv, &outcome.diff));
+            let deltas = (!outcome.joins.is_empty())
+                .then(|| diff_deltas(|key| tx.get_hidden(rows::CKV, key), &outcome.diff));
             let starts = outcome.compute_starts.iter().flat_map(|s| &s.inputs);
             let mut used: Vec<&str> = starts.map(|i| i.id.as_str()).collect();
             used.extend(
@@ -1694,6 +1708,7 @@ impl AppMachine {
                 return Applied::conflict(index, why);
             }
         }
+        let on_disk = self.records_on_disk().is_some();
         let c = &mut self.state.component;
         c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
         if outcome.status == Status::Ok {
@@ -1723,21 +1738,18 @@ impl AppMachine {
             if !outcome.diff.is_empty() {
                 // References to blobs move with the values that hold them.
                 let mut deltas = BTreeMap::new();
-                // Copies only the paths a run's view still shares.
-                let kv = &mut c.kv;
                 for w in &outcome.diff {
-                    match &w.value {
-                        Some(v) => {
-                            tx.put_hidden(rows::CKV, &w.key.0, &v.0);
-                            let prev = kv.insert(w.key.0.clone(), v.0.clone());
-                            ref_deltas(&mut deltas, prev.as_deref(), Some(&v.0));
-                        }
-                        None => {
-                            tx.delete_hidden(rows::CKV, &w.key.0);
-                            let prev = kv.remove(&w.key.0);
-                            ref_deltas(&mut deltas, prev.as_deref(), None);
-                        }
+                    let new = w.value.as_ref().map(|v| v.0.as_slice());
+                    let prev = tx.replace_hidden(rows::CKV, &w.key.0, new);
+                    ref_deltas(&mut deltas, prev.as_deref(), new);
+                    if on_disk {
+                        continue;
                     }
+                    // Copies only the paths a run's view still shares.
+                    let _prev = match new {
+                        Some(v) => c.kv.insert(w.key.0.clone(), v.to_vec()),
+                        None => c.kv.remove(&w.key.0),
+                    };
                 }
                 deltas.retain(|_, d| *d != 0);
                 c.blobs.count(tx, &deltas, ts_ms);
@@ -2966,6 +2978,7 @@ mod tests {
     }
 
     mod builds;
+    mod disk_records;
     mod job_deliveries;
     mod job_receipts;
     mod job_ticks;
@@ -3575,13 +3588,21 @@ mod tests {
 
     impl Rig {
         fn new() -> Self {
+            Self::keeping(records::as_tested())
+        }
+
+        /// A rig whose store keeps the rows under `ordered_tags` in the order of their keys.
+        fn keeping(ordered_tags: &'static [u8]) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let engine = calimero_log::Engine::open(
                 1,
                 dir.path(),
                 &[7; 32],
                 Arc::new(NoTransport),
-                calimero_log::Config::default(),
+                calimero_log::Config {
+                    ordered_tags,
+                    ..calimero_log::Config::default()
+                },
             )
             .unwrap();
             let mut machine = AppMachine::new("app".into());
@@ -3597,7 +3618,7 @@ mod tests {
         /// Applies `cmd` as entry `index`, its batch written unsynced (the temp dir goes with
         /// the test): a test of a thousand entries waited on the disk once per entry.
         fn apply(&mut self, index: u64, cmd: &[u8]) -> Applied {
-            let state = self.engine.group_state(5);
+            let state = self.machine.state.kv.group().unwrap().clone();
             self.log.before(&self.machine, &state);
             let mut tx = StateTx::new(&state);
             let out = calimero_log::Machine::apply(&mut self.machine, index, cmd, &mut tx);
@@ -4608,17 +4629,16 @@ mod tests {
         );
         assert_eq!(r.machine.state.component.head.timers["beat"], 2000);
         // The same slot again (a second leader's proposal), and an older one.
-        let _gone = r.machine.state.component.kv.remove(b"k".as_slice());
         assert!(
-            r.apply(3, &tick(2, 2000, Status::Ok, vec![w("k", "v")]))
+            r.apply(3, &tick(2, 2000, Status::Ok, vec![w("k", "again")]))
                 .conflict
         );
         assert!(
-            r.apply(4, &tick(3, 1000, Status::Ok, vec![w("k", "v")]))
+            r.apply(4, &tick(3, 1000, Status::Ok, vec![w("k", "again")]))
                 .conflict
         );
         assert!(
-            r.machine.view().get(b"k").is_none(),
+            r.machine.view().get(b"k", false) == Ok(Some(b"v".to_vec())),
             "an applied slot ran again"
         );
         assert_eq!(r.machine.state.component.head.timers["beat"], 2000);
@@ -4702,8 +4722,8 @@ mod tests {
         let _a = r.apply(2, &call(1, None, vec![w("k", "1")]));
         let held = r.machine.view();
         let _a = r.apply(3, &call(2, None, vec![w("k", "2")]));
-        assert_eq!(held.get(b"k"), Some(b"1".to_vec()));
-        assert_eq!(r.machine.view().get(b"k"), Some(b"2".to_vec()));
+        assert_eq!(held.get(b"k", false), Ok(Some(b"1".to_vec())));
+        assert_eq!(r.machine.view().get(b"k", false), Ok(Some(b"2".to_vec())));
     }
 
     /// The persistent map answers every read as a `BTreeMap` does:
@@ -4736,15 +4756,15 @@ mod tests {
             for (s, e) in [(&start, &end), (&start, &Vec::new()), (&end, &start)] {
                 for reverse in [false, true] {
                     assert_eq!(
-                        host::StateView::range(&held, s, e, reverse).collect::<Vec<_>>(),
-                        host::StateView::range(&map, s, e, reverse).collect::<Vec<_>>(),
+                        host::StateView::range(&held, s, e, reverse, false).collect::<Vec<_>>(),
+                        host::StateView::range(&map, s, e, reverse, false).collect::<Vec<_>>(),
                         "[{s:?}, {e:?}) reverse {reverse}"
                     );
                 }
             }
             assert_eq!(
-                host::StateView::get(&held, &start),
-                host::StateView::get(&map, &start)
+                host::StateView::get(&held, &start, false),
+                host::StateView::get(&map, &start, false)
             );
         }
         assert!(kv.iter().map(|(k, v)| (k.clone(), v.clone())).eq(map));
@@ -4763,7 +4783,7 @@ mod tests {
             .map(|n| w(&format!("key-{n:06}"), &"v".repeat(64)))
             .collect();
         let _f = r.apply(2, &call(1, None, fill));
-        assert_eq!(r.machine.view().range(b"", b"", false).count(), KEYS);
+        assert_eq!(r.machine.view().range(b"", b"", false, false).count(), KEYS);
 
         // Each write's median time, `viewing` with a view taken before each
         // write and held across it, as a replica serving steady reads does.
@@ -4784,7 +4804,7 @@ mod tests {
                     let took = start.elapsed();
                     next += 1;
                     if let Some(held) = held {
-                        let before = held.get(key.as_bytes()).map(|v| v.len());
+                        let before = held.get(key.as_bytes(), false).unwrap().map(|v| v.len());
                         assert_eq!(before, Some(64), "the view moved with the write");
                     }
                     took
@@ -4800,8 +4820,8 @@ mod tests {
             "a write under a view took {viewed:?}, one with no view {alone:?}"
         );
         let view = r.machine.view();
-        assert_eq!(view.get(b"key-000000"), Some(b"new".to_vec()));
-        assert_eq!(view.range(b"", b"", false).count(), KEYS);
+        assert_eq!(view.get(b"key-000000", false), Ok(Some(b"new".to_vec())));
+        assert_eq!(view.range(b"", b"", false, false).count(), KEYS);
     }
 
     fn with_ts(raw: &[u8], ts_ms: u64) -> Vec<u8> {
@@ -5174,14 +5194,7 @@ mod tests {
 
     /// Every row of the app's group, as the state digest is taken over them.
     fn state_rows(r: &Rig) -> Vec<(Vec<u8>, Vec<u8>)> {
-        let mut out = Vec::new();
-        (r.engine.group_state(5))
-            .scan(&[], |k, v| {
-                out.push((k.to_vec(), v.to_vec()));
-                Ok(true)
-            })
-            .unwrap();
-        out
+        calimero_log::testing::portable_rows(&r.engine.group_state(5)).unwrap()
     }
 
     /// Past its byte limit the ring drops its oldest events, on the entry that stamps the limit

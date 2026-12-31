@@ -611,7 +611,7 @@ impl RangeCursor for Cursor {
 }
 
 /// The encoded key of `parts`.
-fn encoded(parts: &[KeyPart]) -> Vec<u8> {
+pub(super) fn encoded(parts: &[KeyPart]) -> Vec<u8> {
     key::encode(parts)
 }
 

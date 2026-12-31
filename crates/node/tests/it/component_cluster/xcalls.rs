@@ -327,6 +327,15 @@ async fn a_message_whose_target_moved_before_it_ran_is_dead_lettered() {
 /// source's dead letters, and the app runs no more with no client calling.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_app_that_xcalls_itself_stops_at_the_chain_budget() {
+    stops_at_the_chain_budget(1).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_that_xcalls_itself_twice_a_run_stops_at_each_chains_budget() {
+    stops_at_the_chain_budget(2).await;
+}
+
+async fn stops_at_the_chain_budget(fanout: u32) {
     use calimero_node::component::xcall::MAX_XCALL_CHAIN;
 
     let c = Cluster::start(3).await;
@@ -341,58 +350,56 @@ async fn an_app_that_xcalls_itself_stops_at_the_chain_budget() {
         let got = strong_view(cl, app, "get", json!({ "key": "hops" })).await;
         got.as_str().map_or(0, |n| n.parse::<u32>().unwrap())
     }
-    for fanout in [1_u32, 2] {
-        let app = alice
-            .apps()
-            .create(typed(
-                json!({ "name": format!("hop{fanout}"), "bundle": &bundle }),
-            ))
-            .await
-            .map(|a| a.app_id)
-            .unwrap();
-        let _r = alice
-            .apps()
-            .call(
-                &app,
-                "hop",
-                Some(json!({ "fanout": fanout })),
-                None,
-                None,
-                None,
-            )
-            .await
-            .unwrap();
-        let dead = crate::harness::poll::eventually(
-            Duration::from_secs(120),
-            "the chain ends in a dead letter with nothing pending",
-            || async {
-                let x = alice
-                    .apps()
-                    .xcalls(&app, None, None)
-                    .await
-                    .map(wire)
-                    .unwrap();
-                let dead = x["items"].as_array().cloned().unwrap_or_default();
-                if !dead.is_empty() && x["pending"] == json!(0) {
-                    Ok(dead)
-                } else {
-                    Err((hops(&alice, &app).await, x["pending"].clone()))
-                }
-            },
+    let app = alice
+        .apps()
+        .create(typed(
+            json!({ "name": format!("hop{fanout}"), "bundle": &bundle }),
+        ))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    let _r = alice
+        .apps()
+        .call(
+            &app,
+            "hop",
+            Some(json!({ "fanout": fanout })),
+            None,
+            None,
+            None,
         )
-        .await;
-        assert!(
-            dead.iter()
-                .all(|d| d["reason"].as_str().unwrap().contains("budget")),
-            "{dead:?}"
-        );
-        // The client's call, then each message it sent starts a chain, whose runs hand on
-        // what is left: every chain takes its whole budget, and no more.
-        let ran = hops(&alice, &app).await;
-        assert_eq!(ran, 1 + fanout * MAX_XCALL_CHAIN);
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        assert_eq!(hops(&alice, &app).await, ran, "the app kept running");
-    }
+        .await
+        .unwrap();
+    let dead = crate::harness::poll::eventually(
+        Duration::from_secs(120),
+        "the chain ends in a dead letter with nothing pending",
+        || async {
+            let x = alice
+                .apps()
+                .xcalls(&app, None, None)
+                .await
+                .map(wire)
+                .unwrap();
+            let dead = x["items"].as_array().cloned().unwrap_or_default();
+            if !dead.is_empty() && x["pending"] == json!(0) {
+                Ok(dead)
+            } else {
+                Err((hops(&alice, &app).await, x["pending"].clone()))
+            }
+        },
+    )
+    .await;
+    assert!(
+        dead.iter()
+            .all(|d| d["reason"].as_str().unwrap().contains("budget")),
+        "{dead:?}"
+    );
+    // The client's call, then each message it sent starts a chain, whose runs hand on
+    // what is left: every chain takes its whole budget, and no more.
+    let ran = hops(&alice, &app).await;
+    assert_eq!(ran, 1 + fanout * MAX_XCALL_CHAIN);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(hops(&alice, &app).await, ran, "the app kept running");
 }
 
 /// An xcall sent from `onXcallFailed` carries on the failed message's chain: an app whose
@@ -750,6 +757,15 @@ async fn an_app_calls_another_as_the_person_only_with_their_grant() {
         listed["items"],
         json!([{ "target": target, "methods": ["recordWho", "whoView"] }])
     );
+    // It is not another app's key's to take back, nor a read-only one's.
+    for scope in [
+        json!({ "package": "com.test.d-cal" }),
+        json!({ "package": "com.test.d-plugin", "readOnly": true }),
+    ] {
+        let key = common::with_key(p.c.client(1), &p.alice, &mut p.pk, scope.clone()).await;
+        let e = key.apps().undelegate(&source, &target).await.unwrap_err();
+        assert_eq!(e.code(), Some("FORBIDDEN"), "{scope}: {e}");
+    }
     crate::common::paging::refuses_bad_input(|cursor, limit| {
         let (apps, app) = (p.alice.apps(), source.clone());
         async move {

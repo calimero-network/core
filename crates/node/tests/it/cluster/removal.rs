@@ -159,8 +159,14 @@ pub(super) async fn goes_on_without(c: &Cluster, gone: u64) {
         },
     )
     .await;
-    let leads = left.iter().find(|n| n.system.status().is_leader).unwrap();
-    leads.system.read_strong(|_, _| ()).await.unwrap();
+    // Whoever leads: on a loaded machine the lead may pass on meanwhile.
+    harness::poll::eventually(harness::poll::EVENTUALLY, "a leader answers", || async {
+        let reads = left.iter().map(|n| n.system.read_strong(|_, _| ()));
+        let read = futures_util::future::join_all(reads).await;
+        let answered = read.iter().any(Result::is_ok);
+        answered.then_some(()).ok_or(read)
+    })
+    .await;
 }
 
 /// What `from` gets for a Raft message of `group` sent to `to` as itself.
@@ -205,6 +211,68 @@ async fn a_leader_is_removed_though_the_answers_to_it_are_lost_once() {
         assert_eq!(status, 403);
         assert!(body.contains("CALLER_REMOVED"), "{body}");
     }
+}
+
+/// Elections that come long after the test, so one that begins was asked for by the leader before.
+fn elects_late(cfg: &mut calimero_node::Config) {
+    cfg.raft.election_min_ms = 20_000;
+    cfg.raft.election_max_ms = 21_000;
+}
+
+/// A leader that is removed has another ask for the lead at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_removed_leader_hands_the_lead_on() {
+    let (c, gone) = three_voters_and_a_learner_with(elects_late).await;
+    remove(&c, gone, gone).await.unwrap();
+    // It may lose this vote to the old leader's lease, and then asks again an election later.
+    until(Duration::from_secs(10), "another node asks", || {
+        let leader = |n: &Arc<Node>| n.system.status().leader;
+        others(&c, gone).iter().any(|n| leader(n) != Some(gone))
+    })
+    .await;
+}
+
+/// The nodes that follow a removed leader until the next one refuse all else that it sends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_removed_leader_is_refused_all_but_the_lead_it_hands_on() {
+    let (c, gone) = three_voters_and_a_learner_with(elects_late).await;
+    let left = others(&c, gone);
+    remove_then_follow(&c, gone).await;
+    let removed = at(&c, gone);
+    let wake = calimero_log::quiet::WakeNotice { leader: gone };
+    let wake = to_value(calimero_log::RpcRequest::Wake(wake)).unwrap();
+    let batch = |n: &Node| {
+        json!({
+            "target": n.config.node_id,
+            "items": [{ "group": SYSTEM_GROUP, "rpc": wake }],
+        })
+    };
+    for n in &left {
+        let alone = sends_raft(&removed, n, SYSTEM_GROUP).await.unwrap_err();
+        assert_eq!(alone.code, "NODE_REMOVED", "{alone}");
+        let sent = removed
+            .peer_post(&n.config.public_url, "internal/raft-batch", &batch(n))
+            .await;
+        let batched: ApiError = sent.unwrap_err().downcast().unwrap();
+        assert_eq!(batched.code, "NODE_REMOVED", "{batched}");
+    }
+    let follows = |n: &Arc<Node>| n.system.status().leader == Some(gone);
+    assert!(left.iter().any(follows), "none follows it any more");
+}
+
+/// Remove leader `gone` while the others hear only it, so they know that it left and of no other
+/// leader.
+async fn remove_then_follow(c: &Cluster, gone: u64) {
+    drain(c, gone, gone).await;
+    let left = others(c, gone);
+    for n in &left {
+        hears_only(c, n, gone, true);
+    }
+    remove(c, gone, gone).await.unwrap();
+    until(EVENTUALLY, "the others know that it left", || {
+        left.iter().all(|n| !n.is_raft_sender(gone))
+    })
+    .await;
 }
 
 /// A cluster whose leader's removal is written and not committed, its id, and the nodes that wrote
@@ -287,7 +355,11 @@ async fn a_removed_leader_refuses_requests_at_once() {
     refuses_a_write_at_once(&c, gone).await;
     let refused = there.auth().me().await.unwrap_err();
     assert_eq!(refused.code(), Some("NODE_REMOVED"), "{refused}");
+}
 
+/// So does one that goes on leading, as it hears nothing from the others.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_leader_on_its_way_out_that_hears_nothing_refuses_writes_at_once() {
     let (c, gone, _) = a_leader_on_its_way_out(None).await;
     // It hears nothing from the others, answers included, so it goes on leading.
     testing::silence_raft(&at(&c, gone).config.public_url, SYSTEM_GROUP, true);
@@ -755,7 +827,13 @@ async fn refuses_a_write_at_once(c: &Cluster, gone: u64) {
     let id = others(c, gone)[0].config.node_id;
     let proof = proof(c, id);
     let asked = std::time::Instant::now();
-    let refused = node.sys_write(&SystemCmd::DrainNode { id, proof }).await;
+    let refused = node
+        .sys_write(&SystemCmd::DrainNode {
+            id,
+            before_moves: false,
+            proof,
+        })
+        .await;
     let took = asked.elapsed();
     let refused = refused.unwrap_err();
     let told = (refused.status, refused.code.as_str());
@@ -803,7 +881,11 @@ async fn a_node_whose_removal_is_taken_back_takes_writes_again() {
     })
     .await;
     let proof = proof(&c, 4);
-    let drain = SystemCmd::DrainNode { id: 4, proof };
+    let drain = SystemCmd::DrainNode {
+        id: 4,
+        before_moves: false,
+        proof,
+    };
     let _ = old.sys_write(&drain).await.unwrap();
 }
 
@@ -1150,20 +1232,24 @@ async fn a_node_removed_while_the_leader_admits_it_stays_out() {
 /// The operator's signature for a removal of `id`.
 pub(super) fn proof(c: &Cluster, id: u64) -> serde_json::Value {
     let args = json!({ "id": id });
-    let statement =
-        calimero_control_plane::proof::Statement::new("cluster", "__remove_node", &args);
+    let statement = harness::operator_statement("cluster", "__remove_node", &args);
     let signature = harness::operator_sign(&statement.operator_message(&c.name));
     let signature = hex::encode(signature);
     to_value(calimero_control_plane::proof::OperatorProof {
         statement,
         signature,
+        at: 0,
     })
     .unwrap()
 }
 
 async fn start_draining(c: &Cluster, leader: u64, id: u64) {
     let proof = proof(c, id);
-    let drain = SystemCmd::DrainNode { id, proof };
+    let drain = SystemCmd::DrainNode {
+        id,
+        before_moves: false,
+        proof,
+    };
     let _drained = at(c, leader).sys_write(&drain).await.unwrap();
 }
 
@@ -1685,6 +1771,7 @@ async fn a_struck_node_stays_until_a_groups_voter_change_is_committed() {
     let signed = proof(&c, gone);
     let drained = SystemCmd::DrainNode {
         id: gone,
+        before_moves: false,
         proof: signed,
     };
     let _ = lead.sys_write(&drained).await.unwrap();
@@ -1779,6 +1866,7 @@ async fn a_learner_that_caught_up_votes_while_a_removal_waits_for_another() {
         .join_with(|cfg| testing::silence_raft(&cfg.public_url, SYSTEM_GROUP, true))
         .await;
     assert_eq!(behind, 3, "node 4");
+    testing::leave_wait(&at(&c, leader).config.public_url, Duration::from_secs(2));
     drain(&c, leader, gone).await;
     let _ = strike(&c, leader, gone).await;
     let caught_up = c.join().await as u64 + 1;
@@ -2768,4 +2856,39 @@ async fn a_node_whose_vote_moved_while_it_was_down_refuses_who_left_the_organiza
     let there = anew_at(&c, &bob, gone).await;
     let here = refused(there.orgs().metadata(&org, told).await.map(drop));
     assert_eq!(here, write);
+}
+
+/// A struck leader hands the system group to a voter that takes it, though the one it asks first
+/// has just stopped answering: else the group has no leader until an election.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_struck_leader_hands_on_to_a_voter_that_answers() {
+    // Its election, and the time a voter counts as answering, are longer than the hand-over.
+    let (c, gone) = three_voters_and_a_learner_with(|cfg| {
+        cfg.raft.election_min_ms = 4_000;
+        cfg.raft.election_max_ms = 5_000;
+    })
+    .await;
+    hold_removals(&c, true);
+    let _struck = strike(&c, gone, gone).await;
+    let old = at(&c, gone);
+    until(EVENTUALLY, "every voter has the log", || {
+        let m = old.system.metrics();
+        let held = m.replication.unwrap_or_default();
+        held.values()
+            .all(|l| l.as_ref().map(|l| l.index) == m.last_log_index)
+    })
+    .await;
+    let first = old.system.status().voters.into_iter().find(|v| *v != gone);
+    let url = &c.urls[first.unwrap() as usize - 1];
+    testing::silence_raft(url, SYSTEM_GROUP, true);
+    hold_removals(&c, false);
+    let asked = std::time::Instant::now();
+    until(EVENTUALLY, "another voter leads", || {
+        others(&c, gone).iter().any(|n| n.system.status().is_leader)
+    })
+    .await;
+    let took = asked.elapsed();
+    testing::silence_raft(url, SYSTEM_GROUP, false);
+    assert!(took < Duration::from_secs(3), "{took:?}");
+    goes_on_without(&c, gone).await;
 }

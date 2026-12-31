@@ -23,13 +23,14 @@
 
 package com.calimero.mero.api.models
 
+import com.calimero.mero.api.models.HealthFoundedAgain
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports and the cluster's rollback epoch (`null`: a node without a rollback counter).
+ * `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports, the cluster's rollback epoch (`null`: a node without a rollback counter) and, in a cluster founded again from its backups or a recovery disk, when that last was (`at`) and when the system state it was founded from was backed up (`backupAt`), both in Unix seconds.
  *
  * @param ok 
  * @param node 
@@ -37,6 +38,7 @@ import kotlinx.serialization.Contextual
  * @param release 
  * @param clusterVersion 
  * @param rollbackEpoch 
+ * @param foundedAgain 
  */
 @Serializable
 
@@ -58,7 +60,10 @@ data class Health (
     val clusterVersion: kotlin.String,
 
     @SerialName(value = "rollbackEpoch")
-    val rollbackEpoch: kotlin.Long?
+    val rollbackEpoch: kotlin.Long?,
+
+    @SerialName(value = "foundedAgain")
+    val foundedAgain: HealthFoundedAgain? = null
 
 ) {
 

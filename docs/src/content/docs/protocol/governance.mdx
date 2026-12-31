@@ -142,6 +142,10 @@ its own organization.
    So a signature binds once: it cannot be replayed on this cluster or
    another, nor after the key moved on.
 
+The number of publisher keys an organization binds is bounded, as are those of
+one account's organizations and of the cluster; the node judges it before it
+proposes the binding ([Quotas](/protocol/limits/#quotas)).
+
 **Rebinding.** Binding the key to another organization is the same flow with
 a new signature from the same key over the next generation. The organization
 it leaves can neither keep it nor stop it. The pinned key never changes, so a

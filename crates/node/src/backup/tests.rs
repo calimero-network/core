@@ -1,6 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+use calimero_log::state_copy::COPY_FORMAT;
 
 use super::checked::{Directory, Seen, SETTLED};
 use super::found::newest;
@@ -118,7 +120,7 @@ fn only_a_damaged_backup_is_written_again_and_from_a_snapshot_that_opens() {
 
     // One of a later format is not damaged, though this release does not open it.
     let mut later = m.clone();
-    later.format = FORMAT + 1;
+    later.format = calimero_log::state_copy::COPY_FORMAT + 1;
     let sealed = seal_manifest(&key, &name, &later).unwrap();
     let beside = manifest_path(&dir.path().join(SYSTEM), &name);
     std::fs::write(&beside, &sealed).unwrap();
@@ -190,10 +192,16 @@ fn a_backup_stopped_at_its_manifest_is_not_there_yet() {
     calimero_log::write_snapshot_file(&key, m.group, &m.snapshot_id, &snap, &plain_rows()).unwrap();
     let at = dir.path().join("app");
     // The manifest cannot be written: the pass stops where a crash would.
-    let blocked = at.join(format!(".{name}{MANIFEST_SUFFIX}.tmp"));
+    let blocked = manifest_path(&at, &name);
     std::fs::create_dir_all(&blocked).unwrap();
     let _stopped = write(dir.path(), &key, &snap, &m).unwrap_err();
-    assert!(!at.join(&name).exists());
+    let _stopped = write_rows(dir.path(), &key, &plain_rows(), &m).unwrap_err();
+    let left = names(&at).unwrap();
+    assert_eq!(
+        left,
+        [format!("{name}{MANIFEST_SUFFIX}")],
+        "it leaves nothing"
+    );
 
     std::fs::remove_dir(&blocked).unwrap();
     assert!(write(dir.path(), &key, &snap, &m).unwrap());
@@ -510,6 +518,16 @@ fn a_note_that_does_not_read_is_told_and_lost_and_found_is_no_app() {
     assert!(e.to_string().contains("unread/segments/.waiting"), "{e}");
 }
 
+/// An operator puts the backups a cluster is founded again from into such a folder.
+#[test]
+fn a_hidden_folder_of_a_backup_directory_is_no_app() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["app", ".restore"] {
+        std::fs::create_dir(dir.path().join(name)).unwrap();
+    }
+    assert_eq!(app_names(dir.path()).unwrap(), ["app"]);
+}
+
 #[test]
 fn what_waited_before_a_note_read_is_added_to_it() {
     let waits = |first: u64, last: u64, lost: u64| Waiting {
@@ -585,6 +603,43 @@ fn a_segment_stays_for_a_backup_written_before_the_clock_went_back() {
     pass(2);
     let kept = kept_segments(dir.path(), "app").unwrap();
     assert!(kept.contains(&segment_name(&key, &"a".repeat(64))));
+}
+
+/// The state may have dropped them long before the oldest copy, by a clock that was wrong.
+#[test]
+fn the_segments_of_the_copy_the_pieces_go_on_from_stay() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = file_key(&[7; 32], "app");
+    let (listed, other) = (hash_of("listed"), hash_of("other"));
+    for hash in [listed, other] {
+        keep_segment(dir.path(), "app", &key, &hash.to_string(), b"x", None).unwrap();
+    }
+    let pass = |now, kept| {
+        let found = GroupBackup {
+            written_at: Some(now),
+            ..GroupBackup::default()
+        };
+        let mut group = CheckedGroup::of_pieces(3, found, [].into(), kept, now, None);
+        group.may_prune = true;
+        group.prune_segments(dir.path(), "app", &key, None).unwrap();
+        let names = kept_segments(dir.path(), "app").unwrap();
+        names.into_iter().filter(|n| !n.starts_with('.')).collect()
+    };
+    let names = |of: &[SegmentHash]| -> BTreeSet<String> {
+        of.iter()
+            .map(|h| segment_name(&key, &h.to_string()))
+            .collect()
+    };
+    // While no clean-up said what the copies list, any may be of one.
+    for now in [100, 200] {
+        let left: BTreeSet<String> = pass(now, None);
+        assert_eq!(left, names(&[listed, other]));
+    }
+    let kept = SegmentsKept {
+        oldest: 300,
+        segments: [listed].into(),
+    };
+    assert_eq!(pass(300, Some(kept)), names(&[listed]));
 }
 
 /// What an earlier note says of a segment is in question until a clean-up looked at it.
@@ -1115,7 +1170,7 @@ fn a_newer_release_or_format_is_refused_clearly() {
     assert!(e.to_string().contains("1.0.0"), "{e}");
 
     let mut future = manifest("app", &name);
-    future.format = FORMAT + 1;
+    future.format = COPY_FORMAT + 1;
     future.merod = "9.0.0".into();
     let sealed = seal_manifest(&key, &name, &future).unwrap();
     let e = open_manifest(&key, "app", &name, &sealed).unwrap_err();
@@ -1185,12 +1240,118 @@ fn a_group_is_backed_up_at_or_past_its_newest_backup() {
     check_none_newer(dir.path(), "app", 5, 1).unwrap();
 }
 
+/// A backup of session group `k` in `dir`, at `index`: its file.
+fn session_backup(dir: &Path, k: u32, index: u64) -> PathBuf {
+    let subject = session_subject(k);
+    let name = add_backup(dir, &subject, index, session_group(k), index);
+    dir.join(subject).join(name)
+}
+
+/// An old backup of a session group goes, also one a kill left without its file or with that not
+/// yet under its name. What is another group's, another cluster's or no backup stays.
+#[test]
+fn old_session_backups_go_and_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let whole = session_backup(dir.path(), 0, 1);
+    let cut = session_backup(dir.path(), 0, 2);
+    std::fs::remove_file(&cut).unwrap();
+    let unnamed = session_backup(dir.path(), 0, 3);
+    let waits = aside(
+        unnamed.parent().unwrap(),
+        unnamed.file_name().unwrap().to_str().unwrap(),
+    );
+    std::fs::rename(&unnamed, waits).unwrap();
+    let mine = session_backup(dir.path(), 1, 1);
+    let at = mine.parent().unwrap().to_owned();
+    let other_group = add_backup(dir.path(), "session-1", 3, 3, 3);
+    let foreign = backed_up(
+        &[9; 32],
+        "session-1",
+        &file_name(9, session_group(1), "1-1-abc"),
+    );
+    for name in names(&foreign.path().join("session-1")).unwrap() {
+        let _bytes = std::fs::copy(foreign.path().join("session-1").join(&name), at.join(name));
+    }
+    for name in ["notes", "zz.snap", "zz.snap.manifest"] {
+        std::fs::write(at.join(name), b"x").unwrap();
+    }
+    let mut kept: BTreeSet<String> = names(&at).unwrap().into_iter().collect();
+    for name in names(&at).unwrap() {
+        if name.starts_with(mine.file_name().unwrap().to_str().unwrap()) {
+            let _mine = kept.remove(&name);
+        }
+    }
+    assert_eq!(kept.len(), 7, "{kept:?}");
+    std::fs::create_dir(dir.path().join("session-2")).unwrap();
+    let past = add_backup(dir.path(), "session-4", 1, session_group(0), 1);
+    let app = add_backup(dir.path(), "app", 1, session_group(0), 1);
+
+    let (_done, log) = logged(|| drop_session_backups(dir.path(), &[7; 32]));
+    assert!(log.contains("backups=4"), "{log}");
+    assert!(!whole.parent().unwrap().exists() && !dir.path().join("session-2").exists());
+    assert_eq!(
+        names(&at).unwrap().into_iter().collect::<BTreeSet<_>>(),
+        kept
+    );
+    assert!(at.join(other_group).exists());
+    assert!(dir.path().join("session-4").join(past).exists());
+    assert!(dir.path().join("app").join(app).exists());
+    let (_done, log) = logged(|| drop_session_backups(dir.path(), &[7; 32]));
+    assert!(log.is_empty(), "{log}");
+}
+
+/// Stopped after any one of its deletions, the clean-up leaves what the next one finishes.
+#[test]
+fn a_clean_up_of_session_backups_cut_short_is_finished_by_the_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = session_backup(dir.path(), 0, 1);
+    // A directory in the file's place stops it at its first deletion.
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let (_done, log) = logged(|| drop_session_backups(dir.path(), &[7; 32]));
+    assert!(log.contains("does not go"), "{log}");
+    let sealed = manifest_path(
+        &dir.path().join("session-0"),
+        file.file_name().unwrap().to_str().unwrap(),
+    );
+    assert!(sealed.exists(), "it still says whose the file is");
+    std::fs::remove_dir(&file).unwrap();
+    drop_session_backups(dir.path(), &[7; 32]);
+    assert!(!dir.path().join("session-0").exists());
+}
+
+/// Nothing goes from a directory that does not list whole, from behind a link, or from what is no
+/// directory.
+#[test]
+fn old_session_backups_stay_where_the_directory_is_not_read_for_certain() {
+    use std::os::unix::fs::{symlink, PermissionsExt as _};
+    let (dir, elsewhere) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let hidden = session_backup(dir.path(), 0, 1);
+    let linked = session_backup(elsewhere.path(), 1, 1);
+    symlink(linked.parent().unwrap(), dir.path().join("session-1")).unwrap();
+    std::fs::write(dir.path().join("session-2"), b"no directory").unwrap();
+    let next = session_backup(dir.path(), 3, 1);
+    // Files in it open, but it does not list.
+    let at = hidden.parent().unwrap();
+    let mode = |m| std::fs::set_permissions(at, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o300);
+    let (_done, log) = logged(|| drop_session_backups(dir.path(), &[7; 32]));
+    mode(0o700);
+    assert!(
+        log.contains("session-0") && log.contains("does not go"),
+        "{log}"
+    );
+    assert!(hidden.exists() && linked.exists());
+    assert!(dir.path().join("session-2").is_file());
+    assert!(!next.exists(), "the next group's go");
+}
+
 /// The newest backup of every subject is the cluster's, and a directory that does not read is
 /// not taken for an empty one.
 #[test]
 fn a_directory_is_ours_only_with_every_subject_in_it() {
     let ours = [8; 32];
-    for subject in ["0a1b2c", "tenant-org", "session-3"] {
+    for subject in ["0a1b2c", "tenant-org"] {
         let dir = backed_up(&[9; 32], subject, &file_name(9, 7, "1-1-abc"));
         let e = check_ours(dir.path(), "1.0.0", &[1; 32], &ours).unwrap_err();
         assert!(e.to_string().contains(subject), "{e}");

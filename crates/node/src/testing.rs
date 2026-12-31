@@ -409,6 +409,33 @@ impl<V> PerNode<V> {
     }
 }
 
+/// The system state with its sessions that [`keep_sessions`] took, by cluster name.
+static KEPT_SESSIONS: PerNode<crate::system::SystemState> = PerNode::new();
+
+/// Have the cluster of `node`, founded again, hold on root the sessions `node` holds now, as
+/// releases before 1.0.0-rc.50 founded one.
+pub fn keep_sessions(node: &crate::Node) {
+    KEPT_SESSIONS.set(&node.config.cluster, state_with_sessions(node));
+}
+
+/// Root's state with the sessions of every session group in it: what a recovery file held before
+/// 1.0.0-rc.50.
+#[must_use]
+pub fn state_with_sessions(node: &crate::Node) -> crate::system::SystemState {
+    let mut state = node.sys(Clone::clone);
+    for g in node.hosted_sessions() {
+        g.read_local(|m, _| crate::system::fold_sessions(&mut state, &m.state));
+    }
+    state
+}
+
+pub(crate) fn found_with_sessions(cluster: &str, state: &mut crate::system::SystemState) {
+    if let Some(kept) = KEPT_SESSIONS.get(cluster) {
+        state.sessions = kept.sessions;
+        state.used_proofs = kept.used_proofs;
+    }
+}
+
 /// The `(idle, deadline)` of the view streams of nodes that cut them sooner.
 pub(crate) static VIEW_STREAM_LIMITS: PerNode<(Duration, Duration)> = PerNode::new();
 
@@ -732,9 +759,20 @@ pub fn segment_wait(data_dir: &std::path::Path, wait: Duration) {
 /// Nodes that keep no segment they fetch.
 pub(crate) static SEGMENTS_NOT_KEPT: PerNode<bool> = PerNode::new();
 
+/// Held to read while a node stores a segment it was given.
+static KEEPING_SEGMENT: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+pub(crate) fn keeping_segment() -> std::sync::RwLockReadGuard<'static, ()> {
+    KEEPING_SEGMENT
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Make the node whose data directory is `data_dir` fail to store a segment, as on a full disk.
+/// A store under way has ended once this returns.
 pub fn keep_no_segments(data_dir: &std::path::Path, on: bool) {
     SEGMENTS_NOT_KEPT.set(data_dir, on);
+    drop(KEEPING_SEGMENT.write());
 }
 
 /// How long what a check of a restore point's files found is known, by node.
@@ -781,6 +819,75 @@ pub fn orphaned_after(data_dir: &std::path::Path, after: Duration) {
     ORPHANED_AFTER.set(data_dir, after);
 }
 
+/// Per node: how much more time passed for its clean-up of uploaded packs and full copies, and by how
+/// many seconds its wall clock was set besides.
+static CLEAN_UP_CLOCKS: PerNode<(Duration, i64)> = PerNode::new();
+/// Per node: when [`clean_up_ahead`] was last called, Unix seconds.
+static CLEAN_UPS_AHEAD: PerNode<u64> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` clean its uploaded packs and full copies up as if
+/// `more` time had passed. What comes into its backup directory from this second on comes after that.
+pub fn clean_up_ahead(data_dir: &std::path::Path, more: Duration) {
+    let (ahead, set_by) = clean_up_clock_of(data_dir);
+    CLEAN_UP_CLOCKS.set(data_dir, (ahead + more, set_by));
+    CLEAN_UPS_AHEAD.set(data_dir, crate::types::now_secs());
+}
+
+/// When a file that came into the node's backup directory `at` came for its clean-up.
+pub(crate) fn clean_up_arrival(data_dir: &std::path::Path, at: u64) -> u64 {
+    let is_before = CLEAN_UPS_AHEAD.get(data_dir).is_none_or(|since| at < since);
+    let (ahead, set_by) = clean_up_clock_of(data_dir);
+    if is_before {
+        at
+    } else {
+        (at + ahead.as_secs()).saturating_add_signed(set_by)
+    }
+}
+
+/// Set the wall clock that clean-up goes by `by` seconds ahead, or back.
+pub fn set_clean_up_clock(data_dir: &std::path::Path, by: i64) {
+    CLEAN_UP_CLOCKS.set(data_dir, (clean_up_clock_of(data_dir).0, by));
+}
+
+pub(crate) fn clean_up_clock_of(data_dir: &std::path::Path) -> (Duration, i64) {
+    CLEAN_UP_CLOCKS.get(data_dir).unwrap_or_default()
+}
+
+/// Per node: how long its builds have run when they begin.
+static BUILDS_BEGUN: PerNode<Duration> = PerNode::new();
+
+/// Make each build of a state on the node whose data directory is `data_dir` begin as if it had run
+/// for `ago`.
+pub fn builds_begun(data_dir: &std::path::Path, ago: Duration) {
+    BUILDS_BEGUN.set(data_dir, ago);
+}
+
+pub(crate) fn build_until(
+    data_dir: &std::path::Path,
+    until: std::time::Instant,
+) -> std::time::Instant {
+    until - BUILDS_BEGUN.get(data_dir).unwrap_or_default()
+}
+
+/// Per step of [`hold_clean_ups`] and node: whether its clean-ups wait there, and how many do.
+static CLEAN_UPS: [PerNode<(bool, u32)>; 2] = [const { PerNode::new() }; 2];
+
+/// Make the node whose data directory is `data_dir` hold every clean-up that found something to
+/// delete at `step` (0: before it judges that again, 1: after, and before it deletes any), until
+/// `hold` is `false`.
+pub fn hold_clean_ups(data_dir: &std::path::Path, step: usize, hold: bool) {
+    CLEAN_UPS[step].set(data_dir, (hold, 0));
+}
+
+/// How many clean-ups of the node wait at `step` under [`hold_clean_ups`].
+pub fn parked_clean_ups(data_dir: &std::path::Path, step: usize) -> u32 {
+    CLEAN_UPS[step].get(data_dir).map_or(0, |(_, n)| n)
+}
+
+pub(crate) async fn park_clean_up(data_dir: &std::path::Path, step: usize) {
+    park(&CLEAN_UPS[step], data_dir).await;
+}
+
 /// How long a stopped restore waits before its group's leader takes it up again, by node.
 pub(crate) static RESTORE_RESUME: PerNode<Duration> = PerNode::new();
 
@@ -790,6 +897,15 @@ pub fn restore_resume_after(data_dir: &std::path::Path, after: Duration) {
     RESTORE_RESUME.set(data_dir, after);
 }
 
+/// How long groups that go wait for their last pack, by node.
+pub(crate) static LAST_PIECES: PerNode<Duration> = PerNode::new();
+
+/// Have the node of `data_dir` write the last pack of the groups it drops within `within`, so that a
+/// test need not wait out `node::pieces::LAST_PIECE_WITHIN`.
+pub fn last_pieces_within(data_dir: &std::path::Path, within: Duration) {
+    LAST_PIECES.set(data_dir, within);
+}
+
 /// How long a founder waits before each write of an organization's restore, by node.
 pub(crate) static TENANT_RESTORE: PerNode<Duration> = PerNode::new();
 
@@ -797,6 +913,22 @@ pub(crate) static TENANT_RESTORE: PerNode<Duration> = PerNode::new();
 /// that a small restore takes as long as a large one.
 pub fn slow_tenant_restore(data_dir: &std::path::Path, pause: Duration) {
     TENANT_RESTORE.set(data_dir, pause);
+}
+
+/// How often an unchanged organization is backed up again, by node.
+pub(crate) static ORGANIZATION_BACKUP_EVERY: PerNode<Duration> = PerNode::new();
+
+/// Make the node on `data_dir` back an unchanged organization up again after `every`.
+pub fn back_organizations_up_every(data_dir: &std::path::Path, every: Duration) {
+    ORGANIZATION_BACKUP_EVERY.set(data_dir, every);
+}
+
+/// Which nodes back organizations up whole, as releases before did.
+pub(crate) static WHOLE_ORGANIZATIONS: PerNode<bool> = PerNode::new();
+
+/// Make the node on `data_dir` back organizations up whole, as an earlier release does.
+pub fn back_organizations_up_whole(data_dir: &std::path::Path, whole: bool) {
+    WHOLE_ORGANIZATIONS.set(data_dir, whole);
 }
 
 /// How long a leader of founding nodes none of which founds the cluster waits to say so, by node.
@@ -820,9 +952,16 @@ pub fn founding_warning(data_dir: &std::path::Path) -> Option<String> {
 pub(crate) static RESTORE_POINT_WAIT: PerNode<Duration> = PerNode::new();
 
 /// Make the node whose data directory is `data_dir` give up on a restore point after `wait`
-/// instead of what `node::RESTORE_POINT_WAIT` leaves it.
+/// instead of what `node::RESTORE_POINT_WAIT` leaves it. Zero ends the waits under way too.
 pub fn restore_point_wait(data_dir: &std::path::Path, wait: Duration) {
     RESTORE_POINT_WAIT.set(data_dir, wait);
+}
+
+/// Returns once [`restore_point_wait`] set the node's wait to zero.
+pub(crate) async fn restore_point_given_up(data_dir: &std::path::Path) {
+    while RESTORE_POINT_WAIT.get(data_dir) != Some(Duration::ZERO) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// How long a restore point somebody waits for may take, by node.
@@ -840,6 +979,15 @@ pub(crate) static AUTO_UPDATE_TURN: PerNode<Duration> = PerNode::new();
 /// Make a pass on the node whose data directory is `data_dir` wait `turn` for each update.
 pub fn auto_update_turn(data_dir: &std::path::Path, turn: Duration) {
     AUTO_UPDATE_TURN.set(data_dir, turn);
+}
+
+/// How long an undo or a restore waits for the present secrets of its app, by node.
+pub(crate) static SECRETS_WAIT: PerNode<Duration> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` wait `wait` for the present secrets of an app
+/// instead of `ASK_WAIT` in `node/present_secrets.rs`.
+pub fn secrets_wait(data_dir: &std::path::Path, wait: Duration) {
+    SECRETS_WAIT.set(data_dir, wait);
 }
 
 /// How long an upgrade waits for the record of the one that switched its app, by node.
@@ -989,7 +1137,7 @@ pub(crate) fn other_groups_restore_point(data_dir: &std::path::Path) -> bool {
 }
 
 /// What an undo is about to do: judge its caller, keep the newest states, write its record, answer that
-/// it is written (on the organization's leader), or seed its groups.
+/// it is written (on the organization's leader), or seed its groups. A restore writes and seeds too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UndoStep {
     Judge,
@@ -1267,6 +1415,7 @@ pub(crate) fn backup_renamed(dir: &std::path::Path) -> std::io::Result<()> {
 /// URL.
 static HIDDEN_DIGESTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static OTHER_DIGESTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static OTHER_KIND_OF_DIGESTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn list_url(list: &Mutex<Vec<String>>, url: &str, on: bool) {
     if let Ok(mut l) = list.lock() {
@@ -1341,6 +1490,11 @@ pub fn tell_other_digests(public_url: &str, on: bool) {
     list_url(&OTHER_DIGESTS, public_url, on);
 }
 
+/// Have the node at `public_url` tell digests of another version, or its own again.
+pub fn tell_digests_of_another_kind(public_url: &str, on: bool) {
+    list_url(&OTHER_KIND_OF_DIGESTS, public_url, on);
+}
+
 /// What the node at `public_url` tells of a group it has `heard` of here.
 pub(crate) fn told_digests(
     public_url: &str,
@@ -1349,6 +1503,9 @@ pub(crate) fn told_digests(
     let listed = |l: &Mutex<Vec<String>>| l.lock().is_ok_and(|l| l.iter().any(|u| u == public_url));
     if listed(&HIDDEN_DIGESTS) {
         return None;
+    }
+    if listed(&OTHER_KIND_OF_DIGESTS) {
+        heard.digests.version += 1;
     }
     if listed(&OTHER_DIGESTS) {
         let other = calimero_log::StateDigest::of_row(b"another", b"state");
@@ -1392,6 +1549,7 @@ pub fn damage_packs(dir: &std::path::Path, on: bool) {
     toggle(&DAMAGED_PACKS, dir, on);
 }
 
+#[expect(clippy::disallowed_methods, reason = "a test's pack")]
 pub(crate) fn damage_pack(dir: &std::path::Path, name: &str) -> std::io::Result<()> {
     if !is_on(&DAMAGED_PACKS, dir) {
         return Ok(());
@@ -1416,7 +1574,19 @@ pub fn fail_piece(app: &str, on: bool) {
     }
 }
 
-pub(crate) fn read_piece(app: &str) -> std::io::Result<()> {
+static SLOW_PIECES: PerNode<Duration> = PerNode::new();
+
+/// Have each read of a log for a pack take `delay` longer on the node of `data_dir`; a new `delay`
+/// counts for a read held now too.
+pub fn slow_pieces(data_dir: &std::path::Path, delay: Duration) {
+    SLOW_PIECES.set(data_dir, delay);
+}
+
+pub(crate) fn read_piece(data_dir: &std::path::Path, app: &str) -> std::io::Result<()> {
+    let began = std::time::Instant::now();
+    while (SLOW_PIECES.get(data_dir)).is_some_and(|delay| began.elapsed() < delay) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     if UNREAD_PIECES
         .lock()
         .is_ok_and(|u| u.iter().any(|a| a == app))
@@ -1513,8 +1683,8 @@ static HELD_BACKUPS: Mutex<Vec<(std::path::PathBuf, usize)>> = Mutex::new(Vec::n
 
 /// Make a backup into `dir` hold once it has listed the groups it backs up, until
 /// [`release_backups`]: a test changes which groups the node holds meanwhile. With the directory
-/// of one subject in it, only that subject's backup holds, before its snapshot is taken.
-/// [`backup_held`] says whether one waits there.
+/// of one subject in it, only that subject's backup holds, before its snapshot is taken; with
+/// `sealed` in that one, a full copy holds once its state is sealed. [`backup_held`] says whether one waits there.
 pub fn hold_backups(dir: &std::path::Path) {
     if let Ok(mut h) = HELD_BACKUPS.lock() {
         h.retain(|(d, _)| d != dir);
@@ -1551,6 +1721,11 @@ pub(crate) async fn backup_listed(dir: &std::path::Path) {
     while held(0).is_some() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
+}
+
+/// Where a full copy into `dir` has its state sealed: waits while [`hold_backups`] holds it.
+pub(crate) async fn copy_sealed(dir: &std::path::Path) {
+    backup_listed(&dir.join("sealed")).await;
 }
 
 /// Founders cut while they found their cluster ([`cut_founding`]), by data directory: at which
@@ -2135,6 +2310,27 @@ pub(crate) fn write_refused(
     let answer = answer(cmd)?;
     given.push(within);
     Some(answer)
+}
+
+/// How many writes a node made for another and answered as if it had not, by its public URL.
+static LOST_WRITTEN: PerNode<u32> = PerNode::new();
+
+/// Make the node at `public_url` answer `503` to each write it makes for a node that passed it on.
+pub fn lose_written_answers(public_url: &str) {
+    LOST_WRITTEN.set(public_url, 0);
+}
+
+/// How many answers [`lose_written_answers`] lost.
+#[must_use]
+pub fn written_answers_lost(public_url: &str) -> u32 {
+    LOST_WRITTEN.get(public_url).unwrap_or_default()
+}
+
+pub(crate) fn written_answer_lost(public_url: &str) -> Option<crate::error::ApiError> {
+    LOST_WRITTEN.set(public_url, LOST_WRITTEN.get(public_url)? + 1);
+    Some(crate::error::ApiError::unavailable(
+        "a test lost this answer",
+    ))
 }
 
 /// Nodes whose channels to a peer take a time to open, by their public URL.

@@ -115,6 +115,16 @@ pub async fn ops_signed_delete(
         .await
 }
 
+/// The operator's statement as a signer makes it now: it expires in a day.
+pub fn operator_statement(
+    subject: &str,
+    method: &str,
+    args: &serde_json::Value,
+) -> calimero_node::proof::Statement {
+    let expires = calimero_node::types::now_secs() + calimero_node::proof::OPERATOR_STATEMENT_SECS;
+    calimero_node::proof::Statement::for_operator(subject, method, args, expires)
+}
+
 /// The operator key's signature over `message`.
 pub fn operator_sign(message: &[u8]) -> Vec<u8> {
     use ed25519_dalek::Signer;
@@ -206,6 +216,7 @@ impl Cluster {
                         election_max_ms: 1000,
                         snapshot_every: 200,
                         snapshot_scale_bytes: None,
+                        ordered_tags: calimero_node::component::records::as_tested(),
                         ..calimero_log::Config::default()
                     },
                     read_wait: Duration::from_secs(2),
@@ -384,20 +395,28 @@ impl Cluster {
         }
     }
 
-    /// Deletes `segments` on every node until none holds one: a node fetches a listed segment it
-    /// lacks from one that still has it.
+    /// Deletes `segments` on every node, which store none they are given until
+    /// [`Cluster::keep_segments`]: an upload's late push or an entry's fetch would bring one back.
     #[allow(
         clippy::disallowed_methods,
         reason = "a test drops the nodes' stored bytes directly, off any runtime path"
     )]
     pub fn forget_segments(&self, segments: &[String]) {
         let nodes = || self.nodes.iter().flatten().map(|n| &n.node);
-        while nodes().any(|n| segments.iter().any(|h| n.engine.has_segment(h).unwrap())) {
-            for n in nodes() {
-                for h in segments {
-                    n.engine.delete_segment(h).unwrap();
-                }
+        for n in nodes() {
+            calimero_node::testing::keep_no_segments(&n.config.data_dir, true);
+        }
+        for n in nodes() {
+            for h in segments {
+                n.engine.delete_segment(h).unwrap();
             }
+        }
+    }
+
+    /// The nodes store the segments they are given again.
+    pub fn keep_segments(&self) {
+        for n in self.nodes.iter().flatten() {
+            calimero_node::testing::keep_no_segments(&n.node.config.data_dir, false);
         }
     }
 
@@ -1014,4 +1033,16 @@ pub fn read_until_told(
         drop(end);
         reader.join().unwrap();
     }
+}
+
+/// `client`, using the API key `body` asks for, which `person` approves with `pk`.
+pub async fn with_key(
+    client: Client,
+    person: &Client,
+    pk: &mut SoftAuthenticator,
+    body: serde_json::Value,
+) -> Client {
+    let made = person.auth().apikey_create(typed(body), Some(pk)).await;
+    client.use_api_key(&made.unwrap().key).await;
+    client
 }

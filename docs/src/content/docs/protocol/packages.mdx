@@ -519,6 +519,9 @@ Every compile (each service's component and compute component, and a raw `POST /
 | `MAX_COMPONENT_BYTES` | 47 MiB unpacked (a blob) | `413 TOO_LARGE` before compiling, since it could not reach another node |
 
 A component app's first-use prepare (`Node::prepare_bytes`) stays outside the compiler, off the workers through `spawn_blocking`.
+The components it has to compile take their turn, two at a time in the order they were asked for (`COMPILES_AT_ONCE`): a node that takes many apps over at once has the first ready long before the last.
+What no request waits for (timers, a target prepared ahead) compiles one at a time and leaves the other place to requests; a request for the same component moves it to their line.
+Each compile logs `compiled a component` with how long it waited and took (`waited_ms`, `took_ms`).
 
 #### Compute components and compute-only packages
 

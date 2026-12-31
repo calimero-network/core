@@ -352,9 +352,7 @@ fn later() -> Instant {
 fn asked() -> Asked {
     Asked {
         app: "app".into(),
-        minute: 0,
-        since: 0,
-        searching: false,
+        ..Asked::default()
     }
 }
 

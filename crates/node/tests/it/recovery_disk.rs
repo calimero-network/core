@@ -15,6 +15,7 @@
 )]
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use calimero_client::types::ViewsRequestConsistency;
@@ -25,6 +26,7 @@ use calimero_node::backup;
 use calimero_node::cluster_key::{self, Founding};
 use calimero_node::recovery_disk::{self as disk, Kind};
 use calimero_node::system::{Authority, BackupHolder, SystemState};
+use calimero_node::testing;
 use futures_util::StreamExt;
 use reqwest::Method;
 use serde_json::{json, Value};
@@ -109,8 +111,7 @@ fn opened(dir: &Path, name: &str, secret: &[u8; 32]) -> Value {
     json!({ "file": name, "key": hex::encode(*key) })
 }
 
-/// A pass writes what changed since the last file, though both changes fell within one second and
-/// left root at one index.
+/// A pass writes what changed since the last file, though both changes fell within one second.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_change_in_the_second_of_the_last_recovery_file_is_in_the_next() {
     let c = Cluster::start_with(1, operator_upgrades).await;
@@ -126,8 +127,8 @@ async fn a_change_in_the_second_of_the_last_recovery_file_is_in_the_next() {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     let into_second = Duration::from_nanos(now.unwrap().subsec_nanos().into());
     tokio::time::sleep(Duration::from_secs(1) - into_second).await;
-    for _ in 0..2 {
-        let _token = alice.refresh().await.unwrap();
+    for name in ["first", "second"] {
+        let _org = alice.orgs().create(name, None, None).await.unwrap();
         let _pass = node.write_recovery().await.unwrap();
     }
     tokio::time::sleep(Duration::from_millis(1100)).await;
@@ -140,7 +141,18 @@ async fn a_change_in_the_second_of_the_last_recovery_file_is_in_the_next() {
     let file = disk::read(&at.join(newest(&at, "system."))).unwrap();
     let key = disk::open_key(&file.header, &secret).unwrap();
     let state: SystemState = serde_json::from_slice(&file.whole(&key).unwrap()).unwrap();
-    assert_eq!(state.sessions.rotated_refresh.len(), 2);
+    let names: Vec<_> = state
+        .orgs
+        .records
+        .values()
+        .map(|o| o.name.clone())
+        .collect();
+    assert!(
+        ["first", "second"]
+            .iter()
+            .all(|n| names.contains(&(*n).to_owned())),
+        "{names:?}"
+    );
 }
 
 /// Every mero-kms of a cluster is gone: no node's K_r, no copy of its K_c.
@@ -152,7 +164,7 @@ async fn a_change_in_the_second_of_the_last_recovery_file_is_in_the_next() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     let mut old = Cluster::start_with(3, operator_upgrades).await;
-    let (alice, _pk) = signed_up(&old, 0, "alice").await;
+    let (alice, mut pk) = signed_up(&old, 0, "alice").await;
     let kv = deploy(&alice).await;
     for (k, v) in [("a", "1"), ("b", "2")] {
         put(&alice, &kv, k, v).await;
@@ -244,6 +256,7 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     for prefix in [app.clone(), format!("seg-{kv}.")] {
         assert!(move_files(&disk_at, other_disk.path(), &prefix) > 0);
     }
+    drop((survivor, g)); // a node's stop waits for whoever still holds its store
     for i in 0..3 {
         old.stop(i).await;
     }
@@ -315,6 +328,10 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
         || founder.node.founding_id().is_some_and(|id| id != first),
     )
     .await;
+    let again = founder.node.sys(|s| *s.founded_again).unwrap();
+    let written_at: u64 = system.split('.').nth(2).unwrap().parse().unwrap();
+    assert_eq!(again.backup_at, written_at, "as {system} says");
+    assert!(again.at >= written_at, "{again:?}");
     let full = founder.node.backup_everything().await.unwrap();
     assert!(full.written > 0, "{full:?}");
     let founded = calimero_node::backup::find_newest(
@@ -347,7 +364,7 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     )
     .await;
 
-    // Alice is back with her refresh token; her app waits for its file.
+    // Alice signs in with her passkey; her app waits for its file.
     let cl = Client::connect(
         &peers[&1],
         Policy {
@@ -356,19 +373,22 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
         },
     )
     .unwrap();
-    cl.use_session(alice.session().await.unwrap()).await;
-    let _fresh = cl.refresh().await.unwrap();
+    let _s = cl.sign_in(&mut pk).await.unwrap();
     let e = get(&cl, &kv, "a").await.unwrap_err();
     assert_eq!(e.code(), Some("APP_RESTORING"), "{e}");
 
     copy_dir(other_disk.path(), &disk_at);
+    let mut asked = json!({ "recovery": opened(&disk_at, &app_file, &secret), "group": 1 });
+    let refused = op.ops().restore(&kv, typed(asked.clone()), None).await;
+    assert_eq!(
+        refused.unwrap_err().code(),
+        Some("BAD_REQUEST"),
+        "it names no group"
+    );
+    let _group = asked.as_object_mut().unwrap().remove("group");
     let restored = op
         .ops()
-        .restore(
-            &kv,
-            typed(json!({ "recovery": opened(&disk_at, &app_file, &secret) })),
-            Some(&operator_sign),
-        )
+        .restore(&kv, typed(asked), Some(&operator_sign))
         .await
         .map(wire)
         .unwrap();
@@ -463,6 +483,112 @@ async fn waiting_founder(config: &calimero_node::Config) -> calimero_node::Runni
     })
     .await;
     founder
+}
+
+/// A cluster that an earlier release founded again holds sessions in its system group: its recovery
+/// file has none of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_recovery_file_has_no_session_an_earlier_founding_brought_back() {
+    let mut old = Cluster::start_with(1, operator_upgrades).await;
+    let (_alice, _pk) = signed_up(&old, 0, "alice").await;
+    let (secret, public) = disk::new_keypair();
+    let ops_at = ops(&old.urls[0]).await;
+    let public = hex::encode(public);
+    let set = ops_at.ops();
+    let set = set.set_backup_key(&public, Some(&operator_sign));
+    let _set = set.await.unwrap();
+    let node = Arc::clone(&old.nodes[0].as_ref().unwrap().node);
+    testing::keep_sessions(&node);
+    let _report = node.backup_everything().await.unwrap();
+    let store = tempfile::tempdir().unwrap();
+    crate::restore::collect(node.config.backup_dir.as_ref().unwrap(), store.path());
+    let name = old.name.clone();
+    drop(node);
+    old.stop(0).await;
+
+    let new = Cluster::start_with(1, |config| {
+        operator_upgrades(config);
+        config.cluster.clone_from(&name);
+        config.restore_from = Some(store.path().to_owned());
+    })
+    .await;
+    let node = &new.nodes[0].as_ref().unwrap().node;
+    assert_eq!(node.sys(|s| s.sessions.refresh.len()), 1);
+    let _pass = node.write_recovery().await.unwrap();
+    let recovery = node.config.recovery_dir.as_deref().unwrap();
+    let at = disk::holder_dir(recovery, &BackupHolder::Operator);
+    let file = disk::read(&at.join(newest(&at, "system."))).unwrap();
+    let key = disk::open_key(&file.header, &secret).unwrap();
+    let state: SystemState = serde_json::from_slice(&file.whole(&key).unwrap()).unwrap();
+    assert_eq!(state.accounts.records.len(), 1);
+    assert!(state.sessions.refresh.is_empty());
+}
+
+/// A recovery file of an earlier release holds the cluster's sessions: a founding from it brings
+/// back none, live or exchanged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_recovery_file_with_sessions_in_it_brings_none_back() {
+    let mut old = Cluster::start_with(1, operator_upgrades).await;
+    let (alice, mut pk) = signed_up(&old, 0, "alice").await;
+    let mut sessions = vec![alice.session().await.unwrap()];
+    sessions.push(alice.refresh().await.unwrap());
+    let node = Arc::clone(&old.nodes[0].as_ref().unwrap().node);
+    let state = testing::state_with_sessions(&node);
+    assert_eq!(state.sessions.refresh.len(), 1);
+    assert_eq!(state.sessions.rotated_refresh.len(), 1);
+    let (secret, public) = disk::new_keypair();
+    let lost = Lost {
+        name: old.name.clone(),
+        disk: tempfile::tempdir().unwrap(),
+        secret: *secret,
+    };
+    let subject = disk::Subject {
+        kind: Kind::System,
+        holder: BackupHolder::Operator,
+        cluster: old.name.clone(),
+        app: None,
+        org: None,
+        hash: None,
+        group: SYSTEM_GROUP,
+        index: node.system.applied(),
+        written_at: 1,
+        merod: "1.0.0-rc.49".into(),
+        release: String::new(),
+        node: 1,
+    };
+    let (key, attestation) = node.recovery_signer().await.unwrap();
+    let signer = disk::NodeSigner {
+        key: &key,
+        attestation: &attestation,
+    };
+    let at = disk::holder_dir(lost.disk.path(), &BackupHolder::Operator);
+    let body = serde_json::to_vec(&state).unwrap();
+    let file = disk::write(&at, subject, &public, &signer, |out| out(&body));
+    assert!(file.unwrap().is_some());
+    drop(node);
+    old.stop(0).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = lost.founder(dir.path());
+    config.recover_from = Some(lost.disk.path().to_owned());
+    let founder = waiting_founder(&config).await;
+    let _done = lost.recover(&config.public_url).await.unwrap();
+    founder.node.sys(|s| {
+        assert!(s.accounts.records.len() == 1);
+        assert!(s.sessions.refresh.is_empty() && s.sessions.rotated_refresh.is_empty());
+    });
+    let policy = Policy {
+        allow_mock: true,
+        ..Policy::default()
+    };
+    let cl = Client::connect(&config.public_url, policy).unwrap();
+    for session in sessions {
+        cl.use_session(session).await;
+        let e = crate::restore::refresh_caught_up(&cl).await.unwrap_err();
+        assert!(e.to_string().starts_with("401"), "{e}");
+    }
+    let _s = cl.sign_in(&mut pk).await.unwrap();
+    founder.stop().await;
 }
 
 /// A founder that took its key from backups takes no recovery file, whatever it is started again
@@ -731,6 +857,7 @@ async fn an_accounts_apps_come_back_with_its_own_key_on_a_new_cluster() {
         &survivor.config.recovery_dir.clone().unwrap(),
         disk_copy.path(),
     );
+    drop(survivor); // a node's stop waits for whoever still holds its store
     for i in 0..3 {
         old.stop(i).await;
     }
@@ -859,6 +986,7 @@ async fn an_import_goes_on_past_an_app_that_fails_and_a_caller_that_left() {
     .await;
     assert!(survivor.write_recovery().await.unwrap().written >= 1);
     copy_dir(&recovery_dir, disk_copy.path());
+    drop(survivor); // a node's stop waits for whoever still holds its store
     for i in 0..3 {
         old.stop(i).await;
     }

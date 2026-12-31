@@ -8,6 +8,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
 
+use calimero_log::types::LogId;
 use calimero_log::{
     lease_clock, BoxFuture, Engine, Group, GroupId, LeaseTime, NodeId, Proposal, RpcRequest,
     RpcResponse, SnapshotLease, Transport, WriteError,
@@ -37,6 +38,7 @@ mod backup_files;
 mod backup_pass;
 pub(crate) mod blob_guards;
 pub(crate) mod builds;
+pub(crate) mod clean_up;
 mod cluster_version;
 mod component;
 pub mod difference;
@@ -93,6 +95,7 @@ const OLD_SEARCH_DIR: &str = "search";
 pub use component::{AttemptLimits, ComputeLimits};
 pub(crate) use job::JobAttestError;
 pub use job::{JobPeer, JOB_CONTROL_TIMEOUT, MAX_INFLIGHT_JOB_OPS};
+pub(crate) use peers::ToldMembers;
 pub use peers::{
     takes_unbound_receipt_key, Issuer, PeerIdentity, Unidentified, APPLIED_GROUP_HEADER,
     APPLIED_INDEX_HEADER, CALLER_ATTEST_WAIT, ISSUER_ATTEST_WAIT, ISSUER_RETRY_SECS,
@@ -873,6 +876,7 @@ pub struct Node {
     /// What this node's last backup pass found in `--backup-dir` (`GET /ops/status`).
     backups_checked: Mutex<Option<Arc<crate::backup::Checked>>>,
     pub(crate) backup_files: backup_files::BackupFiles,
+    clean_up: clean_up::CleanUp,
     pub(crate) pieces: pieces::Pieces,
     /// Held while this node places a new tenant or session group and records it
     /// (`FoundGroup`), so the groups it founds in one reconcile each count the ones before
@@ -883,6 +887,8 @@ pub struct Node {
     pub(crate) restoring_system: tokio::sync::Mutex<()>,
     /// When [`Node::found`] warns that the cluster is not founded yet.
     founding_warning: Mutex<Repeated>,
+    /// What it last said then, for the operator.
+    founding_error: Mutex<Option<String>>,
     /// Per organization, root's registries epoch (`SystemMachine::registries_epoch`)
     /// at which this node found its tenant's replica of root's registries
     /// matching root's (`Node::sync_tenant`): until an entry that may change a
@@ -1551,6 +1557,10 @@ pub const LEADER_ANSWER_WAIT: Duration = Duration::from_secs(5);
 /// leader answered one.
 pub const SYS_FRESH_RETRY: Duration = Duration::from_millis(100);
 
+/// How often a wait for an organization's log looks whether the organization left this node: long
+/// enough for a new voter, which root does not name yet, to be sent what it waits for.
+const LEFT_CHECK: Duration = Duration::from_millis(500);
+
 /// The least time between two rounds on root this node begins before it refuses its peers
 /// (`Node::caught_up_to_refuse`).
 pub const REFUSAL_ROUND_EVERY: Duration = Duration::from_millis(200);
@@ -2014,6 +2024,7 @@ impl Node {
             sessions: RwLock::new(BTreeMap::new()),
             restoring_system: tokio::sync::Mutex::new(()),
             founding_warning: Mutex::new(Repeated::default()),
+            founding_error: Mutex::default(),
             registries_checked: Mutex::new(HashMap::new()),
             accounts_checked: Mutex::new(HashMap::new()),
             session_reads: (0..crate::system::shard::SESSION_SHARDS)
@@ -2032,6 +2043,7 @@ impl Node {
             unkept_builds: Mutex::default(),
             backups_checked: Mutex::new(None),
             backup_files: backup_files::BackupFiles::default(),
+            clean_up: clean_up::CleanUp::default(),
             pieces: pieces::Pieces::default(),
             placing: tokio::sync::Mutex::new(()),
             inflight,
@@ -2201,6 +2213,29 @@ impl Node {
     pub fn sys<R>(&self, f: impl FnOnce(&SystemState) -> R) -> R {
         self.system_shard(&crate::system::shard::ShardId::Root)
             .read_local(|m, _| f(&m.state))
+    }
+
+    /// What `read` finds in the system state, kept current until the node stops. An apply holds the
+    /// lock [`Node::sys`] waits for, so what must answer at any time only looks here.
+    pub(crate) fn live<T: Send + Sync + 'static>(
+        self: &Arc<Self>,
+        read: impl Fn(&Self) -> T + Send + 'static,
+    ) -> tokio::sync::watch::Receiver<T> {
+        let stop = self.stopping.clone();
+        let mut applied = self.system.subscribe_applied();
+        let (now, value) = tokio::sync::watch::channel(read(self));
+        let weak = Arc::downgrade(self);
+        drop(tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    () = stop.cancelled() => return,
+                    changed = applied.changed() => if changed.is_err() { return },
+                }
+                let Some(node) = weak.upgrade() else { return };
+                let _previous = now.send_replace(read(&node));
+            }
+        }));
+        value
     }
 
     /// [`Node::sys`] with the machine, for what it derives from the state
@@ -2986,7 +3021,8 @@ impl Node {
                 let wait = CatchUp::on(self.tenant_group_of(&waited));
                 let caught_up = match (org_index, self.hosted_tenant(&waited)) {
                     (Some(at), Some(g)) if g.id() == at.group => {
-                        g.wait_applied(at.index, self.config.read_wait).await
+                        let wait = self.config.read_wait;
+                        self.org_applied(&waited, &g, at.index, wait).await
                     }
                     // While a replica moves here its organization may not be held yet: no route's
                     // mistake, so neither warned about nor counted as one.
@@ -3013,6 +3049,30 @@ impl Node {
         !self.config.sys_read_lease.is_zero() && ACCESS_LEASE.try_with(|_| ()).is_err()
     }
 
+    /// Wait until `g`, this node's copy of `org`, applied `index`; `false` once root names it no
+    /// holder: a node that left the group is sent no more of its log, nor told that it left.
+    async fn org_applied(
+        &self,
+        org: &str,
+        g: &Group<SystemMachine>,
+        index: u64,
+        wait: Duration,
+    ) -> bool {
+        let left = async {
+            loop {
+                tokio::time::sleep(LEFT_CHECK).await;
+                if !self.named_to_hold(org) {
+                    return;
+                }
+            }
+        };
+        tokio::select! {
+            biased;
+            applied = g.wait_applied(index, wait) => applied,
+            () = left => false,
+        }
+    }
+
     /// [`Node::tenant_group_fresh`] with a read-index lease of `lease` (zero: a round begun
     /// after the call): whether this node caught up with the group's leader, `None` when no
     /// leader answered, this node does not host the group or its own copy is stopped.
@@ -3027,7 +3087,7 @@ impl Node {
             let read = self.index_of_leader(&g, of);
             let index = rounds.round(lease, Box::pin(read)).await;
             if let Some(i) = index {
-                return Some(g.wait_applied(i, self.catch_up_wait()).await);
+                return Some(self.org_applied(org, &g, i, self.catch_up_wait()).await);
             }
             if tokio::time::Instant::now() >= deadline {
                 return None;
@@ -3176,14 +3236,10 @@ impl Node {
         )))
     }
 
-    /// Root's system state with the sessions of every session group this node
-    /// hosts folded in (`system::fold_sessions`): what a recovery file holds, so
-    /// a cluster founded again from it keeps its sessions.
-    pub(crate) fn sys_with_sessions(&self) -> SystemState {
+    /// Root's system state without the sessions it holds: what a recovery file holds.
+    pub(crate) fn sys_without_sessions(&self) -> SystemState {
         let mut state = self.sys(Clone::clone);
-        for g in self.hosted_sessions() {
-            g.read_local(|m, _| crate::system::fold_sessions(&mut state, &m.state));
-        }
+        state.sessions = crate::system::Sessions::default();
         state
     }
 
@@ -3969,13 +4025,49 @@ impl Node {
         // An organization's command, on a node that holds no copy of it, is written by a node
         // that does: judging it and bringing the tenant's replica of root in step need the
         // tenant's records (`internal/system/write`).
-        if let crate::system::shard::ShardId::Tenant(org) = self.shard_of(cmd) {
-            self.await_org_placed(&org).await;
-            if self.reads_org_remotely(&org) {
-                return self.sys_write_on_holder(&org, cmd).await;
+        let shard = self.shard_of(cmd);
+        if let crate::system::shard::ShardId::Tenant(org) = &shard {
+            self.await_org_placed(org).await;
+            if self.reads_org_remotely(org) {
+                return self.sys_write_on_holder(org, cmd).await;
+            }
+        }
+        let group = self.writes_to(&shard);
+        if let Some(group) = group.filter(|g| g.status().leader.is_none()) {
+            if let Some((id, addr)) = self.leader_elsewhere(&group, &shard).await {
+                return self.sys_write_at_leader(id, &addr, cmd).await;
             }
         }
         self.sys_write_here(cmd).await
+    }
+
+    /// [`Node::sys_write`] by the leader `id` at `addr` of a group whose replica here hears of no
+    /// leader, which could neither judge `cmd` nor take it. Sent once: one that is not answered may
+    /// have applied.
+    async fn sys_write_at_leader(
+        &self,
+        id: NodeId,
+        addr: &str,
+        cmd: &SystemCmd,
+    ) -> Result<Value, ApiError> {
+        let body = serde_json::to_value(cmd).map_err(|e| ApiError::internal(&e.to_string()))?;
+        let write = self.peer_post(addr, "internal/system/write", &body);
+        let v = match tokio::time::timeout_at(system_write_deadline(), write).await {
+            Ok(Ok(v)) => v,
+            Ok(Err(e)) => {
+                return Err(e.downcast::<ApiError>().unwrap_or_else(|e| {
+                    debug!(leader = id, error = %e, "the leader did not answer a write");
+                    ApiError::unavailable("the leader did not answer; the write may still apply")
+                }))
+            }
+            Err(_) => {
+                return Err(ApiError::unavailable(
+                    "the leader did not answer in time; the write may still apply",
+                ))
+            }
+        };
+        let _caught_up = self.sys_fresh().await;
+        Ok(v)
     }
 
     /// [`Node::sys_write`] on this node, whether or not it holds the organization the command
@@ -4535,14 +4627,17 @@ impl Node {
     }
 
     /// The address of the replica to pass a request on to: none of `tried`, until all of them
-    /// were. The leader this node knows comes first, then the group's voters.
+    /// were. The leader this node knows comes first, then the group's voters. The replicas are those
+    /// of now: `app` is the record as the request began, and the app may have moved since.
     pub(crate) fn next_replica(&self, app: &AppRecord, tried: &mut Vec<NodeId>) -> Option<String> {
+        let now = self.app_here(&app.app_id);
+        let on = now.as_ref().map_or(&app.replicas, |a| &a.replicas);
         let (leader, voters) = self
             .replica_group_even_empty(app)
             .map(|g| g.status())
             .map_or((None, Vec::new()), |s| (s.leader, s.voters));
         let replicas: Vec<(NodeId, String)> =
-            pass_on_order(&app.replicas, self.config.node_id, leader, &voters)
+            pass_on_order(on, self.config.node_id, leader, &voters)
                 .into_iter()
                 .filter_map(|r| Some((r, self.addr_of(r)?)))
                 .collect();
@@ -5110,6 +5205,7 @@ impl Node {
         }
         let mut machine = AppMachine::new(app.app_id.clone());
         machine.newly_listed = Some(Arc::clone(&self.newly_listed));
+        let kept = self.keep_log_over_start(app.group)?;
         let g = self.engine.start_group(app.group, machine).await?;
         g.set_read_lease(self.app_read_lease_now());
         let _prev = self
@@ -5117,6 +5213,7 @@ impl Node {
             .write()
             .map_err(|e| eyre::eyre!("{e}"))?
             .insert(app.group, Arc::clone(&g));
+        self.await_word_of_packs(app.group, kept);
         // Only `replicas[0]` initializes: at creation the node that forms the
         // group, later one that holds it already (openraft refuses to
         // initialize a node with a vote or a log, which `initialize` treats as
@@ -5790,14 +5887,31 @@ impl Node {
                 .founding_warning
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if warning.due(tokio::time::Instant::now(), wait) {
+            let due = warning.due(tokio::time::Instant::now(), wait);
+            // What may pass by itself is told once the log says it, anything else at once.
+            if due || wait.is_zero() {
+                *self.last_founding_error() = Some(restore::why_not_founded(e));
+            }
+            if due {
                 let error = format!("{e:#}");
                 warn!(%error, "the cluster is not founded yet");
                 #[cfg(feature = "testing")]
                 crate::testing::FOUNDING_WARNING.set(&self.config.data_dir, error);
             }
         }
+        if done.is_ok() {
+            *self.last_founding_error() = None;
+        }
         done.is_ok() && !self.sys(is_being_founded)
+    }
+
+    fn last_founding_error(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        (self.founding_error.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Why this node cannot found its cluster yet: a code and a sentence, which name no file.
+    pub(crate) fn founding_error(&self) -> Option<String> {
+        self.last_founding_error().clone()
     }
 
     /// How this node founds its cluster; `None`: it does not.
@@ -5888,6 +6002,7 @@ impl Node {
         self.ask_whether_removed();
         // A leader voted out of a group hands it on.
         self.engine.set_transfer_leader(true);
+        self.learn_members().await;
         if !self.found().await {
             return;
         }
@@ -5980,7 +6095,8 @@ impl Node {
                 continue;
             }
             if let Some(g) = self.app_group(group) {
-                self.write_last_piece(&g, pieces::LAST_PIECE_WITHIN).await;
+                self.write_last_pieces(&[g], self.last_pieces_within())
+                    .await;
             }
             let stopped = self.apps.write().ok().and_then(|mut a| a.remove(&group));
             self.drop_left(group, stopped).await;
@@ -6220,16 +6336,18 @@ impl Node {
         }
     }
 
+    /// The command that brings `org`'s group `g` to root's cluster version, where it is behind.
+    fn tenant_lag(&self, g: &Group<SystemMachine>, org: &str) -> Option<SystemCmd> {
+        g.read_local(|m, _| self.sys(|root| crate::system::tenant_marks_lag(org, &m.state, root)))
+    }
+
     /// What a tenant's leader keeps in step each reconcile. Each step is bounded on its own, so
     /// a slow one does not starve the later ones, and is redone from the groups' state.
     async fn lead_tenant(&self, g: &Group<SystemMachine>, org: &crate::types::OrgId) {
-        let lag = g.read_local(|m, _| {
-            self.sys(|root| crate::system::tenant_marks_lag(org, &m.state, root))
-        });
         // A write of ours still in the log (a cut one) commits before any later entry of the
         // group, so none is proposed behind it (checked before each step): it would wait out
         // its bound for nothing.
-        if let Some(cmd) = lag.filter(|_| !write_in_flight(g)) {
+        if let Some(cmd) = self.tenant_lag(g, org).filter(|_| !write_in_flight(g)) {
             let _cut = self
                 .while_org_lives(org, self.write_tenant(g, org, &cmd))
                 .await;
@@ -6290,7 +6408,16 @@ impl Node {
             self.lead_tenant(&g, &org).await;
         }
         if !seeded && !self.seeds_held() && g.status().is_leader && !write_in_flight(&g) {
-            // First what only the tenant's own backup held: seeded, it takes changes. Each write
+            // The cluster version before all else, or its first entries are judged by an older one.
+            if let Some(cmd) = self.tenant_lag(&g, &org) {
+                let _cut = self
+                    .while_org_lives(&org, self.write_tenant(&g, &org, &cmd))
+                    .await;
+                if self.tenant_lag(&g, &org).is_some() {
+                    return;
+                }
+            }
+            // Then what only the tenant's own backup held: seeded, it takes changes. Each write
             // has a bound of its own, all of them together none, so a large restore ends.
             let restored = tokio::select! {
                 restored = self.restore_tenant(&g, &org) => restored,
@@ -6374,10 +6501,7 @@ impl Node {
         if fresh {
             let _caught_up = self.sys_fresh().await;
             // The cluster version first, else the group judges the command by an older one.
-            let lag = g.read_local(|m, _| {
-                self.sys(|root| crate::system::tenant_marks_lag(org, &m.state, root))
-            });
-            if let Some(cmd) = lag {
+            if let Some(cmd) = self.tenant_lag(&g, org) {
                 let asked = tokio::time::Instant::now();
                 let _synced =
                     Box::pin(self.sys_propose_until(&cmd, true, asked, deadline, true)).await?;
@@ -7864,6 +7988,8 @@ impl Node {
         B: AsRef<[u8]> + Send + 'static,
     {
         #[cfg(feature = "testing")]
+        let _keeping = crate::testing::keeping_segment();
+        #[cfg(feature = "testing")]
         if crate::testing::SEGMENTS_NOT_KEPT.get(&self.config.data_dir) == Some(true) {
             return Err(ApiError::internal("no space left"));
         }
@@ -9128,12 +9254,12 @@ impl Node {
         self.sys(|s| crate::placement::replicas(s, &allowed, &voters, self.config.replicas))
     }
 
-    /// A sealed file of what this node has applied of group `g`: its index, snapshot id and the
-    /// lease that keeps it. Never an older one: a seal that fails or takes too long is an error.
+    /// A sealed file of what this node has applied of group `g`: its last entry, the snapshot id and
+    /// the lease that keeps it. Never an older one: a seal that fails or takes too long is an error.
     pub(crate) async fn fresh_snapshot<M: calimero_log::Machine>(
         &self,
         g: &Group<M>,
-    ) -> eyre::Result<(u64, String, SnapshotLease)> {
+    ) -> eyre::Result<(Option<LogId>, String, SnapshotLease)> {
         let bytes = self.engine.state_bytes(g.id())?;
         g.sealed_snapshot(seal_wait(bytes)).await
     }
@@ -9144,10 +9270,9 @@ impl Node {
         &self,
         g: &Group<AppMachine>,
     ) -> eyre::Result<Option<(u64, String, SnapshotLease)>> {
-        let snap = self.fresh_snapshot(g).await?;
-        let holds =
-            off_workers(|| restore::holds_app(&self.cluster_key, g.id(), &snap.1, &snap.2))?;
-        Ok(holds.then_some(snap))
+        let (last, id, file) = self.fresh_snapshot(g).await?;
+        let holds = off_workers(|| restore::holds_app(&self.cluster_key, g.id(), &id, &file))?;
+        Ok(holds.then_some((last.map_or(0, |l| l.index), id, file)))
     }
 }
 

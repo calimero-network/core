@@ -30,7 +30,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `upgrades` makes it an upgrade key; `pipelines`, only on a key made on 1.0.0-rc.45 or earlier, holds it to its `methods` (none when `null`).
+ * An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `package` makes it a package key, held to that package's instances, and `org` to those in one organization; `upgrades` makes it an upgrade key; `pipelines`, only on a key made on 1.0.0-rc.45 or earlier, holds it to its `methods` (none when `null`).
  *
  * @param keyId 
  * @param account 
@@ -40,6 +40,8 @@ import kotlinx.serialization.Contextual
  * @param readOnly 
  * @param allowConfirm 
  * @param expiresAt 
+ * @param `package` 
+ * @param org 
  * @param upgrades 
  * @param pipelines 
  */
@@ -70,6 +72,12 @@ data class ApiKey (
 
     @SerialName(value = "expiresAt")
     val expiresAt: kotlin.Long,
+
+    @SerialName(value = "package")
+    val `package`: kotlin.String? = null,
+
+    @SerialName(value = "org")
+    val org: kotlin.String? = null,
 
     @SerialName(value = "upgrades")
     val upgrades: ApiKeyUpgrades? = null,

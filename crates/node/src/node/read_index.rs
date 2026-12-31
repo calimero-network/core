@@ -28,14 +28,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use calimero_log::{Group, WriteError};
+use calimero_log::{Group, NodeId, WriteError};
 use futures_util::future::BoxFuture;
+use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
 
 use super::{Node, FORWARD_TIMEOUT};
 use crate::error::ApiError;
+use crate::system::shard::ShardId;
 use crate::system::{SystemCmd, SystemMachine};
 
 /// The most groups one `internal/read-index` names; a longer queue goes as several requests,
@@ -458,6 +460,47 @@ impl Node {
             })
         })
         .await
+    }
+
+    /// The voter of `g`, the group of `shard`, that a majority confirms as its leader, and its
+    /// address: for a replica here that hears of no leader. All are asked, for [`GROUP_ROUND`].
+    pub(super) async fn leader_elsewhere(
+        &self,
+        g: &Group<SystemMachine>,
+        shard: &ShardId,
+    ) -> Option<(NodeId, String)> {
+        let of = &match shard {
+            ShardId::Root => IndexOf::Root,
+            // Root stands in for a group that is not open here.
+            _ if g.id() == self.system.id() => return None,
+            ShardId::Session(k) => IndexOf::Session { shard: *k },
+            ShardId::Tenant(org) => IndexOf::Tenant {
+                org: org.to_string(),
+            },
+        };
+        let mut voters = g.counted_voters();
+        voters.extend(self.sys(|s| s.group_voters.get(&g.id()).cloned().unwrap_or_default()));
+        let _me = voters.remove(&self.config.node_id);
+        let mut asked: FuturesUnordered<_> = voters
+            .into_iter()
+            .filter_map(|id| Some((id, self.replica_addr(id)?)))
+            .map(|(id, addr)| async move {
+                let leads = self.leader_index(&addr, of.clone()).await.is_some();
+                leads.then_some((id, addr))
+            })
+            .collect();
+        let first = async {
+            while let Some(answer) = asked.next().await {
+                if answer.is_some() {
+                    return answer;
+                }
+            }
+            None
+        };
+        tokio::time::timeout(GROUP_ROUND, first)
+            .await
+            .ok()
+            .flatten()
     }
 
     /// Group `of`'s read index as its leader at `addr` names it once it confirmed it leads,

@@ -20,15 +20,18 @@ T = TypeVar("T", bound="BuildStatus")
 @_attrs_define
 class BuildStatus:
     """`GET /ops/apps/{app}/build`: whether the last build of the app's state on this node runs (`running`), whether it
-    still looks through the backup files for what it needs (`searching`), the Unix minute asked for, when it began and
-    ended (Unix seconds), and what it `built` or the `error` it ended with (`NODE_STOPPING`, without `endedAt`: the node
-    stopped before it said how it went).
+    still looks through the backup files for what it needs (`searching`), the Unix minute asked for and the `founding`,
+    `unproven` and `broughtBack` named with it, when it began and ended (Unix seconds), and what it `built` or the
+    `error` it ended with (`NODE_STOPPING`, without `endedAt`: the node stopped before it said how it went).
 
         Attributes:
             running (bool):
             minute (int):
             started_at (int):
             searching (Union[Unset, bool]):
+            founding (Union[Unset, str]):
+            unproven (Union[Unset, bool]):
+            brought_back (Union[Unset, str]):
             ended_at (Union[Unset, int]):
             built (Union[Unset, StateBuilt]): `POST /ops/apps/{app}/build`: a state that was built. `name` is what a restore
                 names, on the same node; `sha256` is of that file. `founding`, `group`, `term` and `index` say which entry is
@@ -55,6 +58,9 @@ class BuildStatus:
     minute: int
     started_at: int
     searching: Union[Unset, bool] = UNSET
+    founding: Union[Unset, str] = UNSET
+    unproven: Union[Unset, bool] = UNSET
+    brought_back: Union[Unset, str] = UNSET
     ended_at: Union[Unset, int] = UNSET
     built: Union[Unset, "StateBuilt"] = UNSET
     error: Union[Unset, "BuildStatusError"] = UNSET
@@ -71,6 +77,12 @@ class BuildStatus:
         started_at = self.started_at
 
         searching = self.searching
+
+        founding = self.founding
+
+        unproven = self.unproven
+
+        brought_back = self.brought_back
 
         ended_at = self.ended_at
 
@@ -93,6 +105,12 @@ class BuildStatus:
         )
         if searching is not UNSET:
             field_dict["searching"] = searching
+        if founding is not UNSET:
+            field_dict["founding"] = founding
+        if unproven is not UNSET:
+            field_dict["unproven"] = unproven
+        if brought_back is not UNSET:
+            field_dict["broughtBack"] = brought_back
         if ended_at is not UNSET:
             field_dict["endedAt"] = ended_at
         if built is not UNSET:
@@ -116,6 +134,12 @@ class BuildStatus:
 
         searching = d.pop("searching", UNSET)
 
+        founding = d.pop("founding", UNSET)
+
+        unproven = d.pop("unproven", UNSET)
+
+        brought_back = d.pop("broughtBack", UNSET)
+
         ended_at = d.pop("endedAt", UNSET)
 
         _built = d.pop("built", UNSET)
@@ -137,6 +161,9 @@ class BuildStatus:
             minute=minute,
             started_at=started_at,
             searching=searching,
+            founding=founding,
+            unproven=unproven,
+            brought_back=brought_back,
             ended_at=ended_at,
             built=built,
             error=error,

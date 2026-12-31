@@ -80,7 +80,7 @@ async fn write(w: &World, method: &str, args: Value) {
 
 /// Deletes the world's file, and waits until no node lists it. The entry that does so lists a
 /// file of its own, of eight bytes.
-async fn delete_file(w: &World) {
+pub(crate) async fn delete_file(w: &World) {
     write(w, "forgetFile", json!({ "id": w.file })).await;
     w.c.advance_all(PAST_IDLE_MS);
     write(w, "putUnkept", json!({ "len": "8", "seed": "99" })).await;
@@ -1003,6 +1003,7 @@ fn uploaded(w: &World, at: usize, kept_before: u64) {
     }
     let state = json!({
         "format": 1,
+        "answeredAt": now_secs(),
         "done": done,
         "parts": { "keptBefore": kept_before, "at": now_secs() },
     });

@@ -86,6 +86,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import java.nio.ByteBuffer
 import java.security.KeyFactory
 import java.security.Signature
 import java.security.spec.X509EncodedKeySpec
@@ -1711,7 +1712,6 @@ class CalimeroClientTest {
     @Test
     fun `the generated facade signs a 428 with the client's operator key`() =
         runBlocking {
-            val statement = "release-deadline-lift 1.0.0".encodeToByteArray()
             val cluster =
                 Cluster({ _, body ->
                     if (body.contains("\"operatorProof\"")) {
@@ -1721,7 +1721,7 @@ class CalimeroClientTest {
                         refused(
                             428,
                             "OPERATOR_SIGNATURE_REQUIRED",
-                            """{"subject":"s","method":"m","args":{},"nonce":"n1","cluster":"c","message":"${base64(statement)}"}""",
+                            """{"subject":"s","method":"m","args":"{}","nonce":"n1","cluster":"c","message":"${base64("m".encodeToByteArray())}"}""",
                         )
                     }
                 })
@@ -1730,7 +1730,11 @@ class CalimeroClientTest {
             client.operator = SeedSigner(Hex.encode(seed))
             client.ops.releaseDeadlineLift(version = "1.0.0")
             val proof = sent(cluster, 1)["operatorProof"]!!.jsonObject
-            assertEquals("n1", proof["nonce"]!!.jsonPrimitive.content)
+            val nonce = proof["nonce"]!!.jsonPrimitive.content
+            val expires = ByteBuffer.wrap(fromB64url(nonce), 16, 8).long
+            val day = System.currentTimeMillis() / 1000 + 86_400
+            assertTrue("$expires", expires in day - 60..day)
+            val statement = "calimero.operator.v1\u0000c\u0000s\u0000m\u0000{}\u0000$nonce\u0000".encodeToByteArray()
             val signature = Hex.decode(proof["signature"]!!.jsonPrimitive.content, "signature", 64)
             assertTrue(Ed25519.verify(Ed25519.publicKey(seed), signature, statement))
             assertEquals(

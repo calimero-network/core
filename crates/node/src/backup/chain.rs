@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 use super::build::PIECES;
 use super::copy::CopyManifest;
 use super::pack::{Doubt, History, Piece, Proof, Proving, Row, PACK_SUFFIX};
+use crate::node::pieces::ALL_APPS_EVERY;
 use crate::node::proof::majority;
 
 /// How far a copy's proof may stand after it: replicas record a digest every 16 entries.
@@ -114,7 +115,7 @@ pub enum Refusal {
     None,
     #[error("backups of the app from the foundings {0:?} are at hand: name one of them")]
     Foundings(BTreeSet<String>),
-    #[error("no pack at hand says where the app's log ended in that minute; {0}")]
+    #[error("no pack at hand says where the app's log ended in that minute; {0}{later}", later = .0.or_later())]
     NotNamed(Near),
     /// By the clock of the node that wrote it, which may be wrong.
     #[error(
@@ -178,6 +179,19 @@ pub struct Near {
     pub after: Option<u64>,
 }
 
+impl Near {
+    /// What to do where only a pack still to come can say that the app was quiet.
+    fn or_later(self) -> String {
+        if self.before.is_none() || self.after.is_some() {
+            return String::new();
+        }
+        format!(
+            "; an app that writes nothing is named only every {ALL_APPS_EVERY} minutes: ask again \
+             after that, or take the nearest minute before, the last state these files show"
+        )
+    }
+}
+
 impl std::fmt::Display for Near {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let one = |m: Option<u64>| m.map_or_else(|| "none".to_owned(), |m| m.to_string());
@@ -203,6 +217,33 @@ fn up_to(a: LogId, b: LogId) -> bool {
     a == b || (a < b && a.index < b.index)
 }
 
+/// The latest word on each log: what the rows of packs `said` of it, and what is `known` beside them,
+/// where a difference of a group counts for the later ones too. A log without an entry has none.
+pub(crate) fn latest_doubts<'a>(
+    said: impl Iterator<Item = (&'a History, Option<Doubt>)> + Clone,
+    of_copies: impl Iterator<Item = &'a History>,
+    known: &'a [(History, Option<Doubt>)],
+) -> BTreeMap<History, Option<Doubt>> {
+    let mut doubts = BTreeMap::<History, Option<Doubt>>::new();
+    let mut logs: BTreeSet<&History> = said.clone().map(|(of, _)| of).collect();
+    logs.extend(of_copies);
+    let logs = &logs;
+    let later = known.iter().flat_map(|(from, doubt)| {
+        let came_from_it = |of: &&History| {
+            (&of.app, &of.founding) == (&from.app, &from.founding) && of.group > from.group
+        };
+        let doubt = doubt.map(|d| Doubt { from: 0, ..d });
+        let of = logs.iter().copied().filter(came_from_it);
+        of.filter_map(move |of| Some((of, Some(doubt?))))
+    });
+    let known = known.iter().map(|(of, d)| (of, *d));
+    for (of, doubt) in said.chain(known).chain(later) {
+        let latest = doubts.entry(of.clone()).or_default();
+        *latest = latest.map_or(doubt, |l| Some(doubt.map_or(l, |d| l.and(d))));
+    }
+    doubts
+}
+
 /// The backups of one app that are at hand.
 pub struct Backups {
     copies: Vec<CopyAt>,
@@ -224,24 +265,8 @@ impl Backups {
         known: &[(History, Option<Doubt>)],
         digest_version: u32,
     ) -> Self {
-        let mut doubts = BTreeMap::<History, Option<Doubt>>::new();
         let said = rows.iter().map(|r| (&r.row.of, r.row.doubt));
-        let mut logs: BTreeSet<&History> = said.clone().map(|(of, _)| of).collect();
-        logs.extend(copies.iter().map(|c| &c.manifest.of));
-        let logs = &logs;
-        let later = known.iter().flat_map(|(from, doubt)| {
-            let came_from_it = |of: &&History| {
-                (&of.app, &of.founding) == (&from.app, &from.founding) && of.group > from.group
-            };
-            let doubt = doubt.map(|d| Doubt { from: 0, ..d });
-            let of = logs.iter().copied().filter(came_from_it);
-            of.filter_map(move |of| Some((of, Some(doubt?))))
-        });
-        let known = known.iter().map(|(of, d)| (of, *d));
-        for (of, doubt) in said.chain(known).chain(later) {
-            let latest = doubts.entry(of.clone()).or_default();
-            *latest = latest.map_or(doubt, |l| Some(doubt.map_or(l, |d| l.and(d))));
-        }
+        let doubts = latest_doubts(said, copies.iter().map(|c| &c.manifest.of), known);
         let voided = |of: &History, proof: &mut Proof| {
             (doubts.get(of)).is_none_or(|latest| latest.is_some_and(|d| d.voids(proof)))
         };
@@ -338,16 +363,19 @@ impl Backups {
     /// The index at which the copy itself is proven: its own, with its own digest, or where the
     /// next digest after it was recorded, which is then one of [`Plan::checks`].
     fn proven_at(&self, copy: &CopyAt) -> Option<u64> {
-        let (last, digest) = (copy.manifest.last.index, copy.manifest.digest);
-        let proof = copy.proof.as_ref().filter(|p| {
-            let here = p.at.index == last && p.at.digest == digest;
-            let after = p.at.index > last && p.at.index - last <= PROOF_WITHIN;
-            (here || after)
-                && p.digest_version == self.digest_version
-                && majority(&p.voters, &p.agreed)
-        });
-        proof.map(|p| p.at.index)
+        let proof = copy.proof.as_ref();
+        let proof = proof.filter(|p| p.digest_version == self.digest_version);
+        proof.and_then(|p| proves(p, &copy.manifest))
     }
+}
+
+/// The index at which `proof` proves `copy`: its own, or where the next digest was recorded.
+pub(crate) fn proves(proof: &Proof, copy: &CopyManifest) -> Option<u64> {
+    let (at, last) = (proof.at.index, copy.last.index);
+    let here = at == last && proof.at.digest == copy.digest;
+    let after = at > last && at - last <= PROOF_WITHIN;
+    let holds = (here || after) && majority(&proof.voters, &proof.agreed);
+    holds.then_some(at)
 }
 
 /// A piece at hand: the `number`th of its row.

@@ -352,13 +352,23 @@ async fn a_forwarded_sign_in_refreshes_at_once_on_the_node_it_went_through() {
         // The session's group is named by its refresh token: whether the sign-in's entry
         // reached a held group here is known now (else it landed on a group this node leads,
         // and the attempt shows nothing).
-        let group = shard::session_group(
-            shard::refresh_shard(&signed_in.refresh_token)
-                .expect("a session token names its shard"),
-        );
-        let hit = held.contains(&group);
+        let k = shard::refresh_shard(&signed_in.refresh_token)
+            .expect("a session token names its shard");
+        let hit = held.contains(&shard::session_group(k));
         if hit {
             let refreshed = client.refresh().await;
+            // The exchange is answered before it applied here, and `/me` waits for nothing.
+            harness::poll::until(
+                harness::poll::EVENTUALLY,
+                "the node applied the exchange",
+                || {
+                    let nodes = c.nodes.iter().flatten();
+                    let of = nodes.filter_map(|r| r.node.session_status(k));
+                    let committed = of.filter(|s| s.is_leader).map(|s| s.applied).max();
+                    committed.is_some_and(|at| node.session_status(k).unwrap().applied >= at)
+                },
+            )
+            .await;
             let me = client.auth().me().await;
             tokio::time::timeout(Duration::from_secs(5), &mut releaser)
                 .await

@@ -268,6 +268,7 @@ pub async fn fetch_release_attestation(
     nonce: &[u8; 32],
 ) -> eyre::Result<ReleaseAttestation> {
     let http = reqwest::Client::builder()
+        .connect_timeout(crate::CONNECT_TIMEOUT)
         .timeout(RELEASE_ATTESTATION_TIMEOUT)
         .build()?;
     let mut url = calimero_sealed::client::resolve_path(base, "attestation/release")?;

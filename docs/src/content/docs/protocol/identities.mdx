@@ -273,12 +273,13 @@ passkey, or the API key.
 
 ## API keys
 
-`POST /auth/apikeys { label, apps?, methods?, readOnly?, allowConfirm?, ttlSecs? }`
+`POST /auth/apikeys { label, apps?, package?, org?, methods?, readOnly?, allowConfirm?, ttlSecs? }`
 creates a key `cal_…` for the signed-in account, approved with a passkey (`412`
 first; the consent binds the key's hash and record); only its hash is stored and
 the key is shown once. A key may be scoped:
 
 - `apps`: only these app instances (default: every app the account reaches);
+- `package`, with an optional `org`: a [package key](#package-keys);
 - `methods`: only these methods (`*` for any);
 - `readOnly`: views, events and reads only;
 - `allowConfirm`: may carry the account holder's passkey assertion for a confirm
@@ -286,6 +287,19 @@ the key is shown once. A key may be scoped:
 - `ttlSecs`: lifetime, at most and by default one year.
 - `upgrades: { app, package? }`: an [upgrade key](#upgrade-keys), which takes
   none of the fields above but `ttlSecs`.
+
+### Package keys
+
+A key with `apps` names instances, so it reaches none created later and creates none.
+A **package key** names the app itself, by its `package`: it reaches every instance of the package that its account reaches, those created later included, and creates more of them from the package as installed here (`POST /apps`; not when it is `readOnly` or scoped to `methods`).
+Every other package's instances answer it `403`, and it installs nothing by itself, though creating an instance of its own package at a release the cluster lacks fetches that release, as for a [package-bound session](#package-bound-sessions).
+With `org` it is held to that organization too: the package's instances in any other answer `403`, the other organizations themselves `404`, and an instance it creates goes into its own.
+Past the app's own methods it is held as a session on the app's page is: it exports no files, streams a file received from another app only while [bytes egress](/protocol/blobs/#bytes-egress) is open there, and changes no alias or delegation of another app.
+In an organization that holds other apps too, it reads the teams, upgrades and update policies of its own package only.
+An app is judged by what it is now: one moved to another organization, or to another package, leaves the key's reach, and the event streams the key had open on it end.
+`package` goes with neither `apps` nor `upgrades`, and `org` only with `package` (`400 BAD_PACKAGE_KEY`).
+A package the account cannot use, or an organization it is not in, is `404` before the passkey is asked.
+A release from before package keys would drop the limit and read the key as its account's, so until every node keeps it the request is refused `409 FEATURE_NOT_ACTIVE` ([cluster version](/protocol/upgrades/#the-cluster-version)).
 
 ### Follow-ups
 
@@ -354,7 +368,7 @@ How the session check and the account's authority combine for each request, with
 | Action | Passkey session | Package-bound session | Unscoped API key | Scoped API key |
 | --- | --- | --- | --- | --- |
 | Call and read apps it reaches | ✓ | that package's apps only | ✓ | within scope |
-| Install packages, create apps | ✓ | instances of its own package only | ✓ | — |
+| Install packages, create apps | ✓ | instances of its own package only | ✓ | a [package key](#package-keys): instances of its own package only |
 | Manage passkeys, API keys, approvals, upgrades, uninstalls | ✓ | — | — | — |
 | Manage organizations, teams, members and invites; delete an app or change its access | ✓ | its own package's channels directly ([below](#package-bound-sessions)); everything else through the [consent page](/protocol/consent-page/#organizations-and-invites) only: create, rename or delete an organization; mint, accept or revoke an invite; leave; remove a member or change their role, teams, capabilities or all-apps grant; a team's or the organization's default capabilities | — | — |
 | Upgrade one app to signed releases of its package, without a step-up | — | — | — | an [upgrade key](#upgrade-keys), and nothing else |
@@ -836,13 +850,33 @@ Everything else an owner does stops working, until joint accounts can approve it
   approvals, and the joint account cannot hand the organization back.
 - Nobody adds people, changes teams or access, or makes private channels under
   the app's team.
-- Updates never apply on their own, and the operator cannot restore its apps.
+- Updates never apply on their own.
+- The operator cannot restore an app that has its data: a restore takes back what its owners have
+  written since, and joint accounts cannot approve one yet. The one exception is below.
 - An upgrade of its apps cannot be undone (`POST /apps/{app}/undo` takes one person's passkey, and nobody alone may).
 - Its apps get no new [recovery files](/protocol/storage/#recovery-files). The
   handover removes the organization's backup key, which is the earlier owner's
   and would open everything to one person. Files written before are not deleted,
-  so whoever holds that key can still open what they contain. Replication still
-  protects the data; a lost cluster does not come back.
+  so whoever holds that key can still open what they contain. Replication and the
+  operator's [backups](/protocol/operator/#backups) still protect the data.
+
+**After the cluster was lost.** In a cluster [founded again from its
+backups](/protocol/storage/#founding-again) every app waits for its own backup:
+its data is in the backup alone, so to bring it back takes nothing from its
+owners. From cluster version 1.0.24 (`jointRestores`) the operator restores such
+an app too ([Found a cluster again](/operate/runbooks/#found-a-cluster-again-from-its-backups)).
+Until that restore is done the operator may start it over, from another backup
+too. Once it is done the app has its data, and nobody alone restores it again.
+
+The log enforces two things: the operator never replaces data that the app has,
+and never takes a state that nothing proves (`409 NOT_PROVEN`), also with
+`unproven`. It cannot see whether a newer backup exists, so which backup brings the
+app back is the operator's choice, as it is for every app after a founding, and it
+is final: take the last one.
+
+What counts is the organization the app is in when the restore applies. An app
+whose owner [moved it](/protocol/instance-lifecycle/#moving-an-app-to-another-organization)
+to an organization without a joint owner is restored there as any other.
 
 Two things keep working. A member with `CREATE_APP` can still make their own app
 in the organization. `APPROVE_RELEASES` is not checked at the handover: its
@@ -957,7 +991,8 @@ Code: `system/joint.rs`, `api/joint.rs`.
 - `Proofs::consent_of` sends a joint account's consent to `joint::verify`: a `types::JointConsent`, judged from the members' accounts alone. The command names the members in it, so a tenant is synced with them first (`tenant_sync::named_accounts`).
 - `Fleet::joint_accounts_allowed` (`SetJointAccounts`, the operator's) gates `CreateJointAccount` alone.
 - `joint::JOINT_METHODS` lists what one may do; `joint::refuse_unsigned` refuses a command that acts as one without a consent.
-- `joint::check_org_role` (with `ways_in`) and `check_new_owner` judge what one may own; `SystemState::joint_owns` turns off updates on their own, restores and new recovery files.
+- `joint::check_org_role` (with `ways_in`) and `check_new_owner` judge what one may own; `SystemState::joint_owns` turns off updates on their own and new recovery files.
+- `SystemState::operator_may_restore` judges a restore, at the API and at apply: refused (`JOINT_NOT_RESTORED`) unless `AppRecord::lacks_its_data`, which holds from a founding (`PendingRestore::AWAITING_BACKUP`) until `FinishRestore`; `AppRecord::unrestored` keeps it through a restore that starts over. `RestoreApp` alone sets that mark: a new app and an undo clear it. A state that nothing proves is refused at both too (`JOINT_NOT_PROVEN`), by the name it was built under.
 - `recovery::forget_joint_backup_key` drops the organization's backup key when the role changes and when root mirrors the organization.
 - `approve` checks a proposal and keeps the list within each member's share (`make_room`); `withdraw` (`WithdrawJointApproval`) takes one approval back.
 - `joint::authorize_export` and `joint::export` judge `SpendJointExport`; `api/app_export.rs` streams once it applied (`spend_approvals`).

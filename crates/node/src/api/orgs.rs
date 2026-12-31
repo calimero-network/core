@@ -274,6 +274,26 @@ fn shown(o: &crate::types::Org) -> Value {
     v
 }
 
+/// Keeps of an organization's answer `v` the upgrades and update policies of `package`'s apps.
+fn keep_upgrades_of(node: &Node, v: &mut Value, package: &str) {
+    for field in ["upgradeRuns", "pendingUpgrades"] {
+        if let Some(of) = v.get_mut(field).and_then(Value::as_object_mut) {
+            of.retain(|_, u| u["package"] == package);
+        }
+    }
+    if let Some(of) = v
+        .get_mut("appUpgradePolicies")
+        .and_then(Value::as_object_mut)
+    {
+        node.sys(|s| {
+            of.retain(|app, _| {
+                let app = s.apps.records.get(app);
+                app.is_some_and(|a| s.runs_package(a, package))
+            });
+        });
+    }
+}
+
 async fn org_get(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -294,7 +314,7 @@ async fn org_get(
     // Teams a member does not see are left out, as if they did not exist,
     // and so are the people they do not see (`Org::sees_member`): in a shared
     // organization a member has the people of their apps, a guest always. A
-    // package-bound session sees its package's teams only (`Principal::reads_team`).
+    // package-bound session or a package key sees its package's teams only (`Principal::reads_team`).
     let mut v = shown(&o);
     if let Some(teams) = v.get_mut("teams").and_then(Value::as_object_mut) {
         teams.retain(|id, _| o.sees_team(&account, id) && p.reads_team(&o, id));
@@ -310,6 +330,9 @@ async fn org_get(
                 }
             }
         }
+    }
+    if let Some(package) = p.only_package() {
+        keep_upgrades_of(&node, &mut v, package);
     }
     if let Some(m) = v.get_mut("allApps").and_then(Value::as_array_mut) {
         m.retain(|a| a.as_str().is_some_and(|a| o.sees_member(&account, a)));
@@ -1548,11 +1571,11 @@ async fn invite_list(
     crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     let now = command_time(&node);
     let org_rec = node.org_of(&org);
-    // A package-bound session reads an organization of its package only, and
-    // there only the invites naming its package's teams alone.
+    // A package-bound session or a package key reads an organization of its package
+    // only, and there only the invites naming its package's teams alone.
     let reads = node.sys(|s| org_rec.as_ref().is_some_and(|o| p.reads_org(s, o)));
     let names_own_teams = |o: &crate::types::Org, i: &Invite| {
-        p.bound_app().is_none()
+        p.only_package().is_none()
             || (!i.teams.is_empty() && i.teams.iter().all(|t| p.reads_team(o, t)))
     };
     // The invite records live in the organization's tenant group (written there
@@ -1646,7 +1669,7 @@ async fn app_team_list(
         .sys(|s| {
             let o = s.orgs.records.get(&org)?;
             let role = o.role(&account)?;
-            // A package-bound session reads its own package's app team only.
+            // A package-bound session or a package key reads its own package's app team only.
             if !p.reads_org(s, o) {
                 return None;
             }
@@ -1654,7 +1677,7 @@ async fn app_team_list(
                 .teams
                 .values()
                 .filter_map(|t| Some((t.app_package()?, t)))
-                .filter(|(package, _)| p.bound_app().is_none_or(|b| b == *package))
+                .filter(|(package, _)| p.only_package().is_none_or(|b| b == *package))
                 .filter(|(_, t)| role >= OrgRole::Member || o.in_team(&account, &t.team_id));
             let (page, next) =
                 crate::report::page_of(teams, after.as_deref(), limit, |(_, t)| t.team_id.clone());
@@ -1779,7 +1802,8 @@ async fn org_usage(
     crate::node::require_caught_up(node.org_fresh_from(None, &org).await)?;
     let (role, apps, quotas) = node.sys_with_org(&org, |s, o| {
         (
-            o.and_then(|o| o.role(&account)),
+            o.filter(|o| p.reads_org(s, o))
+                .and_then(|o| o.role(&account)),
             s.apps
                 .records
                 .values()
@@ -1816,6 +1840,7 @@ async fn org_apps(
     Query(q): Query<PageQuery>,
 ) -> ApiResult {
     let p = signed_in(&node, &headers).await?;
+    p.within_org(&org)?;
     let account = p.account()?;
     let (limit, after) = (q.limit()?, q.after()?);
     crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;

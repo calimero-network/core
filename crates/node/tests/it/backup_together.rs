@@ -47,17 +47,28 @@ fn snapshots(dir: &Path) -> BTreeMap<String, BTreeSet<(u64, String)>> {
     out
 }
 
-/// The first backup is held once it has copied the system group's new snapshot;
+/// The first backup is held once it has copied an organization group's new snapshot;
 /// a second one starts meanwhile. Both answer, and the snapshot is backed up.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_backups_on_one_node_at_once_both_succeed() {
     let c = Cluster::start(1).await;
     let node = Arc::clone(&c.nodes[0].as_ref().unwrap().node);
     let dir = node.config.backup_dir.clone().unwrap();
-    // A first backup keeps the cluster key and the code, so the next ones write
-    // only snapshots; a sign-up then gives the system group a state no backup holds.
-    let _first = node.backup_everything().await.unwrap();
-    let _alice = signed_up(&c, 0, "alice").await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let org = harness::home_org(&alice).await;
+    let organization = calimero_node::backup::tenant_subject(&org);
+    // Whole, as an app outside pieces is: that write waits with its copy made.
+    testing::back_organizations_up_whole(&node.config.data_dir, true);
+    // Backups before keep the cluster key and the code, so the next ones write only snapshots; a
+    // change then gives the organization's group a state no backup holds.
+    let at = Instant::now();
+    let held = |r: calimero_node::backup::BackupReport| r.backed_up.contains(&organization);
+    while !held(node.backup_everything().await.unwrap()) {
+        assert!(at.elapsed() < HOLD, "the organization is never backed up");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let about = serde_json::json!({ "logo": "acme.svg" });
+    let _set = alice.orgs().metadata(&org, about).await.unwrap();
 
     let before = snapshots(&dir);
     testing::slow_backup_files(&dir, HOLD);
@@ -80,8 +91,10 @@ async fn two_backups_on_one_node_at_once_both_succeed() {
     let second = second.unwrap_or_else(|e| panic!("the second backup failed: {e:#}"));
     for report in [&first, &second] {
         assert!(
-            report.backed_up.iter().any(|s| s == "system"),
-            "the system group's snapshot is backed up: {report:?}"
+            ["system", &organization]
+                .iter()
+                .all(|s| report.backed_up.iter().any(|b| b == s)),
+            "the system and organization groups are backed up: {report:?}"
         );
     }
     // A group that applied an entry between the two backups is written again, at its new index;

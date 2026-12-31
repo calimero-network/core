@@ -78,6 +78,11 @@ pub enum OpsCmd {
     RemoveNode {
         id: u64,
     },
+    /// Drain a node before its instances move, so they can go onto the nodes that stay even where
+    /// those are fewer than 3. Nothing is removed; `add-node` for the same node ends the drain.
+    DrainNode {
+        id: u64,
+    },
     /// Move an instance to these replica node ids.
     Move {
         #[arg(value_name = "INSTANCE")]
@@ -86,8 +91,8 @@ pub enum OpsCmd {
         replicas: Vec<u64>,
     },
     /// The differences between instances' replicas that wait for the operator's decision, also
-    /// where the replicas agree again. `notCompared` names the instances whose leader could not
-    /// compare all replicas yet, since when, why and which node is missing. Asks each node.
+    /// where the replicas agree again. `notCompared` names the instances whose leader's last
+    /// comparison lacked a replica, since when, why and which node is missing. Asks each node.
     Differences,
     /// Decide which state was right where an instance's replicas differed (`ops differences`).
     /// Shows the index and which nodes agreed there, and asks before it signs. It proves nothing
@@ -121,8 +126,8 @@ pub enum OpsCmd {
         all: bool,
     },
     /// Build the state an instance had at the end of a minute, from the full copies and packs in
-    /// this node's `--backup-dir`, and wait for it. It stays on this node for a day, and the
-    /// instance is not changed: `ops restore INSTANCE --built NAME` restores it.
+    /// this node's `--backup-dir`, and wait for it. It stays on this node for a day unless the
+    /// quota `restoreFilesKeptHours` says longer, and the instance is not changed: `ops restore INSTANCE --built NAME` restores it.
     Build {
         #[arg(value_name = "INSTANCE")]
         context: String,
@@ -135,6 +140,10 @@ pub enum OpsCmd {
         /// Take a state the replicas are not known to have agreed on.
         #[arg(long)]
         unproven: bool,
+        /// Build from the uploaded backups that were brought back to this node for the request ID,
+        /// and from nothing else.
+        #[arg(long, value_name = "ID")]
+        brought_back: Option<String>,
     },
     /// Restore an instance from a sealed backup in this node's `--backup-dir`
     /// (`{backup-dir}/{app}/{name}`); this node seeds it and becomes its
@@ -349,6 +358,7 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
                 Ok(v) => to_json(&v)?,
             }
         }
+        OpsCmd::DrainNode { id } => decided(ops.drain_node(&id.to_string(), operator).await)?,
         OpsCmd::Move { context, replicas } => {
             match ops.set_replicas(&context, replicas.clone(), operator).await {
                 // Replica moves run on the context's leader.
@@ -393,8 +403,10 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
             minute,
             founding,
             unproven,
+            brought_back,
         } => {
-            let built = build(client, &context, minute, founding.as_deref(), unproven).await?;
+            let from = (founding.as_deref(), brought_back.as_deref());
+            let built = build(client, &context, minute, from, unproven).await?;
             notes(&built).for_each(|note| eprintln!("{note}"));
             built
         }
@@ -660,7 +672,7 @@ fn write_secret(file: &std::path::Path, text: &str) -> eyre::Result<()> {
 
 /// The operator's key, from `--operator-key-file` (32-byte seed, hex): it
 /// signs the decisions the node asks the operator to sign (`428
-/// OPERATOR_SIGNATURE_REQUIRED`, naming the bytes).
+/// OPERATOR_SIGNATURE_REQUIRED`, naming the statement).
 fn operator_key(env: &Env) -> eyre::Result<Option<SigningKey>> {
     let Some(file) = env.operator_key_file.as_ref() else {
         return Ok(None);
@@ -707,7 +719,7 @@ async fn build(
     client: &Client,
     context: &str,
     minute: u64,
-    founding: Option<&str>,
+    (founding, brought_back): (Option<&str>, Option<&str>),
     unproven: bool,
 ) -> eyre::Result<Value> {
     let ops = client.ops();
@@ -715,7 +727,8 @@ async fn build(
         Err(e) if e.code() == Some("NOT_FOUND") => None,
         last => Some(last?),
     };
-    let asked = ops.build(context, minute, founding, unproven.then_some(true));
+    let unproven = unproven.then_some(true);
+    let asked = ops.build(context, minute, founding, unproven, brought_back);
     match asked.await {
         Ok(built) => to_json(&built),
         Err(e) if e.code().is_some() => Err(not_built(&e.to_string(), e.details())),

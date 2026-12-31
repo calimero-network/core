@@ -55,6 +55,12 @@ import kotlinx.serialization.Contextual
  * @param maxRefExportStreamsPerNode 
  * @param maxClientConnectionsPerNode 
  * @param maxReservedConnectionsPerNode 
+ * @param backupKeptDays 
+ * @param deletedAppBackupKeptDays 
+ * @param restoreFilesKeptHours 
+ * @param maxRestoreBuildHours 
+ * @param backupLogBytesPerApp 
+ * @param backupLogBytesPerNode 
  * @param orgs 
  */
 @Serializable
@@ -130,6 +136,24 @@ data class QuotaSettings (
 
     @SerialName(value = "maxReservedConnectionsPerNode")
     val maxReservedConnectionsPerNode: kotlin.Long,
+
+    @SerialName(value = "backupKeptDays")
+    val backupKeptDays: kotlin.Long,
+
+    @SerialName(value = "deletedAppBackupKeptDays")
+    val deletedAppBackupKeptDays: kotlin.Long,
+
+    @SerialName(value = "restoreFilesKeptHours")
+    val restoreFilesKeptHours: kotlin.Long,
+
+    @SerialName(value = "maxRestoreBuildHours")
+    val maxRestoreBuildHours: kotlin.Long,
+
+    @SerialName(value = "backupLogBytesPerApp")
+    val backupLogBytesPerApp: kotlin.Long,
+
+    @SerialName(value = "backupLogBytesPerNode")
+    val backupLogBytesPerNode: kotlin.Long,
 
     @Contextual @SerialName(value = "orgs")
     val orgs: kotlin.collections.Map<kotlin.String, OrgQuotas>

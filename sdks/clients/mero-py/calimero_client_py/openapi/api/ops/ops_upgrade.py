@@ -113,12 +113,14 @@ def sync_detailed(
 ) -> Response[Union[Error, UpgradeApplied]]:
     """Upgrade an app as the operator
 
-     To a release the operator installed, where the operator holds app upgrades. A pinned instance (its
-    record's `lineage`) is held to its package, publisher and forward order as for anyone (`409
-    OUTSIDE_LINEAGE`, `409 LINEAGE_OLDER_RELEASE`). `error` is the app log's error value (`null` when it
-    ran), free-form: the app's own. A restore point is taken first, the week's way back (`POST
-    /apps/{app}/undo`); where none can be, `503 RESTORE_POINT_NOT_TAKEN` and nothing ran, unless
-    `withoutRestorePoint` says to go on without one.
+     Signed over `<app> / __upgrade / { bundle, migrate, org }` (`org`: the organization the app is in,
+    named from the cluster version of `operatorStatements` on). To a release the operator installed,
+    where the operator holds app upgrades. A pinned instance (its record's `lineage`) is held to its
+    package, publisher and forward order as for anyone (`409 OUTSIDE_LINEAGE`, `409
+    LINEAGE_OLDER_RELEASE`). `error` is the app log's error value (`null` when it ran), free-form: the
+    app's own. A restore point is taken first, the week's way back (`POST /apps/{app}/undo`); where none
+    can be, `503 RESTORE_POINT_NOT_TAKEN` and nothing ran, unless `withoutRestorePoint` says to go on
+    without one.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -156,12 +158,14 @@ def sync(
 ) -> Optional[Union[Error, UpgradeApplied]]:
     """Upgrade an app as the operator
 
-     To a release the operator installed, where the operator holds app upgrades. A pinned instance (its
-    record's `lineage`) is held to its package, publisher and forward order as for anyone (`409
-    OUTSIDE_LINEAGE`, `409 LINEAGE_OLDER_RELEASE`). `error` is the app log's error value (`null` when it
-    ran), free-form: the app's own. A restore point is taken first, the week's way back (`POST
-    /apps/{app}/undo`); where none can be, `503 RESTORE_POINT_NOT_TAKEN` and nothing ran, unless
-    `withoutRestorePoint` says to go on without one.
+     Signed over `<app> / __upgrade / { bundle, migrate, org }` (`org`: the organization the app is in,
+    named from the cluster version of `operatorStatements` on). To a release the operator installed,
+    where the operator holds app upgrades. A pinned instance (its record's `lineage`) is held to its
+    package, publisher and forward order as for anyone (`409 OUTSIDE_LINEAGE`, `409
+    LINEAGE_OLDER_RELEASE`). `error` is the app log's error value (`null` when it ran), free-form: the
+    app's own. A restore point is taken first, the week's way back (`POST /apps/{app}/undo`); where none
+    can be, `503 RESTORE_POINT_NOT_TAKEN` and nothing ran, unless `withoutRestorePoint` says to go on
+    without one.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -194,12 +198,14 @@ async def asyncio_detailed(
 ) -> Response[Union[Error, UpgradeApplied]]:
     """Upgrade an app as the operator
 
-     To a release the operator installed, where the operator holds app upgrades. A pinned instance (its
-    record's `lineage`) is held to its package, publisher and forward order as for anyone (`409
-    OUTSIDE_LINEAGE`, `409 LINEAGE_OLDER_RELEASE`). `error` is the app log's error value (`null` when it
-    ran), free-form: the app's own. A restore point is taken first, the week's way back (`POST
-    /apps/{app}/undo`); where none can be, `503 RESTORE_POINT_NOT_TAKEN` and nothing ran, unless
-    `withoutRestorePoint` says to go on without one.
+     Signed over `<app> / __upgrade / { bundle, migrate, org }` (`org`: the organization the app is in,
+    named from the cluster version of `operatorStatements` on). To a release the operator installed,
+    where the operator holds app upgrades. A pinned instance (its record's `lineage`) is held to its
+    package, publisher and forward order as for anyone (`409 OUTSIDE_LINEAGE`, `409
+    LINEAGE_OLDER_RELEASE`). `error` is the app log's error value (`null` when it ran), free-form: the
+    app's own. A restore point is taken first, the week's way back (`POST /apps/{app}/undo`); where none
+    can be, `503 RESTORE_POINT_NOT_TAKEN` and nothing ran, unless `withoutRestorePoint` says to go on
+    without one.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -235,12 +241,14 @@ async def asyncio(
 ) -> Optional[Union[Error, UpgradeApplied]]:
     """Upgrade an app as the operator
 
-     To a release the operator installed, where the operator holds app upgrades. A pinned instance (its
-    record's `lineage`) is held to its package, publisher and forward order as for anyone (`409
-    OUTSIDE_LINEAGE`, `409 LINEAGE_OLDER_RELEASE`). `error` is the app log's error value (`null` when it
-    ran), free-form: the app's own. A restore point is taken first, the week's way back (`POST
-    /apps/{app}/undo`); where none can be, `503 RESTORE_POINT_NOT_TAKEN` and nothing ran, unless
-    `withoutRestorePoint` says to go on without one.
+     Signed over `<app> / __upgrade / { bundle, migrate, org }` (`org`: the organization the app is in,
+    named from the cluster version of `operatorStatements` on). To a release the operator installed,
+    where the operator holds app upgrades. A pinned instance (its record's `lineage`) is held to its
+    package, publisher and forward order as for anyone (`409 OUTSIDE_LINEAGE`, `409
+    LINEAGE_OLDER_RELEASE`). `error` is the app log's error value (`null` when it ran), free-form: the
+    app's own. A restore point is taken first, the week's way back (`POST /apps/{app}/undo`); where none
+    can be, `503 RESTORE_POINT_NOT_TAKEN` and nothing ran, unless `withoutRestorePoint` says to go on
+    without one.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its

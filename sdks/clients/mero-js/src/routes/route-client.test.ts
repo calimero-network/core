@@ -8,9 +8,9 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { StandInNode } from '../../tests/support/stand-in-node.js';
-import { CalimeroClient, ConfirmCancelled, NodeTransport, NotFound, UnavailableError, createRouteClient, passkeyConfirm, type PasskeyProvider } from '../index.js';
+import { CalimeroClient, ConfirmCancelled, NodeTransport, NotFound, UnavailableError, createRouteClient, fromB64url, passkeyConfirm, type PasskeyProvider } from '../index.js';
 import { ROUTE_BASE_URL, transportFetch, unwrap } from './route-client.js';
-import { operatorSignature, stepUp } from './step-up.js';
+import { operatorSignature, stepUp, type OperatorStatement } from './step-up.js';
 
 const node = new StandInNode();
 beforeAll(() => node.start());
@@ -200,7 +200,7 @@ describe('the 428 operator-signature middleware', () => {
     const statement = {
       subject: 'cluster',
       method: '__release_deadline',
-      args: { version: '2.3.0' },
+      args: '{"version":"2.3.0"}',
       nonce: 'n-1',
       cluster: 'c',
       message: 'AAEC',
@@ -209,7 +209,7 @@ describe('the 428 operator-signature middleware', () => {
       body.operatorProof
         ? { status: 200, json: { index: 4 } }
         : { status: 428, json: { status: 428, error: 'OPERATOR_SIGNATURE_REQUIRED', message: 'sign', details: statement } };
-    const signed: unknown[] = [];
+    const signed: OperatorStatement[] = [];
     const api = createRouteClient(transport(), {
       operatorProof: async (s) => {
         signed.push(s);
@@ -220,8 +220,13 @@ describe('the 428 operator-signature middleware', () => {
       api.POST('/ops/releases/{version}/deadline', { params: { path: { version: '2.3.0' } }, body: { after: '2030-01-01T00:00:00Z' } }),
     );
     expect(data).toEqual({ index: 4 });
-    expect(signed).toEqual([statement]);
-    expect(node.requests[1].body).toEqual({ after: '2030-01-01T00:00:00Z', operatorProof: { nonce: 'n-1', signature: 'ab'.repeat(64) } });
+    const [{ nonce, message, ...stated }] = signed;
+    expect({ ...stated, nonce: 'n-1', message: 'AAEC' }).toEqual(statement);
+    expect(node.requests[1].body).toEqual({ after: '2030-01-01T00:00:00Z', operatorProof: { nonce, signature: 'ab'.repeat(64) } });
+    // The nonce is the client's own, and expires a day from its clock.
+    expect(atob(message)).toBe(`calimero.operator.v1\0c\0cluster\0__release_deadline\0${statement.args}\0${nonce}\0`);
+    const expires = Number(new DataView(fromB64url(nonce).buffer).getBigUint64(16));
+    expect(Math.abs(expires - Date.now() / 1000 - 86_400)).toBeLessThan(60);
   });
 
   it('sends the integer version the statement names, and leaves a string one to the body', async () => {
@@ -257,7 +262,7 @@ describe('the 428 operator-signature middleware', () => {
       middleware: [operatorSignature(async (s) => ({ nonce: s.nonce, signature: '00' }))],
     });
     expect(data).toEqual({ key: 'account:a' });
-    expect(node.requests[1].body).toEqual({ operatorProof: { nonce: 'n', signature: '00' } });
+    expect(node.requests[1].body).toEqual({ operatorProof: { nonce: expect.any(String), signature: '00' } });
   });
 });
 
