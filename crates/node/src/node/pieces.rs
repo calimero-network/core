@@ -1409,10 +1409,13 @@ impl Node {
                 None => self.engine.release_log(*group),
             }
         }
-        for (_, g) in apps.iter().filter(|(_, g)| !held.contains(&g.id())) {
-            // Never before the log's start: such a hold keeps nothing.
+        for (_, g) in apps {
+            // Also of one that led between two passes: once its word is old, the log would be let go.
             let told = self.pieces.told().remove(&g.id()).map(|(after, _)| after);
-            self.hold_log_anew(g.id(), told.max(g.purged()).unwrap_or(0));
+            if !held.contains(&g.id()) {
+                // Never before the log's start: such a hold keeps nothing.
+                self.hold_log_anew(g.id(), told.max(g.purged()).unwrap_or(0));
+            }
         }
         let mut state = self.pieces.state();
         // After a pause or a start it may have written for the app before, or led it all along.

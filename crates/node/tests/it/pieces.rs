@@ -3627,3 +3627,29 @@ async fn a_follower_over_its_limit_lets_the_log_go_and_serves_on() {
     hand_lead(&w, &leader, &follower).await;
     w.write(8).await;
 }
+
+/// The lead goes to another node and comes back between two passes of the first, which hears the
+/// other's word meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_leader_that_heard_another_s_word_between_two_passes_keeps_its_log() {
+    let w = World::new().await;
+    let first = w.leader().await;
+    let second = followers(&w, &first).remove(0);
+    w.write(1).await;
+    pass_and_copies(&first, START).await;
+    hand_lead(&w, &first, &second).await;
+    pass_and_copies(&second, START).await;
+    applied_everywhere(&w).await;
+    uploaded(&second, &files(&second));
+    let _compared = second.compare_digests().await;
+    hand_lead(&w, &second, &first).await;
+    for minute in [START + 1, START + 11] {
+        w.write(minute).await;
+        pass(&first, minute).await.unwrap();
+        assert_eq!(
+            keeps_after(&w, &first),
+            pieces(&first, &w.app).last().map(|p| p.2),
+            "after the pass of minute {minute}"
+        );
+    }
+}
