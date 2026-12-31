@@ -5192,7 +5192,9 @@ mod held_logs {
         assert_eq!(proven(&c), Some(last));
         drop(c.restart(1).await);
         assert_eq!(proven(&c), Some(last));
-        let _leads = c.leader().await;
+        // The leader's own first entry applied: later, it writes the digest dropped below again.
+        let own = c.groups[&1].wait_applied(last + 1, Duration::from_secs(5));
+        assert!(own.await);
 
         let state = c.groups[&1].state().clone();
         let mut tx = StateTx::new(&state);

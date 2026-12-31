@@ -31,6 +31,7 @@ upgrade_from:
   - "1.0.0-rc.47"
   - "1.0.0-rc.48"
   - "1.0.0-rc.49"
+  - "1.0.0-rc.50"
 
 # N-1 for the downgrade test (phase 3). null until that test exists.
 downgrade_to: null
