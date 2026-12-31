@@ -79,7 +79,7 @@ def sync_detailed(
     """How the last build of an app's state went
 
      On the receiving node, never relayed to another: whether it runs, what it built, or the error it
-    ended with. `404 NOT_FOUND` where none was asked for in the last day.
+    ended with. `404 NOT_FOUND` where none was asked for lately (`restoreFilesKeptHours`).
 
     **Who:** the ops token.
 
@@ -113,7 +113,7 @@ def sync(
     """How the last build of an app's state went
 
      On the receiving node, never relayed to another: whether it runs, what it built, or the error it
-    ended with. `404 NOT_FOUND` where none was asked for in the last day.
+    ended with. `404 NOT_FOUND` where none was asked for lately (`restoreFilesKeptHours`).
 
     **Who:** the ops token.
 
@@ -142,7 +142,7 @@ async def asyncio_detailed(
     """How the last build of an app's state went
 
      On the receiving node, never relayed to another: whether it runs, what it built, or the error it
-    ended with. `404 NOT_FOUND` where none was asked for in the last day.
+    ended with. `404 NOT_FOUND` where none was asked for lately (`restoreFilesKeptHours`).
 
     **Who:** the ops token.
 
@@ -174,7 +174,7 @@ async def asyncio(
     """How the last build of an app's state went
 
      On the receiving node, never relayed to another: whether it runs, what it built, or the error it
-    ended with. `404 NOT_FOUND` where none was asked for in the last day.
+    ended with. `404 NOT_FOUND` where none was asked for lately (`restoreFilesKeptHours`).
 
     **Who:** the ops token.
 

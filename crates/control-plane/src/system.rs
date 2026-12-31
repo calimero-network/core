@@ -23,6 +23,7 @@ pub mod account_log;
 mod accounts;
 mod approvals;
 mod apps;
+pub mod backup_limits;
 mod byte_caps;
 pub mod cluster_version;
 pub mod codes;
@@ -32,6 +33,7 @@ mod deployments;
 mod differences;
 pub mod effects;
 mod fleet;
+mod founding_rows;
 mod id_lengths;
 pub mod joint;
 mod orgs;
@@ -58,6 +60,7 @@ pub use approvals::{
 pub use apps::{Apps, CHANGED_WHILE_MOVING, MOVE_ENDED, MOVE_REPLACED, MOVE_WAITS};
 pub use byte_caps::ByteCaps;
 pub use compute::Compute;
+pub use deployments::holds_secret_values;
 pub use deployments::DeploymentTables;
 pub use deployments::{
     check_deployment_sign_up, check_operator_secret, deployment_sign_up_args,
@@ -193,6 +196,24 @@ pub struct Quotas {
     /// Connections one node takes past them, for its peers and the operator.
     #[serde(skip_serializing_if = "is_default_reserved_connections")]
     pub max_reserved_connections_per_node: u32,
+    /// Days a node keeps every backup it wrote (`backup_limits`).
+    #[serde(skip_serializing_if = "backup_limits::is_default_kept_days")]
+    pub backup_kept_days: u32,
+    /// Days it keeps those of an app that was deleted.
+    #[serde(skip_serializing_if = "backup_limits::is_default_deleted_app_kept_days")]
+    pub deleted_app_backup_kept_days: u32,
+    /// Hours it keeps files brought back for a restore, and states built for one.
+    #[serde(skip_serializing_if = "backup_limits::is_default_restore_files_kept_hours")]
+    pub restore_files_kept_hours: u32,
+    /// Hours the build of a state for a restore may take.
+    #[serde(skip_serializing_if = "backup_limits::is_default_restore_build_hours")]
+    pub max_restore_build_hours: u32,
+    /// Bytes of one app's log a node keeps until a backup has them.
+    #[serde(skip_serializing_if = "backup_limits::is_default_log_bytes_per_app")]
+    pub backup_log_bytes_per_app: u64,
+    /// Of all apps' logs together; a share of its disk limits it too.
+    #[serde(skip_serializing_if = "backup_limits::is_default_log_bytes_per_node")]
+    pub backup_log_bytes_per_node: u64,
 }
 
 impl Quotas {
@@ -203,6 +224,12 @@ impl Quotas {
         v["maxRefExportStreamsPerNode"] = json!(self.max_ref_export_streams_per_node);
         v["maxClientConnectionsPerNode"] = json!(self.max_client_connections_per_node);
         v["maxReservedConnectionsPerNode"] = json!(self.max_reserved_connections_per_node);
+        v["backupKeptDays"] = json!(self.backup_kept_days);
+        v["deletedAppBackupKeptDays"] = json!(self.deleted_app_backup_kept_days);
+        v["restoreFilesKeptHours"] = json!(self.restore_files_kept_hours);
+        v["maxRestoreBuildHours"] = json!(self.max_restore_build_hours);
+        v["backupLogBytesPerApp"] = json!(self.backup_log_bytes_per_app);
+        v["backupLogBytesPerNode"] = json!(self.backup_log_bytes_per_node);
         v
     }
 
@@ -271,6 +298,7 @@ mod decimal_u64_option {
 
 /// One payer's limits in place of the cluster's; a field left out keeps the cluster's.
 /// `max_orgs`, read for an `account:{id}` payer, replaces `maxOrgsPerAccount`.
+/// `uncompressed_backups` is no limit: it is read for the organization an app is in, whoever pays.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct OrgQuotas {
@@ -282,6 +310,8 @@ pub struct OrgQuotas {
     pub max_file_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_orgs: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uncompressed_backups: Option<bool>,
 }
 
 /// Which write of a replica move a `SetReplicas` is
@@ -427,6 +457,12 @@ impl Default for Quotas {
             max_client_connections_per_node: connection_caps::DEFAULT_CLIENT_CONNECTIONS_PER_NODE,
             max_reserved_connections_per_node:
                 connection_caps::DEFAULT_RESERVED_CONNECTIONS_PER_NODE,
+            backup_kept_days: backup_limits::DEFAULT_BACKUP_KEPT_DAYS,
+            deleted_app_backup_kept_days: backup_limits::DEFAULT_DELETED_APP_BACKUP_KEPT_DAYS,
+            restore_files_kept_hours: backup_limits::DEFAULT_RESTORE_FILES_KEPT_HOURS,
+            max_restore_build_hours: backup_limits::DEFAULT_MAX_RESTORE_BUILD_HOURS,
+            backup_log_bytes_per_app: backup_limits::DEFAULT_BACKUP_LOG_BYTES_PER_APP,
+            backup_log_bytes_per_node: backup_limits::DEFAULT_BACKUP_LOG_BYTES_PER_NODE,
         }
     }
 }
@@ -466,6 +502,9 @@ pub const UPGRADE_CLASS_MISMATCH: Rejection = Rejection::new(
     RejectionKind::UpgradeClassMismatch,
     "UPGRADE_CLASS_MISMATCH: the update's class does not match the releases the log holds",
 );
+/// The refusal of an operator's statement past its expiry ([`SystemState::operator_time`]).
+pub const OPERATOR_STATEMENT_EXPIRED: &str =
+    "the operator's statement has expired: ask for it again and sign that one";
 /// The apply error for a first approval where one approval applies the update: no second
 /// approver in the app's policy, or a green update.
 pub const ONE_APPROVAL: Rejection = Rejection::new(
@@ -1076,6 +1115,17 @@ pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
+/// When a cluster was founded again, and from a backup of when, as anyone may read it in `/health`
+/// ([A cluster founded again](https://calimero-network.github.io/core/operate/security/#a-cluster-founded-again)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundedAgain {
+    /// Unix seconds, by the founder's clock.
+    pub at: u64,
+    /// When the system backup or recovery file was written, Unix seconds; its state may be older.
+    pub backup_at: u64,
+}
+
 /// Make `s`, a system state restored from a backup, that of the cluster
 /// founded again on `founders` (`node::restore`, `--restore-from`): the
 /// founders are the replica nodes now and every other replica node of the
@@ -1084,10 +1134,19 @@ pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
 /// from them, and every app waits for its own backup
 /// ([`crate::types::PendingRestore::AWAITING_BACKUP`]): its group is hosted
 /// nowhere until the operator restores it. `founding_id`, newly drawn, tells its logs from those of
-/// the cluster backed up. Accounts, organizations, teams,
-/// packages, governance and the operator key are kept as they were.
-pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize, founding_id: String) {
+/// the cluster backed up, and `founded` says when this is. No session comes back: everyone signs in
+/// again. Accounts, organizations, teams, packages, governance and the operator key are kept as
+/// they were.
+pub fn refound(
+    s: &mut SystemState,
+    founders: &[NodeRecord],
+    replicas: usize,
+    founding_id: String,
+    founded: FoundedAgain,
+) {
     *s.founding_id = Some(founding_id);
+    *s.founded_again = Some(founded);
+    s.sessions = sessions::Sessions::default();
     let new: BTreeSet<u64> = founders.iter().map(|n| n.id).collect();
     let gone: Vec<u64> = s
         .replica_nodes()
@@ -1111,6 +1170,12 @@ pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize, fo
     s.formed_groups.clear();
     s.founding.clear();
     s.group_voters.clear();
+    // Each tenant is seeded with this record: a stand-in would become the metadata itself.
+    for org in s.orgs.records.values_mut() {
+        if tenant_sync::is_stand_in(&org.metadata) {
+            org.metadata = Value::Null;
+        }
+    }
     let fleet: Vec<u64> = s.replica_nodes().map(|n| n.id).collect();
     let want = replicas.min(fleet.len()).max(1);
     for app in s.apps.records.values_mut() {
@@ -1128,12 +1193,10 @@ pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize, fo
     }
 }
 
-/// Fold a session group's sessions into root's state `root`, for a system
-/// backup or recovery file that holds the cluster's sessions whole: a cluster
-/// founded again from it starts with empty session groups, and each session
-/// moves back into its group on its first refresh (`MoveSession`). A session the
-/// group holds replaces root's copy (root keeps the one a sign-up opened, whose
-/// token the group may have exchanged since), and one it revoked stays revoked.
+/// Folds a session group's sessions into root's state `root`, as releases before 1.0.0-rc.50 did
+/// when they founded a cluster again: in such a cluster each moves back into its group on its first
+/// refresh (`MoveSession`). Tests only.
+#[cfg(any(test, feature = "testing"))]
 pub fn fold_sessions(root: &mut SystemState, group: &SystemState) {
     root.sessions.fold(&group.sessions);
     root.used_proofs.extend(group.used_proofs.iter());
@@ -1277,6 +1340,11 @@ pub struct SystemState {
     /// forgotten yet. Left out when 0.
     #[serde(default, skip_serializing_if = "rows::skip::zero")]
     pub proofs_forgotten_through: Tracked<u64>,
+    /// The latest time an operator's decision applied in this group was taken at (Unix seconds,
+    /// never past the expiry it was signed with): a statement that expired before it is refused.
+    /// Left out when 0.
+    #[serde(default, skip_serializing_if = "rows::skip::zero")]
+    pub operator_time: Tracked<u64>,
     /// The active cluster version ([`cluster_version`]): the newest core
     /// release every node supports, logged at genesis
     /// ([`cluster_version::GENESIS_CLUSTER_VERSION`]) and raised by the system
@@ -1290,6 +1358,10 @@ pub struct SystemState {
     /// from before reads and writes as it did.
     #[serde(default, skip_serializing_if = "rows::skip::none")]
     pub founding_id: Tracked<Option<String>>,
+    /// The last time the cluster was founded again ([`refound`]); `None` in one never founded again,
+    /// or by a release that did not note it. Left out when `None`, as [`Self::founding_id`].
+    #[serde(default, skip_serializing_if = "rows::skip::none")]
+    pub founded_again: Tracked<Option<FoundedAgain>>,
     /// The deployments area's tables ([`DeploymentTables`]): deployers, the cluster owner, deployments, their secrets and the operator's secrets. Flattened: the state reads and writes
     /// as it did when they were its own.
     #[serde(flatten)]
@@ -1437,8 +1509,10 @@ macro_rules! small_fields {
             root_through,
             governance,
             proofs_forgotten_through,
+            operator_time,
             cluster_version,
-            founding_id
+            founding_id,
+            founded_again
         )
     };
 }
@@ -2745,6 +2819,13 @@ impl SystemState {
             .filter(|n| n.role == NodeRole::Replica)
     }
 
+    /// The replica nodes that are not being drained for their removal.
+    pub fn staying_nodes(&self) -> impl Iterator<Item = u64> + '_ {
+        self.replica_nodes()
+            .map(|n| n.id)
+            .filter(|id| !self.fleet.draining_nodes.contains(id))
+    }
+
     /// The replica node `id`, if it is one.
     #[must_use]
     pub fn replica_node(&self, id: &u64) -> Option<&NodeRecord> {
@@ -4022,6 +4103,13 @@ impl SystemState {
             .or_else(|| self.sole_release_of(&app.bundle))
     }
 
+    /// Whether `app` runs a release of `package` ([`Self::running_release`]).
+    #[must_use]
+    pub fn runs_package(&self, app: &AppRecord, package: &str) -> bool {
+        self.running_release(app)
+            .is_some_and(|r| r.package == package)
+    }
+
     /// The compute component `bundle` alone names: the one every release `who` sees ships with it,
     /// none if none does, an error if they differ.
     pub fn compute_of(&self, bundle: &str, who: &str) -> Result<Option<String>, &'static str> {
@@ -5213,17 +5301,54 @@ impl SystemState {
             .or_else(|| self.lineage_shipping(lineage, &app.bundle, app.compute_bundle.as_deref()))
     }
 
-    /// What the operator signs for a restore of `app_id`: the backup, for a pinned instance
-    /// the bundle and compute part it will run too, judged where it applies, and that the
-    /// backup's secret values are used, only where they are.
+    /// The organization the operator's statement about `app_id` names, from
+    /// [`cluster_version::Feature::OperatorStatements`] on: the one the app is in, which keeps
+    /// what was used there, so none is good again where the app moves to.
+    #[must_use]
+    pub fn statement_org(&self, app_id: &str) -> Option<&str> {
+        if !self.cluster_brings(cluster_version::Feature::OperatorStatements) {
+            return None;
+        }
+        self.apps.records.get(app_id).map(|a| a.org.as_str())
+    }
+
+    /// `args` of the operator's statement about `app_id`, with the organization where one names it
+    /// ([`Self::statement_org`]).
+    #[must_use]
+    pub fn app_statement(&self, app_id: &str, mut args: Value) -> Value {
+        if let Some(org) = self.statement_org(app_id) {
+            args["org"] = json!(org);
+        }
+        args
+    }
+
+    /// What the operator signs for a restore of `app_id` out of `group` onto `replicas`: all of
+    /// it. Below [`cluster_version::Feature::OperatorStatements`] the backup, for a pinned
+    /// instance the bundle and compute part it will run too, judged where it applies, and that
+    /// the backup's secret values are used, only where they are.
     #[must_use]
     pub fn restore_args(
         &self,
         app_id: &str,
         source: &crate::types::RestoreSource,
         (bundle, compute): (&str, Option<&str>),
+        (group, replicas): (u64, &[u64]),
         use_backup_secrets: bool,
     ) -> Value {
+        if self.cluster_brings(cluster_version::Feature::OperatorStatements) {
+            return json!({
+                "org": self.statement_org(app_id),
+                "backup": source.name,
+                "sha256": source.sha256,
+                "index": source.index,
+                "unproven": source.is_unproven(),
+                "group": group,
+                "replicas": replicas,
+                "bundle": bundle,
+                "computeBundle": compute,
+                "useBackupSecrets": use_backup_secrets,
+            });
+        }
         let mut args = if self
             .apps
             .records
@@ -5691,6 +5816,18 @@ impl SystemState {
             return Err("this API key upgrades only to signed releases of its package");
         }
         Ok(scope)
+    }
+
+    /// Whether `key`'s own limits admit `app`: its list of apps, its package (that of the
+    /// release the app runs) and its organization. Its account's access is judged apart.
+    #[must_use]
+    pub fn key_admits(&self, key: &ApiKeyRecord, app: &AppRecord) -> bool {
+        key.apps.as_ref().is_none_or(|a| a.contains(&app.app_id))
+            && key.org.as_ref().is_none_or(|o| *o == app.org)
+            && key
+                .package
+                .as_ref()
+                .is_none_or(|p| self.runs_package(app, p))
     }
 
     /// Whether `record` may be made with upgrade scope `scope`: nothing
@@ -6696,9 +6833,15 @@ fn scope_subject(scope: &ReleaseScope, _actor: &str) -> String {
 /// The proof is missing, does not verify, was used before, or states
 /// another change.
 pub fn authorize(s: &SystemState, cmd: &SystemCmd) -> Result<Option<String>, Rejection> {
-    let proofs = Proofs { s };
+    authorize_at(s, cmd).map(|(used, _)| used)
+}
+
+/// [`authorize`], with when the operator's decision was taken
+/// ([`SystemState::operator_time`]); 0 for a command that spends no operator statement.
+fn authorize_at(s: &SystemState, cmd: &SystemCmd) -> Result<(Option<String>, u64), Rejection> {
+    let proofs = Proofs::over(s);
     joint::refuse_unsigned(s, cmd)?;
-    match cmd.area() {
+    let used = match cmd.area() {
         Area::Fleet => fleet::authorize(&proofs, cmd),
         Area::Packages => packages::authorize(&proofs, cmd),
         Area::Apps => apps::authorize(&proofs, cmd),
@@ -6711,16 +6854,26 @@ pub fn authorize(s: &SystemState, cmd: &SystemCmd) -> Result<Option<String>, Rej
         Area::SignUp => sign_up::authorize(&proofs, cmd),
         Area::Orgs => orgs::authorize(&proofs, cmd),
         Area::Updates => updates::authorize(&proofs, cmd),
-    }
+    }?;
+    Ok((used, proofs.taken_at.get()))
 }
 
 /// The checks a command's proof is judged with ([`authorize`]), over the
 /// state it applies to.
 struct Proofs<'a> {
     s: &'a SystemState,
+    /// When the operator's statement judged here was taken ([`Self::fresh_operator`]).
+    taken_at: std::cell::Cell<u64>,
 }
 
-impl Proofs<'_> {
+impl<'a> Proofs<'a> {
+    const fn over(s: &'a SystemState) -> Self {
+        Self {
+            s,
+            taken_at: std::cell::Cell::new(0),
+        }
+    }
+
     /// `actor`'s passkey consent, verified under a passkey the account has; a joint account's
     /// is its members' ([`joint::verify`]).
     fn consent_of(
@@ -6740,9 +6893,35 @@ impl Proofs<'_> {
         crate::proof::verify_consent(consent, &account.passkeys)
     }
 
-    /// The operator's signature, under the key recorded at genesis.
-    fn operator(&self, proof: &Value) -> Result<(crate::proof::Statement, String), &'static str> {
-        crate::proof::verify_operator(proof, self.s.fleet.operator_key.as_ref())
+    /// The operator's signature, under the key recorded at genesis, of any age and nonce: a move
+    /// under way goes on with the one it spent.
+    fn operator(
+        &self,
+        proof: &Value,
+    ) -> Result<(crate::proof::OperatorProof, String), &'static str> {
+        crate::proof::verify_operator(proof, self.s.fleet.operator_key.as_ref(), false)
+    }
+
+    /// The operator's signature, neither used before nor expired by the group's own time
+    /// ([`SystemState::operator_time`]).
+    fn fresh_operator(
+        &self,
+        proof: &Value,
+    ) -> Result<(crate::proof::Statement, String), &'static str> {
+        let (proof, used) = self.operator(proof)?;
+        if self
+            .s
+            .cluster_brings(cluster_version::Feature::OperatorStatements)
+        {
+            let expires = proof.statement.expires_at()?;
+            if proof.at.max(*self.s.operator_time) > expires {
+                return Err(OPERATOR_STATEMENT_EXPIRED);
+            }
+            // `at` is not signed, so the time it moves is bounded by the expiry, which is.
+            let signed = expires.saturating_sub(crate::proof::OPERATOR_STATEMENT_SECS);
+            self.taken_at.set(proof.at.min(signed));
+        }
+        self.fresh((proof.statement, used))
     }
 
     /// A proof not used before.
@@ -6780,7 +6959,7 @@ impl Proofs<'_> {
         method: &str,
         accepts: &dyn Fn(&Value) -> bool,
     ) -> Result<Option<String>, Rejection> {
-        let (statement, used) = self.fresh(self.operator(proof)?)?;
+        let (statement, used) = self.fresh_operator(proof)?;
         self.states(&statement, "cluster", method, accepts)?;
         Ok(Some(used))
     }
@@ -6795,7 +6974,7 @@ impl Proofs<'_> {
         consent: Option<&Value>,
     ) -> Result<(crate::proof::Statement, String), &'static str> {
         match (self.s.deployers_owner(), proof, consent) {
-            (None, Some(proof), None) if actor == OPERATOR => self.fresh(self.operator(proof)?),
+            (None, Some(proof), None) if actor == OPERATOR => self.fresh_operator(proof),
             (None, ..) => Err("the operator grants this cluster's deployers, with its signature"),
             (Some(_), None, Some(consent)) => self.fresh(self.consent_of(actor, consent)?),
             (Some(_), ..) => Err("this cluster's owner grants its deployers, with a passkey"),
@@ -6810,7 +6989,7 @@ impl Proofs<'_> {
         consent: Option<&Value>,
     ) -> Result<(crate::proof::Statement, String), &'static str> {
         match (self.s.deployers_owner(), proof, consent) {
-            (None, Some(proof), None) if actor == OPERATOR => self.fresh(self.operator(proof)?),
+            (None, Some(proof), None) if actor == OPERATOR => self.fresh_operator(proof),
             (None, ..) => Err("the operator runs this cluster's sign-up, with its signature"),
             (Some(_), None, Some(consent)) => self.fresh(self.consent_of(actor, consent)?),
             (Some(_), ..) => Err("this cluster's owner runs its sign-up, with a passkey"),
@@ -7242,6 +7421,14 @@ pub fn api_key_args(
     // Likewise a pipeline scope, which only a key made on 1.0.0-rc.45 or earlier carries.
     if let (Some(pipelines), Some(obj)) = (&record.legacy_pipelines, args.as_object_mut()) {
         let _prev = obj.insert("pipelines".to_owned(), json!(pipelines));
+    }
+    // Likewise a package key's package and organization.
+    if let Some(obj) = args.as_object_mut() {
+        for (name, limit) in [("package", &record.package), ("org", &record.org)] {
+            if let Some(limit) = limit {
+                let _prev = obj.insert(name.to_owned(), json!(limit));
+            }
+        }
     }
     // Likewise `then`, stated only by a key made with follow-up calls.
     if let Some(obj) = args.as_object_mut().filter(|_| !then.is_empty()) {
@@ -7687,6 +7874,11 @@ pub enum SystemCmd {
     /// ([placement design](https://github.com/calimero-network/core/blob/master/docs/design/system-group-placement.md)).
     DrainNode {
         id: u64,
+        /// Drained while apps still keep replicas on it (`POST /ops/nodes/{id}/drain`), so they
+        /// can be moved onto the nodes that stay, however few
+        /// ([`cluster_version::Feature::DrainBeforeMoves`]).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        before_moves: bool,
         /// The operator's signature for the removal (`cluster / __remove_node / { id }`),
         /// judged but not spent: the `RemoveNode` that ends the removal spends it.
         #[serde(default)]
@@ -8450,8 +8642,7 @@ pub enum SystemCmd {
         actor: AccountId,
         at: u64,
         proof: Value,
-        /// The actor's standing at propose ([`SystemState::org_judged`]), written only once
-        /// `Feature::CarriedStandings` is logged.
+        /// The actor's standing at propose ([`SystemState::org_judged`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         standing: Option<Box<crate::types::Org>>,
     },
@@ -8670,8 +8861,7 @@ pub enum SystemCmd {
         actor: AccountId,
         #[serde(default)]
         consent: Value,
-        /// The actor's standing at propose ([`SystemState::org_judged`]), written only once
-        /// `Feature::CarriedStandings` is logged.
+        /// The actor's standing at propose ([`SystemState::org_judged`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         standing: Option<Box<crate::types::Org>>,
     },
@@ -8690,8 +8880,7 @@ pub enum SystemCmd {
         /// its private half.
         to_proof: PublisherProof,
         actor: AccountId,
-        /// The actor's standing at propose ([`SystemState::org_judged`]), written only once
-        /// `Feature::CarriedStandings` is logged.
+        /// The actor's standing at propose ([`SystemState::org_judged`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         standing: Option<Box<crate::types::Org>>,
     },
@@ -8904,8 +9093,7 @@ pub enum SystemCmd {
         at: u64,
         #[serde(default)]
         consent: Value,
-        /// The actor's standing at propose ([`SystemState::org_judged`]), written only once
-        /// `Feature::CarriedStandings` is logged.
+        /// The actor's standing at propose ([`SystemState::org_judged`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         standing: Option<Box<crate::types::Org>>,
     },
@@ -8917,8 +9105,7 @@ pub enum SystemCmd {
         actor: AccountId,
         #[serde(default)]
         consent: Value,
-        /// The actor's standing at propose ([`SystemState::org_judged`]), written only once
-        /// `Feature::CarriedStandings` is logged.
+        /// The actor's standing at propose ([`SystemState::org_judged`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         standing: Option<Box<crate::types::Org>>,
     },
@@ -8935,8 +9122,7 @@ pub enum SystemCmd {
         at: u64,
         #[serde(default)]
         consent: Value,
-        /// The actor's standing at propose ([`SystemState::org_judged`]), written only once
-        /// `Feature::CarriedStandings` is logged.
+        /// The actor's standing at propose ([`SystemState::org_judged`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         standing: Option<Box<crate::types::Org>>,
     },
@@ -8947,8 +9133,7 @@ pub enum SystemCmd {
         actor: AccountId,
         #[serde(default)]
         consent: Value,
-        /// The actor's standing at propose ([`SystemState::org_judged`]), written only once
-        /// `Feature::CarriedStandings` is logged.
+        /// The actor's standing at propose ([`SystemState::org_judged`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         standing: Option<Box<crate::types::Org>>,
     },
@@ -9286,14 +9471,17 @@ pub enum SystemCmd {
     /// Node-written, never from a client, once: what a cluster founded again
     /// from its backups puts back into an organization's tenant group before
     /// seeding it from root's mirror (`SeedTenant`), which holds neither: its
-    /// pending invites and the proofs it had used, as the tenant's own backup
+    /// pending invites, the proofs it had used and its operator time, as the tenant's own backup
     /// held them (`Node::refound`), in as many entries as they take. Trusted at
     /// the same attestation boundary as the seed; idempotent (an invite already
-    /// there is kept).
+    /// there is kept). Refused once the group holds the organization, from
+    /// [`cluster_version::Feature::OperatorStatements`] on.
     RestoreTenant {
         org: OrgId,
         invites: Vec<(String, Invite)>,
         used_proofs: Vec<String>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        operator_time: u64, // [`SystemState::operator_time`]
     },
     /// Node-written, never from a client: brings an organization's tenant group
     /// (or a session group) to the cluster version its root group logged.
@@ -9955,6 +10143,8 @@ pub struct SystemMachine {
     /// The accounts root's entries changed ([`account_log`]), for `Node::sync_tenant`. Local
     /// to this process, as `registries_epoch`.
     accounts_log: account_log::AccountLog,
+    /// What an organization's backup holds of its state ([`founding_rows`]).
+    founding: founding_rows::FoundingRows,
     /// Unit tests only: a machine made with `default()` applies every shard's
     /// commands, so one machine exercises every area's rules; one made with
     /// [`Self::new`] checks its role as a node's does.
@@ -9985,6 +10175,7 @@ impl SystemMachine {
         };
         Self {
             cluster,
+            founding: founding_rows::FoundingRows::of(state.own_org.as_deref()),
             state,
             role,
             registries_epoch: next_registries_epoch(),
@@ -10167,7 +10358,7 @@ impl SystemMachine {
         {
             return Err("this command reached the wrong system shard".into());
         }
-        let used = authorize(&self.state, &cmd)?;
+        let (used, taken_at) = authorize_at(&self.state, &cmd)?;
         if let Some(stall) = self.new_work_refusal(&cmd) {
             return Err(stall.rejection());
         }
@@ -10189,6 +10380,9 @@ impl SystemMachine {
         let out = self.run_authorized(cmd)?;
         if let Some(used) = used {
             let _new = self.state.used_proofs.insert(used, expiry);
+        }
+        if taken_at > *self.state.operator_time {
+            *self.state.operator_time = taken_at;
         }
         if let Some((account, entries)) = approval {
             for entry in entries {
@@ -10446,7 +10640,8 @@ impl SystemMachine {
         if self.state.own_org.is_none() {
             self.accounts_log.note(touched);
         }
-        self.state.flush(tx);
+        let state = &mut self.state;
+        self.founding.note(index, tx, |tx| state.flush(tx));
         if let Some(store) = self.state.store() {
             store.applying(false);
         }
@@ -10475,6 +10670,7 @@ impl SystemMachine {
         self.routing.forget();
         self.registries_epoch = next_registries_epoch();
         self.accounts_log = account_log::AccountLog::default();
+        self.founding = founding_rows::FoundingRows::of(self.state.own_org.as_deref());
         Ok(())
     }
 

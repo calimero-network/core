@@ -115,6 +115,12 @@ pub struct RecoveryPass {
 }
 
 impl Node {
+    /// Test hook: what this node signs its recovery files with.
+    #[cfg(feature = "testing")]
+    pub async fn recovery_signer(&self) -> EyreResult<(ed25519_dalek::SigningKey, Value)> {
+        Ok((self.receipt_key.clone(), self.recovery_attestation().await?))
+    }
+
     /// The attestation of this node's receipt key that its recovery files
     /// carry (`purpose=receipts` over [`disk::attestation_nonce`]).
     async fn recovery_attestation(&self) -> EyreResult<Value> {
@@ -257,7 +263,8 @@ impl Node {
                 // A new backup key seals the app again.
                 let written = at.join(&prefix).join(hex::encode(to));
                 if !self.recovery.apps.holds(&written, g.id(), applied_here(&g)) {
-                    let (index, snapshot_id, file) = self.fresh_snapshot(&g).await?;
+                    let (last, snapshot_id, file) = self.fresh_snapshot(&g).await?;
+                    let index = last.map_or(0, |l| l.index);
                     // Written before this process started.
                     let there = disk::files_of(&at, &format!("{prefix}{index:020}."))?;
                     let same = |p: &std::path::PathBuf| {
@@ -270,7 +277,12 @@ impl Node {
                         })
                     };
                     if let Some(path) = there.into_iter().find(same) {
-                        self.recovery.apps.note(written, g.id(), index, vec![path]);
+                        self.recovery.apps.note(
+                            written,
+                            (g.id(), g.status().term),
+                            index,
+                            vec![path],
+                        );
                     } else {
                         let mut subject = self.recovery_subject(Kind::App, &holder);
                         subject.app = Some(app_id.clone());
@@ -301,7 +313,12 @@ impl Node {
                         if let Some(path) = &wrote {
                             pass.written += 1;
                             let files = vec![path.clone()];
-                            self.recovery.apps.note(written, g.id(), index, files);
+                            self.recovery.apps.note(
+                                written,
+                                (g.id(), g.status().term),
+                                index,
+                                files,
+                            );
                         }
                         let _pruned = disk::prune(&at, &prefix, g.id(), wrote.as_deref())?;
                     }
@@ -367,7 +384,10 @@ impl Node {
                 if self.sys(|s| s.governance().app_upgrades) != crate::system::Authority::Operator {
                     continue;
                 }
-                (Kind::System, serde_json::to_vec(&self.sys_with_sessions())?)
+                (
+                    Kind::System,
+                    serde_json::to_vec(&self.sys_without_sessions())?,
+                )
             } else {
                 let slice = self.sys(|s| s.holder_slice(&key.holder));
                 if slice.apps.is_empty() && slice.org.is_none() {
@@ -422,20 +442,17 @@ impl Node {
         file_key: &[u8; 32],
         hash: &str,
     ) -> EyreResult<bool> {
-        let path = at.join(segment_file(app_id, hash));
-        if super::off_workers(|| path.exists()) {
+        let name = segment_file(app_id, hash);
+        if super::off_workers(|| at.join(&name).exists()) {
             return Ok(false);
         }
         let Some(bytes) = self.engine.get_segment(hash)? else {
             return Ok(false);
         };
-        let tmp = at.join(format!(".{}.tmp", segment_file(app_id, hash)));
         super::off_workers(|| {
             let sealed = seal_segment(file_key, hash, &bytes)?;
             std::fs::create_dir_all(at)?;
-            std::fs::write(&tmp, &sealed)?;
-            std::fs::rename(&tmp, &path)?;
-            Ok::<_, eyre::Report>(())
+            crate::backup::put_file(at, &name, &sealed)
         })?;
         Ok(true)
     }

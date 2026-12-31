@@ -25,6 +25,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -65,6 +66,9 @@ use file_ops::FileTable;
 
 /// Why an attempt ended, which only its embedder sees.
 const ATTEMPT_OVER: &str = "the attempt is over";
+
+/// Why a run whose app's state could not be read ended.
+pub const STATE_UNAVAILABLE: &str = "the app's state is not available";
 
 /// The host side of one invocation. Built per run, consumed by [`HostCore::finish`].
 ///
@@ -148,8 +152,12 @@ pub struct HostCore {
     /// When the run's wall clock ends (`with_deadline`); `None`: host calls wait as long as
     /// their hosts do.
     deadline: Option<Instant>,
-    /// Whether a host call met the deadline: `finish` answers `Timeout`.
+    /// Set once nobody waits for the run any more (`with_cut`).
+    cut: Option<Arc<AtomicBool>>,
+    /// Whether a host call met the deadline or the cut: `finish` answers `Timeout`.
     timed_out: bool,
+    /// Whether the committed state could not be read: `finish` answers `Unavailable`.
+    state_unavailable: Cell<bool>,
     /// When an attempt stops making host calls (`with_attempt`); `None`: a run in full.
     attempt: Option<Instant>,
 
@@ -234,7 +242,9 @@ impl HostCore {
             active: None,
             host_fuel: Cell::new(0),
             deadline: None,
+            cut: None,
             timed_out: false,
+            state_unavailable: Cell::new(false),
             attempt: None,
             read_set: RefCell::new(None),
             cursor_reads: BTreeMap::new(),
@@ -356,6 +366,14 @@ impl HostCore {
         self
     }
 
+    /// Has the run's deadline pass as soon as `cut` is set: a host call that waited meanwhile
+    /// ends the run, so the guest never acts on an answer that is missing only because of it.
+    #[must_use]
+    pub fn with_cut(mut self, cut: Arc<AtomicBool>) -> Self {
+        self.cut = Some(cut);
+        self
+    }
+
     /// Makes the run an attempt: any trap ends it for its embedder to discard and run again in
     /// full. It traps at its first host call from `until` on, and at any that may wait or
     /// costs much more than its fuel, before that call does anything.
@@ -407,8 +425,8 @@ impl HostCore {
     /// The outcome of the run. Anything but `Ok` drops everything the run would have
     /// changed (diff, events, xcalls, started actions, files, compute starts and cancels);
     /// the result, the app log and the HTTP exchanges are kept. A run that met its
-    /// deadline in a host call ends `Timeout`, and one that lost a file to node load ends
-    /// `Unavailable`, whatever the engine reports. `usage.writes` is the core's own count.
+    /// deadline in a host call ends `Timeout`, and one that lost a file to node load, or
+    /// could not read its state, ends `Unavailable`, whatever the engine reports. `usage.writes` is the core's own count.
     #[must_use]
     pub fn finish(mut self, status: Status, result: Vec<u8>, usage: Usage) -> Outcome {
         let mut read_set = self.read_set.get_mut().take();
@@ -422,6 +440,8 @@ impl HostCore {
             trap(TrapKind::Timeout, WALL_CLOCK_EXCEEDED)
         } else if self.files.unavailable() {
             trap(TrapKind::Unavailable, FILE_UNAVAILABLE)
+        } else if self.state_unavailable.get() {
+            trap(TrapKind::Unavailable, STATE_UNAVAILABLE)
         } else {
             status
         };
@@ -537,9 +557,10 @@ impl HostCore {
 
     // --- the deadline ------------------------------------------------------------------
 
-    /// `HostDenied` once the deadline has passed, and the run marked timed out.
+    /// `HostDenied` once the deadline has passed or the run is cut, and the run marked timed out.
     fn within_deadline(&mut self) -> Result<(), HostDenied> {
-        if self.deadline.is_some_and(|d| Instant::now() >= d) {
+        let cut = (self.cut.as_ref()).is_some_and(|c| c.load(Ordering::Acquire));
+        if cut || self.deadline.is_some_and(|d| Instant::now() >= d) {
             self.timed_out = true;
             return Err(HostDenied::new(WALL_CLOCK_EXCEEDED));
         }

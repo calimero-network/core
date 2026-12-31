@@ -850,6 +850,7 @@ fn create_api_key(
     record: ApiKeyRecord,
 ) -> Result<Value, Rejection> {
     state.api_key_room(&record.account)?;
+    record.app_limits_fit()?;
     if let Some(scope) = &record.upgrades {
         state.upgrade_key_fits(&record, scope)?;
     }

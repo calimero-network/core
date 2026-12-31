@@ -461,15 +461,31 @@ async fn a_dev_signed_package_is_refused_outside_development() {
     assert_eq!(installed.signer_id, calimero_bundle::DEV_SIGNER_ID);
 }
 
-/// On a cluster many organizations share, a release is listed only to who may
-/// use it: the account that installed it, members of an organization it is
-/// in, accounts that reach an app running it; the operator lists only its own
-/// installs, which every account sees. For anyone else it is as if it were not installed: not listed,
-/// `404` by name, and creating an app from it (by release or by its WASM's
-/// hash) answers what a release the cluster lacks answers. Before, every
-/// signed-in account listed every package the cluster held.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_private_package_is_listed_only_to_accounts_that_may_use_it() {
+/// The request for an app from `package`.
+fn named(package: &str, version: Option<&str>) -> AppCreateRequest {
+    AppCreateRequest {
+        name: Some("x".to_owned()),
+        package: Some(package.to_owned()),
+        version: version.map(str::to_owned),
+        ..AppCreateRequest::default()
+    }
+}
+
+/// On a cluster many organizations share: alice's organization with amy in it, bob outside it
+/// in his own, and `com.acme.secret@1.0.0`, which alice uploaded and no registry has.
+struct PrivatePackage {
+    registry: FakeRegistry,
+    c: Cluster,
+    alice: Client,
+    amy: Client,
+    amy_key: SoftAuthenticator,
+    bob: Client,
+    publisher: ed25519_dalek::SigningKey,
+    kv: Vec<u8>,
+    secret: Vec<u8>,
+}
+
+async fn private_package() -> PrivatePackage {
     let registry = FakeRegistry::default();
     let url = registry.serve().await;
     let c = Cluster::start_with(3, |cfg| {
@@ -479,14 +495,9 @@ async fn a_private_package_is_listed_only_to_accounts_that_may_use_it() {
     .await;
     let publisher = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
     let kv = kv_wasm();
-    // Alice's organization (Acme, with Amy) and Bob, outside it, in his own.
-    let (alice, mut a) = signed_up(&c, 0, "alice").await;
-    let (amy, mut m) = signed_up(&c, 1, "amy").await;
+    let (alice, mut alice_key) = signed_up(&c, 0, "alice").await;
+    let (amy, amy_key) = signed_up(&c, 1, "amy").await;
     let (bob, _b) = signed_up(&c, 2, "bob").await;
-    let bob_id = bob.auth().me().await.map(wire).unwrap()["accountId"]
-        .as_str()
-        .unwrap()
-        .to_owned();
     let acme = alice
         .orgs()
         .create("Acme", None, None)
@@ -498,7 +509,11 @@ async fn a_private_package_is_listed_only_to_accounts_that_may_use_it() {
         .to_owned();
     let invite = alice
         .orgs()
-        .invite_create(&acme, typed(json!({ "role": "member" })), Some(&mut a))
+        .invite_create(
+            &acme,
+            typed(json!({ "role": "member" })),
+            Some(&mut alice_key),
+        )
         .await
         .map(wire)
         .unwrap()["token"]
@@ -508,13 +523,42 @@ async fn a_private_package_is_listed_only_to_accounts_that_may_use_it() {
     let _r = amy.orgs().invite_redeem(&invite).await.unwrap();
     let _o = bob.orgs().create("Bobco", None, None).await.unwrap();
 
-    // Alice uploads a private package (no registry has it).
     let secret = variant(&kv, "secret");
     let _ = alice
         .packages()
         .upload(mpk("com.acme.secret", "1.0.0", &secret, &publisher), None)
         .await
         .unwrap();
+    PrivatePackage {
+        registry,
+        c,
+        alice,
+        amy,
+        amy_key,
+        bob,
+        publisher,
+        kv,
+        secret,
+    }
+}
+
+/// On a cluster many organizations share, a release is listed only to who may
+/// use it: the account that installed it, members of an organization it is
+/// in, accounts that reach an app running it; the operator lists only its own
+/// installs, which every account sees. For anyone else it is as if it were not installed: not listed,
+/// `404` by name, and creating an app from it (by release or by its WASM's
+/// hash) answers what a release the cluster lacks answers. Before, every
+/// signed-in account listed every package the cluster held.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_private_package_is_listed_only_to_accounts_that_may_use_it() {
+    let PrivatePackage {
+        c,
+        alice,
+        amy,
+        bob,
+        secret,
+        ..
+    } = private_package().await;
     let only_secret = BTreeMap::from([("com.acme.secret".to_owned(), vec!["1.0.0".to_owned()])]);
     assert_eq!(listed(&alice).await, only_secret);
     assert_eq!(listed(&amy).await, only_secret, "a member of Alice's org");
@@ -544,12 +588,6 @@ async fn a_private_package_is_listed_only_to_accounts_that_may_use_it() {
     assert_eq!(ops_listed, json!([]), "the operator installed none");
 
     // Creating from it answers as for a release the cluster lacks.
-    let named = |package: &str, version: Option<&str>| AppCreateRequest {
-        name: Some("x".to_owned()),
-        package: Some(package.to_owned()),
-        version: version.map(str::to_owned),
-        ..AppCreateRequest::default()
-    };
     let hidden = bob
         .apps()
         .create(named("com.acme.secret", Some("1.0.0")))
@@ -589,7 +627,23 @@ async fn a_private_package_is_listed_only_to_accounts_that_may_use_it() {
     assert_eq!(by_hash.to_string(), unknown.to_string());
     // A failed attempt installed nothing that Bob now lists.
     assert_eq!(listed(&bob).await, BTreeMap::new());
+}
 
+/// Its organization's members run it, and who only reaches such an app still does not list it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn reaching_an_app_of_a_private_package_does_not_list_it() {
+    let PrivatePackage {
+        c: _c,
+        alice,
+        amy,
+        mut amy_key,
+        bob,
+        ..
+    } = private_package().await;
+    let bob_id = bob.auth().me().await.map(wire).unwrap()["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     // Alice and Amy create apps from it.
     let _ = alice
         .apps()
@@ -612,7 +666,7 @@ async fn a_private_package_is_listed_only_to_accounts_that_may_use_it() {
         .to_owned();
     let token = amy
         .orgs()
-        .invite_create(&amys, typed(json!({ "role": "guest" })), Some(&mut m))
+        .invite_create(&amys, typed(json!({ "role": "guest" })), Some(&mut amy_key))
         .await
         .map(wire)
         .unwrap()["token"]
@@ -624,7 +678,22 @@ async fn a_private_package_is_listed_only_to_accounts_that_may_use_it() {
     assert_eq!(listed(&bob).await, BTreeMap::new(), "Bob reaches {shared}");
     let _ = amy.apps().delete(&shared).await.unwrap();
     assert_eq!(listed(&bob).await, BTreeMap::new());
+}
 
+/// Beside a private package, a public release and the operator's own are listed to everyone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_public_package_and_the_operators_are_listed_to_every_account() {
+    let PrivatePackage {
+        registry,
+        c,
+        alice,
+        bob,
+        publisher,
+        kv,
+        ..
+    } = private_package().await;
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
     // A release the registry serves to anyone is public: once Alice installed it,
     // Bob lists it and creates from it without installing it himself.
     registry.publish(

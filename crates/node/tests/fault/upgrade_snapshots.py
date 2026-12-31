@@ -29,6 +29,7 @@ import rollout  # noqa: E402
 import rv2  # noqa: E402
 import suite  # noqa: E402
 from rollout import Fleet, wait  # noqa: E402
+from upgrade_deep import release_key  # noqa: E402
 
 BASE_PORT = 7870
 METRICS_PORT = 7890
@@ -36,6 +37,7 @@ FROM_RELEASE, TO_RELEASE = "2.3.1000", "2.3.1001"  # what each side attests, as 
 OLD, NEW = [1, 2, 3], [4, 5]
 WRITES = 700  # past 100 entries and past 4 MiB of log, so a leader of any release cuts it
 VALUE = "0123456789abcdef" * 768  # 12 KiB, within an event's 16
+KEEPS_NO_FILE = "1.0.0-rc.49"  # from it on a follower keeps no snapshot file, and starts without one
 
 
 class Snapshots(Fleet):
@@ -107,9 +109,9 @@ def snapshot_crosses(fleet, owner, wasm, replicas, behind, writes):
     return app, group, leader, last
 
 
-def rolls_back(fleet, owner, app, group, leader, last, binary):
+def rolls_back(fleet, owner, app, group, leader, last, binary, makes_file):
     """A follower on this tree has cut its log and holds no snapshot file: the release starts on
-    its data, makes its own snapshot and goes on."""
+    its data, makes its own snapshot where it needs one (`makes_file`), and goes on."""
     node = next(i for i in NEW if i != leader)
     files = lambda: list((fleet.dir(node) / "snapshots").glob(f"g{group}-*.snap"))  # noqa: E731
     wait(f"node {node} applied it all and keeps no file", lambda: not files() and
@@ -121,13 +123,18 @@ def rolls_back(fleet, owner, app, group, leader, last, binary):
     fleet.none_of_its_own = fleet.none_of_its_own | {node}
     fleet.binaries[node] = binary
     fleet.start_node(node)
-    wait(f"the release on node {node}'s data", lambda: files() and fleet.app_status(node, app)["applied"] >= last)
+    wait(f"the release on node {node}'s data", lambda: (files() or not makes_file) and
+         fleet.app_status(node, app)["applied"] >= last)
+    kept = fleet.snapshot_index(node, group)
+    assert kept >= at, f"node {node} had its snapshot at {at}, and at {kept} on the release"
     after = put(owner, app, leader, "after", "rollback")
     wait(f"node {node} goes on applying", lambda: fleet.app_status(node, app)["applied"] >= after)
     for key in ("first", *(f"k{n}" for n in range(10)), "after"):
         here, there = (owner.view(app, "get", {"key": key}, node=i, stale=True)["result"] for i in (node, leader))
         assert here is not None and here == there, f"{key} on node {node}: {str(here)[:60]}, on the leader: {str(there)[:60]}"
-    print(f"   node {node} had its snapshot at {at}, {entries} of {last} log entries and no file; the release made {files()[0].name}", flush=True)
+    made = [f.name for f in files()]
+    assert bool(made) == makes_file, f"the release made {made}"
+    print(f"   node {node} had its snapshot at {at}, {entries} of {last} log entries and no file; the release made {made}", flush=True)
 
 
 def main():
@@ -146,6 +153,7 @@ def main():
     fleet = Snapshots(wd, base_port=BASE_PORT + int(os.environ.get("WORKFLOW_PORT_OFFSET", "0")),
                       cluster="upgrade-snapshots", binary=str(frm / "merod"), meroctl=str(frm / "meroctl"),
                       release=FROM_RELEASE)
+    makes_file = release_key((frm / "VERSION").read_text().strip()) < release_key(KEEPS_NO_FILE)
     began = time.time()
     try:
         fleet.start()
@@ -156,7 +164,7 @@ def main():
         print("== a leader on this tree, a follower on the release", flush=True)
         done = snapshot_crosses(fleet, owner, wd / "kv.wasm", [1, 4, 5], 1, args.writes)
         print("== a node goes back to the release after it cut its log", flush=True)
-        rolls_back(fleet, owner, *done, str(frm / "merod"))
+        rolls_back(fleet, owner, *done, str(frm / "merod"), makes_file)
         print("== a leader on the release, a follower on this tree", flush=True)
         behind = next(i for i in NEW if fleet.binaries[i] != str(frm / "merod"))
         snapshot_crosses(fleet, owner, wd / "kv.wasm", [2, 3, behind], behind, args.writes)

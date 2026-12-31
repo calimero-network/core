@@ -113,11 +113,13 @@ def sync_detailed(
     `minute` is a Unix minute (seconds since the epoch, divided by 60): the state is the one after the
     last entry of that minute. `founding` names the founding of the cluster it is of, needed where files
     of more than one are at hand (`409 FOUNDING_NOT_CLEAR`, whose `details` name them). A state the
-    replicas are not known to have agreed on is refused `409 NOT_PROVEN` unless `unproven` is sent. The
-    app runs on meanwhile. Answers once the state is built, and goes on when the caller goes away (`GET`
-    then says how it went); one is built at a time on a node, another is refused `409
-    BUILD_IN_PROGRESS`. The state is kept on that node for a day, for `POST /ops/apps/{app}/restore {
-    built }`.
+    replicas are not known to have agreed on is refused `409 NOT_PROVEN` unless `unproven` is sent.
+    `broughtBack` names a request whose uploaded backups were brought back into `{backup-dir}/.brought-
+    back/{id}/`: the state is built from those alone, once they are all there for this app and minute,
+    else `409 NOT_BROUGHT_BACK`. The app runs on meanwhile. Answers once the state is built, and goes on
+    when the caller goes away (`GET` then says how it went); one is built at a time on a node, another
+    is refused `409 BUILD_IN_PROGRESS`. The state is kept on that node for `restoreFilesKeptHours` (`GET
+    /ops/quotas`; a day by default), for `POST /ops/apps/{app}/restore { built }`.
 
     **Who:** the ops token.
 
@@ -158,11 +160,13 @@ def sync(
     `minute` is a Unix minute (seconds since the epoch, divided by 60): the state is the one after the
     last entry of that minute. `founding` names the founding of the cluster it is of, needed where files
     of more than one are at hand (`409 FOUNDING_NOT_CLEAR`, whose `details` name them). A state the
-    replicas are not known to have agreed on is refused `409 NOT_PROVEN` unless `unproven` is sent. The
-    app runs on meanwhile. Answers once the state is built, and goes on when the caller goes away (`GET`
-    then says how it went); one is built at a time on a node, another is refused `409
-    BUILD_IN_PROGRESS`. The state is kept on that node for a day, for `POST /ops/apps/{app}/restore {
-    built }`.
+    replicas are not known to have agreed on is refused `409 NOT_PROVEN` unless `unproven` is sent.
+    `broughtBack` names a request whose uploaded backups were brought back into `{backup-dir}/.brought-
+    back/{id}/`: the state is built from those alone, once they are all there for this app and minute,
+    else `409 NOT_BROUGHT_BACK`. The app runs on meanwhile. Answers once the state is built, and goes on
+    when the caller goes away (`GET` then says how it went); one is built at a time on a node, another
+    is refused `409 BUILD_IN_PROGRESS`. The state is kept on that node for `restoreFilesKeptHours` (`GET
+    /ops/quotas`; a day by default), for `POST /ops/apps/{app}/restore { built }`.
 
     **Who:** the ops token.
 
@@ -198,11 +202,13 @@ async def asyncio_detailed(
     `minute` is a Unix minute (seconds since the epoch, divided by 60): the state is the one after the
     last entry of that minute. `founding` names the founding of the cluster it is of, needed where files
     of more than one are at hand (`409 FOUNDING_NOT_CLEAR`, whose `details` name them). A state the
-    replicas are not known to have agreed on is refused `409 NOT_PROVEN` unless `unproven` is sent. The
-    app runs on meanwhile. Answers once the state is built, and goes on when the caller goes away (`GET`
-    then says how it went); one is built at a time on a node, another is refused `409
-    BUILD_IN_PROGRESS`. The state is kept on that node for a day, for `POST /ops/apps/{app}/restore {
-    built }`.
+    replicas are not known to have agreed on is refused `409 NOT_PROVEN` unless `unproven` is sent.
+    `broughtBack` names a request whose uploaded backups were brought back into `{backup-dir}/.brought-
+    back/{id}/`: the state is built from those alone, once they are all there for this app and minute,
+    else `409 NOT_BROUGHT_BACK`. The app runs on meanwhile. Answers once the state is built, and goes on
+    when the caller goes away (`GET` then says how it went); one is built at a time on a node, another
+    is refused `409 BUILD_IN_PROGRESS`. The state is kept on that node for `restoreFilesKeptHours` (`GET
+    /ops/quotas`; a day by default), for `POST /ops/apps/{app}/restore { built }`.
 
     **Who:** the ops token.
 
@@ -241,11 +247,13 @@ async def asyncio(
     `minute` is a Unix minute (seconds since the epoch, divided by 60): the state is the one after the
     last entry of that minute. `founding` names the founding of the cluster it is of, needed where files
     of more than one are at hand (`409 FOUNDING_NOT_CLEAR`, whose `details` name them). A state the
-    replicas are not known to have agreed on is refused `409 NOT_PROVEN` unless `unproven` is sent. The
-    app runs on meanwhile. Answers once the state is built, and goes on when the caller goes away (`GET`
-    then says how it went); one is built at a time on a node, another is refused `409
-    BUILD_IN_PROGRESS`. The state is kept on that node for a day, for `POST /ops/apps/{app}/restore {
-    built }`.
+    replicas are not known to have agreed on is refused `409 NOT_PROVEN` unless `unproven` is sent.
+    `broughtBack` names a request whose uploaded backups were brought back into `{backup-dir}/.brought-
+    back/{id}/`: the state is built from those alone, once they are all there for this app and minute,
+    else `409 NOT_BROUGHT_BACK`. The app runs on meanwhile. Answers once the state is built, and goes on
+    when the caller goes away (`GET` then says how it went); one is built at a time on a node, another
+    is refused `409 BUILD_IN_PROGRESS`. The state is kept on that node for `restoreFilesKeptHours` (`GET
+    /ops/quotas`; a day by default), for `POST /ops/apps/{app}/restore { built }`.
 
     **Who:** the ops token.
 

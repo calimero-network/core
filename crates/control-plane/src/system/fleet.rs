@@ -64,7 +64,8 @@ pub struct Fleet {
     /// the operator (`/ops/nodes`).
     #[serde(default)]
     pub removed_nodes: Tracked<std::collections::BTreeSet<u64>>,
-    /// Nodes being drained for their removal (`DrainNode`): placement picks none of them, and
+    /// Nodes being drained for their removal (`DrainNode`): placement picks none of them, an app
+    /// may be moved onto the others however few they are, and
     /// the tenant and session groups that vote on one move off it. Registering the node again
     /// or removing it ends the drain.
     #[serde(default, skip_serializing_if = "rows::skip::empty_set")]
@@ -187,6 +188,11 @@ const NODE_KEEPS_A_REPLICA: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "an app still keeps a replica on that node; move it first",
 );
+/// A node drained with apps on it while every other replica node is on its way out.
+const NO_NODE_STAYS: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "no other replica node would be left to take the apps",
+);
 /// A node removed on a check of the other nodes that a later registration or removal outdated.
 const FLEET_CHANGED: Rejection = Rejection::new(
     RejectionKind::FleetChanged,
@@ -241,8 +247,8 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
         }
         // The removal's own signature, judged as `RemoveNode` judges it but not spent: the
         // `RemoveNode` that ends this removal spends it, so the operator signs once.
-        SystemCmd::DrainNode { id, proof } => {
-            let (statement, _unspent) = proofs.fresh(proofs.operator(proof)?)?;
+        SystemCmd::DrainNode { id, proof, .. } => {
+            let (statement, _unspent) = proofs.fresh_operator(proof)?;
             proofs.states(&statement, "cluster", "__remove_node", &|args| {
                 args == &json!({ "id": id })
             })?;
@@ -304,7 +310,9 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
         SystemCmd::RemoveNode {
             id, fleet_version, ..
         } => remove_node(state, id, fleet_version),
-        SystemCmd::DrainNode { id, .. } => drain_node(state, id),
+        SystemCmd::DrainNode {
+            id, before_moves, ..
+        } => drain_node(state, id, before_moves),
         SystemCmd::SetJobNodeSlots { id, epoch, slots } => {
             set_job_node_slots(state, id, epoch, slots)
         }
@@ -441,13 +449,17 @@ fn remove_node(state: &mut SystemState, id: u64, checked: Option<u64>) -> Result
 }
 
 /// Mark a registered node draining (`DrainNode`); marking it again changes nothing. Refused,
-/// as its removal would be, while an app keeps a replica on it: a node is drained only on its
-/// way out, so never one that cannot go yet.
-fn drain_node(state: &mut SystemState, id: u64) -> Result<Value, Rejection> {
+/// as its removal would be, while an app keeps a replica on it, unless it is drained so its apps
+/// can move off it (`before_moves`): then only where another replica node stays to take them.
+fn drain_node(state: &mut SystemState, id: u64, before_moves: bool) -> Result<Value, Rejection> {
     if !state.fleet.nodes.contains_key(&id) {
         return Err(NO_SUCH_NODE);
     }
-    if state
+    if before_moves {
+        if !state.staying_nodes().any(|other| other != id) {
+            return Err(NO_NODE_STAYS);
+        }
+    } else if state
         .apps
         .records
         .values()
@@ -476,6 +488,10 @@ fn set_org_quotas(
             .is_some_and(|id| state.accounts.records.contains_key(id))
     {
         return Err(UNKNOWN_ACCOUNT);
+    }
+    // Read for an organization alone: for any other payer it would silently do nothing.
+    if quotas.uncompressed_backups.is_some() && !state.tenant_groups.contains_key(&payer) {
+        return Err(NO_SUCH_ORG);
     }
     if !state.fleet.org_quotas.contains_key(&payer)
         && state.fleet.org_quotas.len() >= MAX_ORG_QUOTAS

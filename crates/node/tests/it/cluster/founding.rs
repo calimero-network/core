@@ -138,7 +138,13 @@ async fn a_group_keeps_its_founding_voters_until_root_has_it_as_formed() {
     let (leader, founded) = lead.unwrap();
     let id = *(founded.iter().find(|v| **v != leader.config.node_id)).unwrap();
     let proof = removal::proof(&c, id);
-    let drained = leader.sys_write(&SystemCmd::DrainNode { id, proof }).await;
+    let drained = leader
+        .sys_write(&SystemCmd::DrainNode {
+            id,
+            before_moves: false,
+            proof,
+        })
+        .await;
     let _drained = drained.unwrap();
     for _pass in 0..3 {
         leader.reconcile().await;

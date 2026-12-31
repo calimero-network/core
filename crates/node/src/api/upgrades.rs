@@ -1,8 +1,5 @@
 //! The API's routes for app upgrades and upgrade runs.
 
-use std::future::Future;
-use std::pin::Pin;
-
 #[allow(
     clippy::wildcard_imports,
     reason = "the handlers moved here from `api.rs` read its items"
@@ -1082,12 +1079,6 @@ async fn write_upgrade(node: &Node, cmd: &SystemCmd) -> Result<Value, ApiError> 
     out
 }
 
-/// The future `make` makes, on the heap and never in its caller's frame: an upgrade approved on the
-/// consent page nests nearly a worker's whole stack in a debug build.
-fn boxed<F: Future>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
-    Box::pin(make())
-}
-
 /// Whether `e` is no failure of a run's app, whose record stays as it is: this node or a group is
 /// behind, the run upgraded the app before, or an undo or a restore was at it, which that record
 /// tells of.
@@ -1943,6 +1934,7 @@ async fn org_upgrade_status(
     let (limit, after) = (q.limit()?, q.after()?);
     let p = signed_in(&node, &headers).await?;
     p.beyond_instance(&node)?;
+    p.within_org(&org)?;
     let account = p.account()?;
     crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     // Membership is read from the org's tenant group; the upgrade runs are
@@ -1954,6 +1946,7 @@ async fn org_upgrade_status(
             o?.role(&account)?;
             s.orgs.records.get(&org)?.upgrade_runs.get(&run).cloned()
         })
+        .filter(|r| p.only_package().is_none_or(|pkg| r.package == pkg))
         .ok_or_else(|| ApiError::not_found("no such upgrade"))?;
     let page = run_page(r, after.as_deref(), limit);
     Ok(Json(serde_json::to_value(page).unwrap_or_default()))
@@ -2154,11 +2147,13 @@ async fn ops_upgrade(
         return Err(crate::node::rejected("unknown bundle"));
     }
     // Signed before the upgrade runs on the app's group.
+    settle_app_statements(&node).await;
+    let args = json!({ "bundle": target.bundle, "migrate": body.migrate });
     let consent = operator_proof(
         &node,
         &app_id,
         "__upgrade",
-        &json!({ "bundle": target.bundle, "migrate": body.migrate }),
+        &node.sys(|s| s.app_statement(&app_id, args)),
         body.operator_proof,
     )?;
     run_upgrade(

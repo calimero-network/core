@@ -244,6 +244,7 @@ pub fn heal_syncs(dir: &Path) {
 /// Cut the write-ahead log of the closed store at `dir` back to what its syncs covered, as a
 /// machine that loses power does: a write that returned but was not synced is gone. It keeps the
 /// log's older files whole, though a power loss could cut the last writes before a rotation too.
+#[expect(clippy::disallowed_methods, reason = "cuts a file short, writes none")]
 pub fn lose_unsynced_log(dir: &Path) -> std::io::Result<()> {
     let Some((newest, _)) = newest_wal(dir) else {
         return Ok(());
@@ -391,6 +392,22 @@ pub async fn all_committed<M: crate::Machine>(group: &crate::Group<M>) -> crate:
         prev_log_id: last,
         entries: vec![],
     })
+}
+
+/// The rows of the group `state` is of as digests, snapshots and backups carry them, however this
+/// node lays them out, by key.
+///
+/// # Errors
+/// The rows do not read.
+pub fn portable_rows(state: &crate::store::GroupState) -> eyre::Result<Vec<(Vec<u8>, Vec<u8>)>> {
+    let mut out = Vec::new();
+    state.scan(&[], |k, v| {
+        let (k, v) = state.db.portable(state.group(), k, v);
+        out.push((k.into_owned(), v.into_owned()));
+        Ok(true)
+    })?;
+    out.sort();
+    Ok(out)
 }
 
 /// Every entry the log of the group `state` is of holds on this node.

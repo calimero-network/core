@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use calimero_log::machine::replay::REPLAY_MEMORY;
+use calimero_log::state_copy::CopyWriter;
 use calimero_log::{Replay, StateDigest};
 
 use super::job_ticks::submitted;
@@ -74,13 +75,7 @@ fn digest_of(rows: &[(Vec<u8>, Vec<u8>)]) -> StateDigest {
 }
 
 fn rows_of(state: &GroupState) -> Vec<(Vec<u8>, Vec<u8>)> {
-    let mut out = Vec::new();
-    let each = |k: &[u8], v: &[u8]| {
-        out.push((k.to_vec(), v.to_vec()));
-        Ok(true)
-    };
-    state.scan(&[], each).unwrap();
-    out
+    calimero_log::testing::portable_rows(state).unwrap()
 }
 
 fn replay(dir: &tempfile::TempDir) -> Replay<AppMachine> {
@@ -101,7 +96,7 @@ fn from_its_log_alone(r: &Rig, rows: &[(Vec<u8>, Vec<u8>)]) -> bool {
     !r.log.out_of_order && !r.log.edited && logged == Some(digest_of(rows))
 }
 
-/// Replays the first half into a file, and the rest on top of that file in small batches.
+/// Replays the first half into a full copy, and the rest on top of that copy in small batches.
 fn assert_replays(r: &Rig) {
     let live = state_rows(r);
     if !from_its_log_alone(r, &live) {
@@ -124,9 +119,16 @@ fn assert_replays(r: &Rig) {
     let mut whole = if digest == StateDigest::default() {
         half
     } else {
-        let (_, id, file) = half.write().unwrap();
+        let mut copy = CopyWriter::new(Vec::new(), &[7; 32], b"half", |_| false).unwrap();
+        for (k, v) in rows_of(&half.state()) {
+            copy.row(&k, &v).unwrap();
+        }
+        let (copy, wrote) = copy.finish().unwrap();
         let mut whole = replay(&dirs[1]);
-        whole.load(&id, &file, last.unwrap(), digest).unwrap();
+        let from = std::io::Cursor::new(&copy);
+        whole
+            .load_copy(from, &[7; 32], b"half", wrote.bytes, last.unwrap(), digest)
+            .unwrap();
         whole
     };
     for batch in rest.chunks(3) {

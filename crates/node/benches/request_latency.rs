@@ -21,6 +21,7 @@
 //! ```
 
 #![allow(
+    clippy::disallowed_methods,
     clippy::unwrap_used,
     reason = "a bench's panic is its report; clippy.toml exempts #[test] fns, not their helpers"
 )]

@@ -1,11 +1,14 @@
 //! What one organization and one account keep in the system state is bounded: teams per
 //! organization (`maxTeamsPerOrg`) and metadata bytes per organization and per owning account
-//! (`maxMetadataBytesPerOrg`, `maxMetadataBytesPerAccount`), refused `429 QUOTA_EXCEEDED`; and
+//! (`maxMetadataBytesPerOrg`, `maxMetadataBytesPerAccount`), and publisher keys per organization,
+//! refused `429 QUOTA_EXCEEDED`; and
 //! `GET /orgs/{org}` answers its teams and members in pages.
 //! [Quotas](https://calimero-network.github.io/core/protocol/limits/#quotas)
 
 use calimero_client::types::TeamJoin;
-use calimero_client::Client;
+use calimero_client::{Client, Request};
+use calimero_identity::testing::SoftAuthenticator;
+use reqwest::Method;
 use serde_json::{json, Value};
 
 use crate::harness;
@@ -183,4 +186,49 @@ async fn an_organization_answers_its_members_in_pages() {
         let err = alice.orgs().get(&org, cursor, limit).await.unwrap_err();
         assert_eq!(err.code(), Some(code), "{err}");
     }
+}
+
+/// The number of publisher keys an organization binds is bounded: one more answers
+/// `429 QUOTA_EXCEEDED` on every node, and one it binds already is bound again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn publisher_keys_are_bounded_per_organization() {
+    let c = Cluster::start(3).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let elsewhere = c.client(1);
+    elsewhere.use_session(alice.session().await.unwrap()).await;
+    let org = s(&alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]);
+    for n in 0..MAX_PUBLISHER_KEYS_PER_ORG {
+        let bound = bind(&alice, &mut pk, &org, n).await;
+        assert!(bound.is_ok(), "key {n}: {:?}", bound.err());
+    }
+    for at in [&alice, &elsewhere] {
+        let err = bind(at, &mut pk, &org, MAX_PUBLISHER_KEYS_PER_ORG)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), Some("QUOTA_EXCEEDED"), "{err}");
+    }
+    let again = bind(&elsewhere, &mut pk, &org, 0).await;
+    assert!(again.is_ok(), "{:?}", again.err());
+}
+
+/// `state_caps::MAX_PUBLISHER_KEYS_PER_ORG`.
+const MAX_PUBLISHER_KEYS_PER_ORG: usize = 32;
+
+/// Publisher key `n` bound to `org`.
+async fn bind(
+    at: &Client,
+    pk: &mut SoftAuthenticator,
+    org: &str,
+    n: usize,
+) -> Result<(), Box<calimero_client::Error>> {
+    let key = ed25519_dalek::SigningKey::from_bytes(&[u8::try_from(n + 1).unwrap(); 32]);
+    let binding = crate::cluster::publisher_binding(at, &key, org).await;
+    let request = Request::new(Method::POST, format!("orgs/{org}/publishers")).json(binding);
+    let _bound = at.transport().confirmed(request, pk).await?;
+    Ok(())
 }

@@ -369,6 +369,8 @@ impl Log {
                     account: PEOPLE[actor].into(),
                     label: "ci".into(),
                     apps: None,
+                    package: None,
+                    org: None,
                     methods: None,
                     legacy_pipelines: None,
                     read_only: true,

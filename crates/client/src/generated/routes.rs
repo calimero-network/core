@@ -2452,11 +2452,13 @@ impl Ops<'_> {
         minute: u64,
         founding: Option<&str>,
         unproven: Option<bool>,
+        brought_back: Option<&str>,
     ) -> Result<StateBuilt> {
         let mut fields = Map::new();
         route::put(&mut fields, "minute", &minute)?;
         route::put_some(&mut fields, "founding", founding)?;
         route::put_some(&mut fields, "unproven", unproven)?;
+        route::put_some(&mut fields, "broughtBack", brought_back)?;
         let body = Value::Object(fields);
         let req = Request::new(
             Method::POST,
@@ -2617,6 +2619,25 @@ impl Ops<'_> {
         let req = Request::new(
             Method::POST,
             format!("ops/apps/{}/digest-difference", route::segment(app)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, None, operator, false).await
+    }
+
+    /// Drain a node before its apps move.
+    ///
+    /// `POST /ops/nodes/{id}/drain` (`ops_drain_node`). Who: the ops token.
+    ///
+    /// Operator: answers `428 OPERATOR_SIGNATURE_REQUIRED` first where governance gives the decision to the operator; `operator` signs the statement it names, without it the refusal is returned.
+    pub async fn drain_node(
+        self,
+        id: &str,
+        operator: Option<&OperatorSigner<'_>>,
+    ) -> Result<Map<String, Value>> {
+        let body = Value::Object(Map::new());
+        let req = Request::new(
+            Method::POST,
+            format!("ops/nodes/{}/drain", route::segment(id)),
         )
         .json(body);
         route::json(self.client.transport(), req, None, operator, false).await

@@ -1230,6 +1230,14 @@ export function createRoutes(api: RouteClient) {
       digestDifference: (args: operations['ops_digest_difference']['parameters']['path'] & operations['ops_digest_difference']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['ops_digest_difference']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/ops/apps/{app}/digest-difference","pathParams":["app"],"query":[],"body":"fields","optionalBody":false,"reply":"json","operator":true}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_digest_difference']['responses'][200]['content']['application/json']>,
       /**
+       * Drain a node before its apps move.
+       *
+       * `POST /ops/nodes/{id}/drain` (`ops_drain_node`). **Who:** the ops token.
+       * Answers `428 OPERATOR_SIGNATURE_REQUIRED` first: give `operatorProof` (here or on the client).
+       */
+      drainNode: (args: operations['ops_drain_node']['parameters']['path'] & Partial<NonNullable<operations['ops_drain_node']['requestBody']>['content']['application/json']>, options?: MethodOptions): Promise<operations['ops_drain_node']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/ops/nodes/{id}/drain","pathParams":["id"],"query":[],"body":"fields","optionalBody":true,"reply":"json","operator":true}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_drain_node']['responses'][200]['content']['application/json']>,
+      /**
        * The control-plane groups on this node.
        *
        * `GET /ops/groups` (`ops_groups`). **Who:** the ops token.

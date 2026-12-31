@@ -458,13 +458,24 @@ async fn app_create(
                 .await
         }
     };
-    if let Some(org) = named.filter(|_| chosen.is_none()) {
+    // Caught up first: the relaying node may have made the organization it chose a moment ago.
+    if chosen.is_some() {
+        if let Err(behind) = node.require_fresh(None).await {
+            return behind.into_response();
+        }
+    }
+    if let Some(org) = chosen.clone().or(named) {
         if let Some(relayed) = relay(org, false).await {
             return relayed;
         }
     }
     match app_create_here(&node, &headers, body.clone(), chosen).await {
-        Err(e) if e.details["heldElsewhere"].is_string() => {
+        // One relayed here is answered as it is: a place may have been reserved for the app by now,
+        // so the relaying node must not take it for a refusal before anything ran.
+        Err(e)
+            if e.details["heldElsewhere"].is_string()
+                && !headers.contains_key(super::relay::RELAYED_HEADER) =>
+        {
             let org = e.details["heldElsewhere"]
                 .as_str()
                 .unwrap_or_default()
@@ -496,14 +507,14 @@ async fn app_create_here(
             "`access` was replaced by `grants`: name who reaches the instance as a list of grants",
         ));
     }
-    let body: CreateAppBody = serde_json::from_value(raw)
+    let mut body: CreateAppBody = serde_json::from_value(raw)
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
     if let Some(grants) = &body.grants {
         grants_fit(grants)?;
     }
     let p = signed_in(&node, &headers).await?;
-    match p.bound_app() {
-        // A frontend makes instances of its own package, already installed.
+    match p.only_package() {
+        // A frontend or a package key makes instances of its own package, already installed.
         Some(pkg) => {
             let (installed, admitted) = node.sys(|s| {
                 (
@@ -517,7 +528,7 @@ async fn app_create_here(
                 || !admitted
             {
                 return Err(ApiError::forbidden(
-                    "a session opened on an app's frontend creates instances of that app only",
+                    "a session opened on an app's frontend, or an API key held to an app, creates instances of that app only",
                 ));
             }
         }
@@ -525,8 +536,15 @@ async fn app_create_here(
             let _p = installer(&node, &headers).await?;
         }
     }
-    if p.api_key.as_ref().is_some_and(|k| k.read_only) {
-        return Err(ApiError::forbidden("read-only API key"));
+    p.settings_write()?;
+    if let Some(only) = p.only_org() {
+        let mut named = body.org.iter().chain(&chosen);
+        if body.new_org.is_some() || named.any(|o| o != only) {
+            return Err(ApiError::forbidden(
+                "this API key creates instances in its own organization only",
+            ));
+        }
+        body.org = Some(only.to_owned());
     }
     let owner = p.account()?;
     create_instance(&node, &p, owner, body, 0, chosen)
@@ -791,6 +809,7 @@ async fn create_instance(
                 attached: BTreeMap::new(),
                 restore_point: None,
                 moved_with: None,
+                unrestored: false,
                 egress_off: false,
                 lineage: None,
                 moving: None,
@@ -1111,6 +1130,7 @@ fn candidate_record(
         restore: None,
         restore_point: None,
         moved_with: None,
+        unrestored: false,
         lineage: None,
         // The instance's owner named websites for its own pages, not for a member's.
         embed_sites: Vec::new(),
@@ -1372,7 +1392,7 @@ async fn app_list(
             .records.values()
             .filter(|a| {
                 key.as_ref()
-                    .is_none_or(|k| super::key_scoped_to(k, &a.app_id))
+                    .is_none_or(|k| s.key_admits(k, a))
             })
             .filter(|a| !a.access.anyone() || account.as_deref() == Some(a.owner.as_str()))
             .filter(|a| match &p {
@@ -1523,7 +1543,7 @@ async fn app_get(
 }
 
 /// The fields of an app's record no answer holds, kept out of `#App` too.
-pub(super) const INTERNAL_APP_FIELDS: &[&str] = &["movedWith"];
+pub(super) const INTERNAL_APP_FIELDS: &[&str] = &["movedWith", "unrestored"];
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -2474,7 +2494,11 @@ async fn app_undelegate(
     let target_id = node.canonical_app_id(&target_id);
     let p = signed_in(&node, &headers).await?;
     p.beyond_instance(&node)?;
+    p.settings_write()?;
     let account = p.account()?;
+    if let Some(source) = node.sys(|s| s.apps.records.get(&source_id).cloned()) {
+        p.in_scope(&node, &source)?;
+    }
     let granted = node.sys(|s| {
         s.apps
             .delegations

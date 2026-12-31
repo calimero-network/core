@@ -23,6 +23,7 @@
 //! stays sealed too, so a store opened under another key is refused at once.
 //! A machine's private keys can be hidden ([`hide`]): the row is keyed by an
 //! HMAC of the key, and the key itself travels inside the value.
+//! Under a tag the node keeps in order they lie by the key itself ([`crate::records`]).
 //!
 //! RocksDB takes concurrent writers (one write batch per apply, per group), so
 //! groups never queue behind one another; synced writes share one WAL sync, and so do the
@@ -54,6 +55,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 use crate::digest::{Installed, INSTALLED_META};
+use crate::records::{ordered_key, portable_bytes, split_ordered, Count, COUNT_META, ORDERED};
 use crate::sizes::{row_change, LogBytesAt, StateBytesAt, Tally, LOG_BYTES_META, STATE_BYTES_META};
 use crate::types::{Entry, GroupId, LogId, StorageError, TypeConfig, Vote};
 
@@ -182,6 +184,9 @@ impl Column {
 /// [`MemoryBudget::block_cache_bytes`].
 pub const BLOCK_CACHE_BYTES: usize = 128 * 1024 * 1024;
 
+/// The meta row of a group's current state generation.
+pub(crate) const GENERATION_META: &str = "generation";
+
 /// The most every column family's memtables hold together before RocksDB flushes
 /// (`db_write_buffer_size`, a write-buffer manager over the whole database). The
 /// default of [`MemoryBudget::write_buffer_bytes`].
@@ -248,7 +253,7 @@ pub enum LogRead {
 /// Values of the `blobs` column from this size up go to blob files, out of the LSM tree.
 const MIN_BLOB_FILE_BYTES: u64 = 64 * 1024;
 
-type Rocks = DBWithThreadMode<MultiThreaded>;
+pub(crate) type Rocks = DBWithThreadMode<MultiThreaded>;
 
 /// Writes staged for one atomic batch.
 #[derive(Default)]
@@ -364,8 +369,7 @@ impl SnapshotKeys {
         }
     }
 
-    /// Seal a state row for a snapshot file; the writer of tests that make one.
-    #[cfg(any(test, feature = "testing"))]
+    /// Seal a state row for a snapshot file.
     pub(crate) fn seal_row(
         &self,
         group: GroupId,
@@ -411,13 +415,15 @@ pub struct GroupSummary {
 }
 
 pub struct Db {
-    db: Rocks,
+    pub(crate) db: Rocks,
     /// Seals the rows of a snapshot file, and the format row; stored rows are not.
     sealer: Sealer,
     /// Seals snapshot files (see [`crate::machine`]): every node of the
     /// cluster shares the storage key, so a follower opens what a leader built.
     pub(crate) snapshot_sealer: Sealer,
     pub(crate) hider: hmac::Key,
+    /// The tags whose rows lie in the order of their keys ([`crate::records`]).
+    pub(crate) ordered_tags: &'static [u8],
     pub(crate) snapshot_dir: PathBuf,
     /// Who reads which snapshot file ([`crate::leases`]).
     pub(crate) leases: crate::leases::Leases,
@@ -580,11 +586,20 @@ impl Db {
     /// Open (or create) the database under `dir`: the store in `dir/store`,
     /// snapshot files in `dir/snapshots`.
     pub fn open(dir: &Path, key: &[u8; 32]) -> eyre::Result<Arc<Self>> {
-        Self::open_with(dir, key, MemoryBudget::default())
+        Self::open_with(dir, key, MemoryBudget::default(), &[])
     }
 
-    /// [`Db::open`], with the memory its caches may use.
-    pub fn open_with(dir: &Path, key: &[u8; 32], budget: MemoryBudget) -> eyre::Result<Arc<Self>> {
+    /// [`Db::open`], with the memory its caches may use and the tags whose rows it keeps in the
+    /// order of their keys ([`crate::Config::ordered_tags`]).
+    pub fn open_with(
+        dir: &Path,
+        key: &[u8; 32],
+        budget: MemoryBudget,
+        ordered_tags: &'static [u8],
+    ) -> eyre::Result<Arc<Self>> {
+        if ordered_tags.iter().any(|t| [ORDERED, u8::MAX].contains(t)) {
+            eyre::bail!("the tags {ORDERED} and {} cannot be kept in order", u8::MAX);
+        }
         std::fs::create_dir_all(dir)?;
         let snapshot_dir = dir.join("snapshots");
         std::fs::create_dir_all(&snapshot_dir)?;
@@ -599,7 +614,11 @@ impl Db {
         let descriptors = Column::ALL
             .iter()
             .map(|c| {
-                let mut column = crate::tuning::column_options(&table)?;
+                let mut column = if matches!(c, Column::State) && !ordered_tags.is_empty() {
+                    crate::tuning::column_options(&crate::tuning::ordered_table_options(&cache))?
+                } else {
+                    crate::tuning::column_options(&table)?
+                };
                 if matches!(c, Column::Blobs) {
                     // Compaction then moves pointers, not 16 MiB values, and sealed bytes
                     // are not compressed again.
@@ -624,6 +643,7 @@ impl Db {
                 hmac::HMAC_SHA256,
                 &derive(key, crate::machine::HIDDEN_KEYS_LABEL),
             ),
+            ordered_tags,
             snapshot_dir,
             leases: crate::leases::Leases::default(),
             seals: Arc::new(tokio::sync::Semaphore::new(crate::leases::MAX_SEALS)),
@@ -979,7 +999,7 @@ impl Db {
             .sum()
     }
 
-    fn cf(&self, col: Column) -> eyre::Result<Arc<BoundColumnFamily<'_>>> {
+    pub(crate) fn cf(&self, col: Column) -> eyre::Result<Arc<BoundColumnFamily<'_>>> {
         self.db
             .cf_handle(col.name())
             .ok_or_else(|| eyre::eyre!("missing column family {}", col.name()))
@@ -1368,12 +1388,16 @@ impl Db {
             if let Some(g) = group_of(k) {
                 let e = out.groups.entry(g).or_default();
                 e.state_rows += 1;
-                e.state_bytes += (k.len() + v.len()) as u64;
                 // Past the group and its generation.
-                let tag = k.get(12).map_or_else(String::new, |b| tag_name(*b));
+                let row = k.get(12..).unwrap_or_default();
+                let bytes = portable_bytes(row, v);
+                e.state_bytes += bytes;
+                let tag = split_ordered(row).map(|(tag, _)| tag);
+                let tag = tag.or_else(|| row.first().copied());
+                let tag = tag.map_or_else(String::new, tag_name);
                 let t = e.state_by_tag.entry(tag).or_default();
                 t[0] += 1;
-                t[1] += (k.len() + v.len()) as u64;
+                t[1] += bytes;
             }
             Ok(true)
         })?;
@@ -1421,36 +1445,16 @@ impl Db {
         Ok(true)
     }
 
-    /// [`Db::scan`] over a consistent point-in-time view of the column.
-    pub(crate) fn scan_pinned(
-        &self,
-        col: Column,
-        from: &[u8],
-        f: impl FnMut(&[u8], &[u8]) -> eyre::Result<bool>,
-    ) -> eyre::Result<()> {
-        self.scan_pinned_opt(col, from, ReadOptions::default(), f)
-    }
-
-    /// [`Self::scan_pinned`] of a whole group beside its calls: the rows push none out of the
-    /// block cache.
+    /// [`Db::scan`] over a consistent point-in-time view of the column, whose rows push none
+    /// out of the block cache.
     pub(crate) fn scan_uncached(
         &self,
         col: Column,
         from: &[u8],
-        f: impl FnMut(&[u8], &[u8]) -> eyre::Result<bool>,
+        mut f: impl FnMut(&[u8], &[u8]) -> eyre::Result<bool>,
     ) -> eyre::Result<()> {
         let mut opts = ReadOptions::default();
         opts.fill_cache(false);
-        self.scan_pinned_opt(col, from, opts, f)
-    }
-
-    fn scan_pinned_opt(
-        &self,
-        col: Column,
-        from: &[u8],
-        mut opts: ReadOptions,
-        mut f: impl FnMut(&[u8], &[u8]) -> eyre::Result<bool>,
-    ) -> eyre::Result<()> {
         let snapshot = self.db.snapshot();
         opts.set_snapshot(&snapshot);
         let mut it = self.db.raw_iterator_cf_opt(&self.cf(col)?, opts);
@@ -1468,13 +1472,12 @@ impl Db {
         Ok(())
     }
 
-    /// One row of a group's state, opened.
-    pub(crate) fn get_state(
+    /// Fails for a group whose reads a test makes fail.
+    #[cfg_attr(not(feature = "testing"), allow(clippy::unused_self))]
+    pub(crate) fn readable(
         &self,
-        group: GroupId,
-        generation: u32,
-        key: &[u8],
-    ) -> eyre::Result<Option<Vec<u8>>> {
+        #[cfg_attr(not(feature = "testing"), allow(unused_variables))] group: GroupId,
+    ) -> eyre::Result<()> {
         #[cfg(feature = "testing")]
         if FAILING_READS
             .lock()
@@ -1482,6 +1485,17 @@ impl Db {
         {
             eyre::bail!("state read failed (injected by a test)");
         }
+        Ok(())
+    }
+
+    /// One row of a group's state, opened.
+    pub(crate) fn get_state(
+        &self,
+        group: GroupId,
+        generation: u32,
+        key: &[u8],
+    ) -> eyre::Result<Option<Vec<u8>>> {
+        self.readable(group)?;
         self.raw_get(Column::State, &state_key(group, generation, key))
     }
 
@@ -1686,7 +1700,7 @@ pub struct GroupState {
     /// The rows a speculative copy of the machine wrote ahead of the log (a pipelined
     /// proposal's, [`crate::Group::propose_pipelined`]), read before the database. `None`
     /// for the group's own state.
-    overlay: Option<Arc<Overlay>>,
+    pub(crate) overlay: Option<Arc<Overlay>>,
 }
 
 /// The node's futures hold about twenty of them by value, and a debug build's request handlers
@@ -1718,6 +1732,8 @@ pub(crate) struct GroupFlags {
     pub(crate) removed: AtomicBool,
     /// Since when this node has known no leader of the group ([`crate::Group::leaderless_for`]).
     pub(crate) leaderless: Mutex<Option<tokio::time::Instant>>,
+    /// How many ordered rows the applied state holds ([`crate::records`]).
+    records: Mutex<Count>,
     /// Asks the group's supervisor to count a size that is not known ([`crate::sizes`]).
     pub(crate) recount: tokio::sync::Notify,
     /// Holds an install up before it takes the state's place (`Group::hold_switch`).
@@ -1728,6 +1744,14 @@ pub(crate) struct GroupFlags {
 }
 
 impl GroupFlags {
+    pub(crate) fn records(&self) -> Count {
+        *self.records.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn set_records(&self, count: Count) {
+        *self.records.lock().unwrap_or_else(PoisonError::into_inner) = count;
+    }
+
     /// How long the group has had no leader here, now that it has one or not (`led`).
     pub(crate) fn leaderless_for(&self, led: bool) -> std::time::Duration {
         let mut since = (self.leaderless.lock()).unwrap_or_else(PoisonError::into_inner);
@@ -1807,7 +1831,7 @@ impl GroupState {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn generation(&self) -> u32 {
+    pub(crate) fn generation(&self) -> u32 {
         self.generation.load(Ordering::Acquire)
     }
 
@@ -1835,6 +1859,9 @@ impl GroupState {
     /// The row a hidden key stands for (see [`hide`]).
     #[must_use]
     pub fn get_hidden(&self, tag: u8, key: &[u8]) -> Option<Vec<u8>> {
+        if self.orders(tag) {
+            return self.get(&ordered_key(tag, key));
+        }
         let raw = self.get(&hide(&self.db.hider, self.group, tag, key))?;
         let (k, v) = unwrap_hidden(&raw)?;
         (k == key).then(|| v.to_vec())
@@ -1844,6 +1871,9 @@ impl GroupState {
     /// fault, a row that is not a hidden row's shape). Anything that decides state reads a
     /// hidden row with this, never [`GroupState::get_hidden`].
     pub fn try_get_hidden(&self, tag: u8, key: &[u8]) -> eyre::Result<Option<Vec<u8>>> {
+        if self.orders(tag) {
+            return self.read(&ordered_key(tag, key));
+        }
         let Some(raw) = self.read(&hide(&self.db.hider, self.group, tag, key))? else {
             return Ok(None);
         };
@@ -1901,12 +1931,19 @@ impl GroupState {
         Ok(())
     }
 
-    /// Visit every row hidden under `tag`: `(key, value)` as they were written.
+    /// Visit every row hidden under `tag`: `(key, value)` as they were written, in no order
+    /// to rely on.
     pub fn scan_hidden(
         &self,
         tag: u8,
         mut f: impl FnMut(&[u8], &[u8]) -> eyre::Result<bool>,
     ) -> eyre::Result<()> {
+        if self.orders(tag) {
+            return self.scan(&[ORDERED, tag], |k, value| match split_ordered(k) {
+                Some((t, key)) if t == tag => f(key, value),
+                _ => Ok(false),
+            });
+        }
         self.scan(&[tag], |k, raw| {
             if k.first() != Some(&tag) {
                 return Ok(false);
@@ -1941,6 +1978,8 @@ pub struct StateTx<'a> {
     delta: crate::digest::StateDigest,
     /// How they move its size, counted beside the digest.
     grown: i64,
+    /// How they move its count of ordered rows.
+    records: Count,
     /// The state's digest before the batch ([`StateTx::digest`]).
     base: crate::digest::StateDigest,
 }
@@ -1955,6 +1994,7 @@ impl<'a> StateTx<'a> {
             unreadable: AtomicBool::new(false),
             delta: crate::digest::StateDigest::default(),
             grown: 0,
+            records: Count::default(),
             base: crate::digest::StateDigest::default(),
         }
     }
@@ -1994,6 +2034,11 @@ impl<'a> StateTx<'a> {
     /// How this batch's writes so far move the group's state size.
     pub(crate) const fn size_change(&self) -> i64 {
         self.grown
+    }
+
+    /// The group's ordered rows once this batch commits.
+    pub(crate) fn records(&self) -> Count {
+        self.state.records_count().plus(self.records)
     }
 
     /// Row `key` as this batch left it, for the digest of a write that replaces
@@ -2038,10 +2083,28 @@ impl<'a> StateTx<'a> {
     }
 
     pub fn put(&mut self, key: Vec<u8>, value: Vec<u8>) {
+        let _old = self.set(key, Some(value));
+    }
+
+    /// Write or delete a stored row, and answer what it held.
+    fn set(&mut self, key: Vec<u8>, value: Option<Vec<u8>>) -> Option<Vec<u8>> {
         let old = self.replaced(&key);
-        self.delta = self.delta.replace(&key, old.as_deref(), Some(&value));
-        self.grown += row_change(&key, old.as_deref(), Some(&value));
-        let _prev = self.staged.insert(key, Some(value));
+        let (was, now) = (old.as_deref(), value.as_deref());
+        if let Some((tag, inner)) = split_ordered(&key) {
+            // Counted as the hidden row it stands for, as every replica counts it.
+            let at = self.hidden(tag, inner);
+            let was_row = was.map(|v| wrap_hidden(inner, v));
+            let now_row = now.map(|v| wrap_hidden(inner, v));
+            let (was_row, now_row) = (was_row.as_deref(), now_row.as_deref());
+            self.delta = self.delta.replace(&at, was_row, now_row);
+            self.grown += row_change(&at, was_row, now_row);
+            self.records = self.records.plus(Count::change(inner, was, now));
+        } else {
+            self.delta = self.delta.replace(&key, was, now);
+            self.grown += row_change(&key, was, now);
+        }
+        let _prev = self.staged.insert(key, value);
+        old
     }
 
     pub fn delete(&mut self, key: Vec<u8>) {
@@ -2050,11 +2113,7 @@ impl<'a> StateTx<'a> {
 
     /// Delete a row and answer what it held, which a delete reads anyway for the digest.
     pub fn take(&mut self, key: Vec<u8>) -> Option<Vec<u8>> {
-        let old = self.replaced(&key);
-        self.delta = self.delta.replace(&key, old.as_deref(), None);
-        self.grown += row_change(&key, old.as_deref(), None);
-        let _prev = self.staged.insert(key, None);
-        old
+        self.set(key, None)
     }
 
     fn hidden(&self, tag: u8, key: &[u8]) -> Vec<u8> {
@@ -2065,22 +2124,45 @@ impl<'a> StateTx<'a> {
     /// hidden row's shape fails the batch, as a storage fault does.
     #[must_use]
     pub fn get_hidden(&self, tag: u8, key: &[u8]) -> Option<Vec<u8>> {
+        if self.state.orders(tag) {
+            return self.get(&ordered_key(tag, key));
+        }
         let raw = self.get(&self.hidden(tag, key))?;
-        let Some((k, v)) = unwrap_hidden(&raw) else {
+        self.unhide(tag, key, &raw)
+    }
+
+    fn unhide(&self, tag: u8, key: &[u8], raw: &[u8]) -> Option<Vec<u8>> {
+        let Some((k, v)) = unwrap_hidden(raw) else {
             self.fail(format_args!("a hidden row under tag {tag} is malformed"));
             return None;
         };
         (k == key).then(|| v.to_vec())
     }
 
+    /// Write (or, without a value, delete) the row a hidden key stands for, and answer the
+    /// value it held.
+    pub fn replace_hidden(&mut self, tag: u8, key: &[u8], value: Option<&[u8]>) -> Option<Vec<u8>> {
+        let old = self.set_hidden(tag, key, value)?;
+        if self.state.orders(tag) {
+            return Some(old);
+        }
+        self.unhide(tag, key, &old)
+    }
+
     pub fn put_hidden(&mut self, tag: u8, key: &[u8], value: &[u8]) {
-        let row = self.hidden(tag, key);
-        self.put(row, wrap_hidden(key, value));
+        let _old = self.set_hidden(tag, key, Some(value));
     }
 
     pub fn delete_hidden(&mut self, tag: u8, key: &[u8]) {
-        let row = self.hidden(tag, key);
-        self.delete(row);
+        let _old = self.set_hidden(tag, key, None);
+    }
+
+    /// Write or delete the row `key` stands for; answers the row it replaced, as stored.
+    fn set_hidden(&mut self, tag: u8, key: &[u8], value: Option<&[u8]>) -> Option<Vec<u8>> {
+        if self.state.orders(tag) {
+            return self.set(ordered_key(tag, key), value.map(<[u8]>::to_vec));
+        }
+        self.set(self.hidden(tag, key), value.map(|v| wrap_hidden(key, v)))
     }
 
     /// Record a fault: the batch then fails to commit, which stops the
@@ -2137,11 +2219,15 @@ impl<'a> StateTx<'a> {
     fn commit_synced(self, synced: bool) -> eyre::Result<()> {
         let db = Arc::clone(&self.state.db);
         let group = self.state.group;
+        let (flags, records) = (Arc::clone(&self.state.flags), self.records());
         let mut tx = Transaction::default();
         self.into_batch(&mut tx)?;
         db.stage_drop_meta(&mut tx, group, crate::machine::DIGEST_META);
         db.stage_drop_meta(&mut tx, group, STATE_BYTES_META);
-        db.commit(&tx, synced)
+        db.stage_drop_meta(&mut tx, group, COUNT_META);
+        db.commit(&tx, synced)?;
+        flags.set_records(records);
+        Ok(())
     }
 
     /// Stage the writes into `tx`, or answer the fault recorded.
@@ -2613,7 +2699,7 @@ impl RaftLogStorage<TypeConfig> for LogStore {
 
 /// The generation of a group's state in use.
 pub(crate) fn load_generation(db: &Db, group: GroupId) -> eyre::Result<u32> {
-    Ok(db.get_meta::<u32>(group, "generation")?.unwrap_or(0))
+    Ok(db.get_meta::<u32>(group, GENERATION_META)?.unwrap_or(0))
 }
 
 /// How the data-dir paths are laid out.
@@ -2752,6 +2838,27 @@ mod append_size {
         log.put_entries(&entries).unwrap();
         applied(&db, entries[5].log_id);
         (db, log)
+    }
+
+    /// Read back from the file RocksDB keeps its options in.
+    #[test]
+    fn table_files_reach_the_disk_as_they_are_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let _db = Db::open(dir.path(), &[7; 32]).unwrap();
+        let options = std::fs::read_dir(store_path(dir.path()))
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .find(|f| {
+                f.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("OPTIONS-")
+            })
+            .unwrap();
+        let options = std::fs::read_to_string(options).unwrap();
+        let set = |line: &str| options.lines().any(|l| l.trim() == line);
+        assert!(set("bytes_per_sync=8388608"));
+        assert!(set("strict_bytes_per_sync=true"), "a bound, not a hint");
     }
 
     #[tokio::test]
@@ -3215,7 +3322,7 @@ mod disk_gauges {
             max_wal_bytes: 1024 * 1024,
             ..MemoryBudget::default()
         };
-        let db = Db::open_with(dir.path(), &[1; 32], budget).unwrap();
+        let db = Db::open_with(dir.path(), &[1; 32], budget, &[]).unwrap();
         let mut written = 0;
         for group in 0..20 {
             write(&db, group, 1000);

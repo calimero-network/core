@@ -3,10 +3,12 @@
 
 use std::sync::Arc;
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use calimero_log::{Comparison, StateDigest};
 use calimero_node::node::difference::{Found, Missing};
 use calimero_node::node::digests::DigestsAsk;
 use calimero_node::node::Node;
+use calimero_node::proof::{OperatorProof, Statement, OPERATOR_STATEMENT_SECS};
 use calimero_node::system::{DifferenceRecord, Sighting, SystemCmd};
 use calimero_node::testing;
 
@@ -132,7 +134,13 @@ impl Setup {
         held: &DifferenceRecord,
         right: Option<(u64, usize)>,
     ) -> Result<Value, calimero_client::Error> {
-        let body = match right {
+        let body = self.decision(held, right);
+        let path = format!("ops/apps/{}/digest-difference", self.app);
+        ops_signed(&ops_at(&self.c, i).await, &path, body).await
+    }
+
+    fn decision(&self, held: &DifferenceRecord, right: Option<(u64, usize)>) -> Value {
+        match right {
             Some((index, right)) => {
                 let of = |s: &&calimero_node::system::Sighting| {
                     s.index == index && s.digest_of(id(right)).is_some()
@@ -144,9 +152,7 @@ impl Setup {
                 })
             }
             None => json!({ "group": self.group, "seen": held.seen(self.group) }),
-        };
-        let path = format!("ops/apps/{}/digest-difference", self.app);
-        ops_signed(&ops_at(&self.c, i).await, &path, body).await
+        }
     }
 
     #[allow(clippy::result_large_err, reason = "a test reads the refusal")]
@@ -930,4 +936,44 @@ async fn a_difference_nobody_else_answers_about_names_the_two_compared() {
     let mut two = vec![id(s.leader), id(wrong)];
     two.sort_unstable();
     assert_eq!(nodes, two);
+}
+
+/// Root applies this decision, so its statement is good by root's time too, also where that is
+/// ahead of the organization's and of the clocks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_difference_is_decided_when_roots_time_is_ahead() {
+    let s = Setup::new(|_| {}).await;
+    let ([a, b], l) = (s.followers, s.leader);
+    s.noted(a, 5, &[(a, 1), (b, 9)]).await;
+    s.noted(l, 5, &[(l, 1), (b, 9)]).await;
+    // A decision a node took whose clock is three days ahead.
+    let at = calimero_node::types::now_secs() + 3 * OPERATOR_STATEMENT_SECS;
+    let args = json!({ "allowed": true });
+    let expires = at + OPERATOR_STATEMENT_SECS;
+    let statement = Statement::for_operator("cluster", "__set_joint_accounts", &args, expires);
+    let signature = crate::harness::operator_sign(&statement.operator_message(&s.c.name));
+    let proof = json!(OperatorProof {
+        statement,
+        signature: hex::encode(signature),
+        at,
+    });
+    let ahead = SystemCmd::SetJointAccounts {
+        allowed: true,
+        proof,
+    };
+    let _ok = s.node(l).sys_write(&ahead).await.unwrap();
+
+    // Signed as the node states it, under the expiry the node names.
+    let mut body = s.decision(&s.open(l).await.unwrap(), Some((5, l)));
+    let path = format!("ops/apps/{}/digest-difference", s.app);
+    let ops = ops_at(&s.c, l).await;
+    let send = |body: Value| (ops.transport()).json(Request::new(Method::POST, &path).json(body));
+    let asked = send(body.clone()).await.unwrap_err();
+    let stated = asked.details().unwrap();
+    let message = STANDARD
+        .decode(stated["message"].as_str().unwrap())
+        .unwrap();
+    let signature = hex::encode(crate::harness::operator_sign(&message));
+    body["operatorProof"] = json!({ "nonce": stated["nonce"], "signature": signature });
+    let _decided = send(body).await.unwrap();
 }

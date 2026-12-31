@@ -285,6 +285,31 @@ fn a_frame_with_an_entry_that_sets_a_secret_is_not_compressed_nor_cut_for_it() {
     );
 }
 
+#[test]
+fn only_the_pieces_of_an_app_that_is_to_stay_uncompressed_do() {
+    let all: Vec<_> = (2..102)
+        .map(|i| entry(1, i, Some(vec![7; 1_000])))
+        .collect();
+    let mut w = PackWriter::new(Vec::new(), &KEY, NAME, 29_720_000, 1, OWN).unwrap();
+    for (name, uncompressed) in [("a", false), ("b", true), ("c", false)] {
+        let of = piece(Some(id(1)), &all, &[]);
+        w.app_with(app(name, 101, Some(of)), uncompressed).unwrap();
+    }
+    let bytes = w.finish().unwrap();
+    let mut pack = open(&bytes).unwrap();
+    let sizes = [0, 1, 2].map(|n| pack.piece_bytes(n) / 1_000);
+    assert!(
+        sizes[0] < 20 && sizes[1] >= 100 && sizes[2] < 20,
+        "{sizes:?}"
+    );
+    for n in 0..3 {
+        assert_eq!(
+            contents(&mut pack, n).unwrap(),
+            [Content::Entries(all.clone())]
+        );
+    }
+}
+
 /// The names the fields have in the file, in words of the test's own: one renamed in the code
 /// alone would still read what the code writes.
 #[test]

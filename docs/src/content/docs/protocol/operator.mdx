@@ -40,18 +40,19 @@ quotas, pools, prices, deployers, sign-up, a holder's recovery), the app id (an
 app's upgrade, replica move or restore), `org:<id>` (an organization's run) or
 `operator` (its own backup key); `method` names the decision, among them
 `__approve_release`, `__withdraw_release`, `__approve_outbound`,
-`__manage_package` (`{ package, signer, managed }`), `__upgrade`,
+`__manage_package` (`{ package, signer, managed }`), `__upgrade` (`{ bundle, migrate, org }`),
 `__upgrade_org`, `__upgrade_org_retry`, `__release_deadline`,
 `__register_node` (`{ id, addr, zone }`), `__remove_node` (`{ id }`),
 `__set_quotas` (`{ quotas }`, every limit after the change),
 `__set_org_quotas` (`{ payer, quotas }`), `__set_pools`, `__set_price_table`,
 `__set_joint_accounts` (`{ allowed }`), `__app_names` (`{ names }`, every name),
-`__set_replicas` (`{ replicas }`, the target set sorted; one signature covers
-both writes of the move), `__digest_difference` (`{ group, index, seen, right }`: the difference as the operator saw it), `__restore_app` (`{ backup, sha256 }`, with `bundle` and
-`computeBundle` for a pinned instance),
+`__set_replicas` (`{ replicas, org }`, the target set sorted; one signature covers
+both writes of the move), `__digest_difference` (`{ group, index, seen, right }`: the difference as the operator saw it), `__restore_app` (`{ org, backup, sha256, index, unproven, group, replicas, bundle,
+computeBundle, useBackupSecrets }`: [Restore](#restore)),
 `__set_backup_key` (`{ publicKey }`) and `__recover_holder`
 (`{ holder, slice, apps }`); `args` is the exact JSON text the
-node states; `nonce` is base64url, used once. A decision sent without a proof
+node states; `nonce` is used once and names when the statement expires
+([below](#operator-statements)). A decision sent without a proof
 answers `428 OPERATOR_SIGNATURE_REQUIRED` with `details { subject, method, args,
 nonce, cluster, message }`, `message` being the bytes above in base64: the
 caller signs `message` and sends the same request again with
@@ -59,6 +60,34 @@ caller signs `message` and sends the same request again with
 that does not verify is `403 BAD_OPERATOR_SIGNATURE`; one used before is
 refused by the log. With no key recorded, operator decisions are refused
 (`403`).
+
+### Operator statements
+
+From the cluster version that brings `operatorStatements`
+([the cluster version](/protocol/upgrades/#the-cluster-version)) every operator statement expires.
+Its `nonce` is base64url, without padding, of 24 bytes: 16 random ones, then the expiry in Unix seconds as 8 bytes, big-endian.
+So a nonce is 32 characters, and any other is refused: `403 BAD_OPERATOR_SIGNATURE` by the node, and by the log.
+A node makes statements that expire after 24 hours (`proof::OPERATOR_STATEMENT_SECS`).
+A signer makes the nonce itself in that form, from its own clock, signs the bytes above under it and sends it in `operatorProof`.
+It takes the statement from `details`, and not the expiry, so no node decides how long a signature is good for: `meroctl` and the SDKs sign for a day.
+It signs the text of `args` as it came, since the order of its keys counts.
+
+The expiry is judged where the decision applies, on every node alike.
+The node that takes a signed request puts the time in the log entry (`at` in the proof, outside what is signed).
+Each group keeps the latest such time of the decisions it applied (`operatorTime`), and a statement whose expiry is before that time or before its own entry's is refused.
+A decision moves that time no later than 24 hours before the expiry that was signed.
+So a node whose clock is ahead moves a group's time no further than the signer's clock, for a signer that signs for at most a day.
+A cluster founded again from its backups keeps each group's time.
+A replica move under way ends with the statement that began it, whatever the time is by then.
+
+Known limit: the time in an entry is the word of the node that logs it.
+An expired statement that was never used is refused for certain only once a later decision moved the group's time past its expiry.
+
+From that version the statement of a replica move, an upgrade or a restore also names the organization the app is in (`org`; `scope.org` in `GET /ops/apps`).
+Used signatures are kept by the organization's group, so one is good only there: after the app moves to another organization it is signed for again.
+A replica move under way ends with the statement that began it, also where the app moved since.
+
+Below that version a nonce is any text, and nothing expires.
 
 ## What it can do
 
@@ -71,6 +100,7 @@ refused by the log. With no key recorded, operator decisions are refused
 | `GET /ops/orgs` | Each organization's id and the releases approved to hold its apps |
 | `POST /ops/nodes` | Register a node, signed (`428` first); the system leader then adds it as a learner ([Replication](/protocol/replication/#joining-nodes)). The nodes a cluster starts with are registered at genesis |
 | `DELETE /ops/nodes/{id}` | Remove a node, signed (`428` first; the proof in a JSON body) |
+| `POST /ops/nodes/{id}/drain` | Drain a node before its apps move, signed as its removal is, so a cluster can go below 3 nodes |
 | `POST /ops/apps/{app}/replicas` | Move an app to a new replica set, onto approved releases only, signed (`428` first) ([Replica moves](/protocol/replication/#replica-moves)) |
 | `POST /ops/apps/{app}/digest-difference` | Decide which state was right where an app's replicas differed, or that none was, signed (`428` first); it proves and replaces nothing ([State digests](/protocol/replication/#state-digests)) |
 | `GET /ops/differences` | The differences that wait for that decision, and the apps this node leads and could not compare yet |
@@ -119,7 +149,8 @@ operator has no list of trusted external endpoints, a TEE included
 
 `GET /ops/apps` is how the operator follows a rollout: per app, its id, group
 and **scope** (`{ kind: "org", org }`, with `personal: true` for a personal
-organization, never the account), the **bundle digest** it runs, its publisher (the package's pinned signer,
+organization, never the account, and `joint: true` where a joint account owns it, whose
+apps the operator does not restore), the **bundle digest** it runs, its publisher (the package's pinned signer,
 with the package), who holds
 app upgrades, its **last upgrade** (`from` and `to` digests, with each end's
 release where the operator may see it, when, whether it
@@ -204,7 +235,7 @@ After creation only the operator moves an app, with `POST
 anything is written:
 
 - a node named twice (`DUPLICATE_REPLICA`), fewer than 3 nodes, or than
-  the cluster's replica nodes where it has fewer (`TOO_FEW`; taken where a majority of the app's
+  the cluster's replica nodes where it has fewer, a node being drained not counted (`TOO_FEW`; taken where a majority of the app's
   group confirms that exactly those nodes vote in it now, and the app is not being restored), an unregistered node (`UNKNOWN_NODE`) or a job
   node (`JOB_NODE`);
 - a node whose attested release is not approved for the app (`403`): a move
@@ -264,8 +295,8 @@ while a majority of its replicas run.
 ## Backups
 
 With `--backup-dir`, every node writes, every 60 seconds (and on
-`POST /ops/backup`), a copy of a snapshot file of each app group and
-each organization's tenant group it leads.
+`POST /ops/backup`), a copy of a snapshot file of each app group it leads, and
+some rows of each organization's tenant group it leads (below).
 A group is left alone, nothing sealed or written, while the last backup this process wrote of it, or found good, is at exactly the index the node has applied, and its file and manifest still have the size and time they had.
 When a pass finds that the group's newest backup does not open, or cannot tell which it is, it opens the last one this process wrote; if that one does not open, the next pass writes the group again, though it has not moved.
 It does not where the snapshot it would copy does not open either: the backup fails and names the group, and the status goes on saying `unreadable`, until the group has a newer one.
@@ -282,10 +313,22 @@ backup format and the `merod` and mero-tee release that wrote it, sealed under
 file name. Only a node holding the cluster's K_c can open either
 (`backup::find`, `backup::find_newest`). The directory stands in for object storage.
 
+The system group's backup is a compressed full copy of its state (backup format 2, `backup::copy`) once the cluster version brings [`compressedSystemBackups`](/protocol/upgrades/#the-cluster-version), and a snapshot file (format 1) before.
+It has the same place, name and `.manifest`, and a founding takes the newest of both kinds.
+A copy without its proof: a founding trusts the node that sealed it, as it does with a snapshot file.
+The rows with the operator's and the deployments' secret values (`system::holds_secret_values`) are in frames of their own, which are not compressed, so that their size says nothing of them.
+
+An organization's backup is not its whole state (`Node::back_up_organization`).
+It holds the rows a founding reads of it (`SystemMachine::founding_rows`), as the system group's backup has the rest: the organization's own record, for its metadata, its pending invites, the proofs it used and its [operator time](#operator-statements).
+It is written once one of these rows changed, else once a day (`ORGANIZATION_EVERY`), and after the group's leader changed.
+While the pass before found it `unclear` which backup is the newest, it is written as soon as the group moved on: a node that shares the directory may have written one further on.
+So its index may be behind what the group has applied, and the backup is still the newest and good.
+A used proof of a signed decision is kept for good, so this file grows by about 90 bytes with each.
+
 A backup lists the groups it takes, then backs each up in turn, and answers
 what it did with each (`backup::BackupReport`): `backedUp`, the groups whose
 backup the directory now holds; `skipped`, the groups the node stopped holding
-or leading while the backup ran, the organization and session groups it holds
+or leading while the backup ran, the organization groups it holds
 nothing of yet and does not lead, and the organizations' groups it left to their leader,
 which answered while this node's copy was behind; `behind`, the control-plane groups
 no leader confirmed as current, and an app whose first copy is still on its way to the
@@ -331,7 +374,8 @@ again once the directory changed, after a restart, and otherwise every 10 minute
   control-plane group in `GET /ops/groups`, left out while this node does not
   back the group up.
 
-A group is `good` only when the pass backed it up at what the node had applied,
+A group is `good` only when the pass backed it up at what the node had applied
+(an organization: once the rows its backup holds changed),
 and only while the key copy is: without it no new node could open the backup. The
 system group, a session group or an organization's group is also brought up to its
 leader first, and is `behind` when none answered: the copy may be an old one.
@@ -340,7 +384,8 @@ on this node), `behind`, `unreadable`, `files` (some bytes of the app's files ar
 not in the directory yet), `unclear` (below), `keyCopy`, or one of an app in [pieces](#pieces). `good` does not read again
 the segments and the code kept there before. A group that is idle is not written again while the backup this
 node wrote of it opens, so its backup is current
-while its `index` is what the group applied, however old `writtenAt` is. Each
+while its `index` is what the group applied, however old `writtenAt` is. An organization's is
+current below that too, and at most a day old. Each
 node reports its own directory and the groups it leads, so read every node, and
 take a group no node reports as not backed up.
 
@@ -364,11 +409,14 @@ go a day after the directory last changed.
 **With an uploader** (a program that copies the directory elsewhere, and whose state file, format 1,
 `--backup-upload-state` names) a segment goes only once it is uploaded too (`backup::uploads`). The file
 says so for all of them at once, in Unix seconds:
-`{ "format": 1, "parts": { "keptBefore": …, "at": … } }`. A segment counts as uploaded when it was
+`{ "format": 1, "answeredAt": …, "parts": { "keptBefore": …, "at": … } }`. A segment counts as uploaded when it was
 last written (the later of its `ctime` and `mtime`) before `keptBefore`, or before `at` if that is earlier. What the node wrote since
 its process started counts only once `at` is later than that start. No segment counts while `at` is
 over 7 days old or in the future, while either time is 0 or missing, or while the file is not there, does not
-read, is over 64 MiB or of another format. The node reads it again before each clean-up, so its
+read, is over 64 MiB or of another format.
+Nor does any file count, segment or not, unless `answeredAt`, when the uploader's server last answered it, is at most an hour old and not in the future: without an answer the uploader cannot know where the files go now.
+None counts either while the file's `url` is not `--backup-upload-url`, where that is set.
+The node reads it again before each clean-up, so its
 times may go back. A segment copied while `at` is in the future, as the node's clock is behind, gets `at` as
 its `mtime`, so that it waits for the uploader's next look. One dated later than the node's clock once `at` is not in the future any more is dated anew, to that clock, and waits for the next look. Without `--backup-upload-state` there is no uploader, and the rule above stands alone.
 
@@ -380,7 +428,7 @@ complete one before it stays too. A backup before it goes once both of its files
 segments follow in a later pass, by the rule above. A file counts as uploaded only by its entry in the
 state file's `done`, by its path in the directory: `"{app}/{name}": [size, mtime_ns, uploaded_at]`,
 where the size and the modification time in nanoseconds are those of the file now, and `uploaded_at`,
-Unix seconds, is at most 7 days old, not in the future and not before the file's `ctime`: one brought
+Unix seconds, is at most 9 days old, not in the future and not before the file's `ctime`: one brought
 back for a restore stays until it is uploaded again. The uploader has to upload a file
 again once its entry is that old, or the backup stays for good. `parts` says nothing of it, but where the state
 file does not read, or a time in `parts` is 0 or missing, no backup counts either. None goes while it is
@@ -389,7 +437,7 @@ is complete, or while the app is being restored or moved, from the moment the no
 one another node leads now, stays. Without an uploader the node deletes no backup.
 
 The log says once when no segment counts as uploaded (`counts no file bytes as uploaded`, with the
-`kind`: `unreadable`, `noParts`, `nothingYet`, `inTheFuture` or `tooOld`).
+`kind`: `unreadable`, `noParts`, `nothingYet`, `inTheFuture`, `tooOld`, `noAnswer` or `otherUrl`).
 
 A segment waits from just before the first backup that lists it is written until it is copied, over restarts too
 (`.waiting`, sealed), also once the app deleted the file or another node backs the app up.
@@ -414,14 +462,15 @@ cannot read, as those of a later release, are named beside it (`unreadBackups`),
 
 - A name ending in `.tmp` is being written. Every other file is whole: it is written
   under such a name, synced and renamed.
-- `X.snap.manifest` is final once `X.snap` is there. A crash between the two leaves a
-  manifest alone, which a later pass may write again.
+- `X.snap` is a backup only beside its `X.snap.manifest`, and both are final once both are there.
+  A crash between the two leaves one alone: a snapshot file's manifest, which a later pass may write
+  again, or a full copy, which the node deletes after its next start.
 - No other file is changed after that, but the time of a segment that is dated in the future may be.
 - Names starting with `.` are the node's own notes: not part of a backup, and not to be
   copied into another node's directory, whose own they would replace.
 - `cluster-key/` and `code/` files are sealed with a fresh nonce, so two nodes' files of
   one name differ, and either serves. A segment is the same bytes on every node.
-- The node deletes segments and, with an uploader, uploaded backups, as above, and nothing else in
+- The node deletes segments and, with an uploader, uploaded backups, as above and under [Pieces](#pieces), and nothing else in
   the directory. It moves no
   directory that holds segments, only single files into place.
 - The uploader's state file is not in the directory. The node reads it and never writes it: write it
@@ -448,12 +497,30 @@ founding, it takes of each group's newest the one written last, on a tie the hig
 group's. A backup of the group a restore is filling
 is not a source, named or not.
 
+### Sessions are in no backup
+
+The session groups are not backed up, and a recovery file holds the system state without its sessions (`Node::sys_without_sessions`).
+Founding a cluster again starts with no session (`system::refound`): every session and refresh token of before answers `401`, and everyone signs in again with a passkey they have.
+What a person approved for one session, such as opening other apps without the passkey, is asked again.
+Passkeys, API keys, recovery codes, roles and settings are in the system group's backup and come back with it.
+
+Three things are left of sessions outside the running cluster, and a founding uses none of them:
+
+- A cluster that a release before 1.0.0-rc.50 founded again got its sessions back in the system group, which keeps them until they expire or later, so the system group's backup of such a cluster still holds them.
+  A sign-in since then is not among them.
+- Those releases wrote the session groups' backups (`session-0/` to `session-3/`).
+  A node deletes them from its own `--backup-dir` in its next backup, once it knows that the directory is its cluster's.
+  It deletes only backups whose manifest opens with this cluster's key, and leaves any other file there.
+  Copies already uploaded to a bucket stay until the bucket's own rule deletes them, on Calimero Cloud after 45 days.
+- Those releases wrote the sessions into the operator's recovery file.
+  Such a file goes once three newer ones are written.
+
 ### Pieces
 
 Where a separate program copies the backup directory to a bucket, the node that backs an app up
 writes the entries of the app's log instead of its state: once a minute those since its last pack, of
 all its apps in one file, and about once a week a full copy of each app. A build replays them to the end of
-a minute (`backup::build`). The system, session and organization groups keep the backups above, and
+a minute (`backup::build`). The system and organization groups keep the backups above, and
 so does `POST /ops/backup?all=true` for every group.
 
 **When.** The node learns of the program from `--backup-upload-state` and `--backup-upload-url`. It
@@ -468,6 +535,13 @@ Below 15 % free on the directory's disk it writes no pack, with or without the p
 Once there is room it goes on from the last entry its packs hold. A minute of the pause in which the
 app wrote is not one to build. The feature is switched on only together with the clean-up of uploaded packs, since the
 program stops at too many files ([Limits](/protocol/limits/)).
+
+An app that logs much does not wait for the minute: once the log kept for its next pack takes more than half of what it may ([State, restarts and snapshots](/protocol/replication/#state-restarts-and-snapshots)), the node writes a pack of that app alone.
+It writes one at a time, after a pack that is being written, and none where packs stop for want of room.
+One that fails waits for the minute's pack, and if the log is cut meanwhile the app has a gap.
+Once a log outgrew what is kept of it, the next pack reads none of what is left: it tells the gap, the packs go on from the last entry applied then, and a full copy is due at once.
+After any other gap the packs go on from the first entry still in the log, which is kept while it is read, up to the same limits.
+That all groups together reach the node's limit starts none.
 
 **A pack** is `pieces/{unix-minute}.{node}.{random}.pack` (`backup::pack`), with 16 random hex digits, and opens under
 that name alone. No name is ever used again, so a node may write several packs for one minute, as after a
@@ -517,11 +591,95 @@ leader cut off from them goes on writing, but what it wrote since counts for not
 A minute that ends within 120 seconds of the last confirmation can still be built, up to the entry confirmed then and only with `unproven`.
 Later ones are refused.
 
+**The other replicas keep the log too**, for the first packs of whoever leads next.
+With its comparison of digests each minute the leader tells them, for each app, the last entry up to which its packs are safe (`Node::packed`).
+Where an uploader is set (`--backup-upload-state`), only packs its state file names as uploaded count, and none after one that is not.
+They count also after the clean-up deleted them, and while the bucket does not answer.
+One that is gone from the directory without having been uploaded counts again once a full copy holds all it held.
+Where none is set, a pack counts once it is written and read back.
+Nothing is told while no full copy is one the packs go on from, or by an earlier release.
+A replica with a `--backup-dir` then keeps its log after that entry (`Node::keep_log_unpacked_by`).
+It takes this only from the leader it knows, for the same founding, and where its own applied log holds the very same entry, of the same term.
+Anything else changes nothing.
+It lets the log go when another node leads and has said nothing for 10 minutes, and at the same limits as a leader's ([State, restarts and snapshots](/protocol/replication/#state-restarts-and-snapshots)).
+A node that loses the lead keeps its own log in the same way, until the next leader says how far its packs reach.
+So does one that starts again, with all of the log it has, since it no longer knows what is in a pack.
+So a lead change loses no minute, also when the leader crashes, as long as the packs of the leader before can be had and the new one kept its log.
+It did not if a limit let the log go, if it got a snapshot since it was last told, or before the leader had a full copy and its first packs uploaded.
+Where uploads stop for long, the log reaches its limit and is let go, and what the leader says is of use again only once they caught up.
+The new leader's own packs still begin with a gap, and it writes a full copy.
+
 When the log no longer reaches back to the mark, the app has a gap: the next piece begins at the
-oldest entry there is, or after the last applied one when the state did not come from the log.
+oldest entry there is, or after the last applied one when the state did not come from the log or the log outgrew what is
+kept of it.
+The node counts it by its cause (`calimero_backup_pack_gaps_total`).
 Its status is `gap` (or `differs`, which is said first) until a full copy holds the entry the pieces go on after, and so is that of an app of which the node has no full copy yet: no minute can be built from its files before.
 A node that wrote whole states of an app goes on with them beside the pieces until that first copy is written. A group that the node drops while it writes for it, after a restore, an undo
 or a move, gets a last piece first, for 30 seconds at most.
+
+**The clean-up** (`backup::clean_up`, `Node::clean_up_backups`) deletes the uploaded files of an app that a newer full copy replaces.
+The node looks every 10 minutes.
+It keeps all it wrote in the last days, 7 by default, so that its own directory gives back every minute of them that it backed the app up in.
+The operator sets how many with the quota `backupKeptDays`; that and the other times here are the [backup limits](/protocol/limits/#backup-limits), which each look reads once and uses throughout.
+A shorter time deletes at the next look what is older than the new one, with every check below as before.
+An app's *base* is its newest full copy older than that, of its present group and founding, that is proven, reads back whole and is uploaded with its manifest, its proof and the bytes of every file it lists.
+These go, each only once it is uploaded itself:
+
+- the app's older full copies and whole states, those of its earlier groups too;
+- a pack, once the base of every app with entries in it holds those entries, or nothing here is needed of the app any more, as below.
+
+A pack stays for what it says, though its entries are not needed, when it has an app's newest row or newest proof, the lowest or the latest word on a difference, or the first proof of an entry the base does not hold.
+What a pack holds counts by its place in the app's log, not by the minute in the pack's name.
+A file that came into the directory more than 10 minutes after it was written, or before that as the clock is behind, may have been brought back for a restore, and stays for `restoreFilesKeptHours` (24 by default).
+So does a pack without any entries, which only says that nothing was written.
+What does not read is never deleted.
+
+With less than 20 % of the directory's disk free (`SHORT_DISK_PERCENT`) the node does not wait for `backupKeptDays`: the newest good copy is the base whatever its age, as below 15 % it would write no pack at all.
+The log says so once (`the backup disk is nearly full`).
+
+Nothing with entries of an app goes while
+
+- it has no base;
+- its replicas differ in any group a file here is of, until the operator decided which was right, or the node cannot catch up with root's log to know (a copy from before that decision is a base only once a majority proves its state after it);
+- it is restored, moved or built here (while it is built, each pack that only names it stays too);
+- any of its voters did not tell the same digest as the node just before the deletion. One voter that is down holds its apps' files for as long: `GET /ops/differences` names the apps after an hour.
+
+What may go is judged twice, the second time from a new listing and with the app held against a restore, a move and a build, and only what both looks let go is deleted.
+When the node's clock was set by more than 5 minutes since the look before, or during a look, that look deletes nothing.
+For `restoreFilesKeptHours` after that no file counts as old, so nothing goes unless the disk is short.
+A restart forgets that, and a clock set while the node was stopped is not noticed.
+
+*An app another node backs up now.*
+The node asks the app's replicas for the present leader's base (`POST /internal/backup-base`, `Node::told_bases`).
+The leader names one only while its files are there and uploaded, no difference is open, and every voter just told the digest it has.
+It is the leader's base by the same `backupKeptDays`, or its newest good copy when the disk of the node that asks is short.
+It names none of an app whose files it is deleting because of another node's base, so of two nodes only one goes by the other's.
+Once that base holds everything the asking node has of the app, all of it goes, its own newest copy too, each file once it is older than `backupKeptDays` and was here for `restoreFilesKeptHours`.
+Until then all of it stays, also what its own newest copy would replace.
+It stays too while this node cannot catch up with root's log, or knows of a difference that is open or that root's log does not have.
+The node asks again just before it deletes, and a leader on an older release names no base.
+A leader that waits for a voter that is down may answer too late, for its other apps in that request too: their files stay until that voter is back or replaced.
+
+*A deleted app.*
+Its uploaded files go `deletedAppBackupKeptDays` (7 by default) after the node first saw that no record names it, and at the earliest `restoreFilesKeptHours` after they came into the directory.
+The days begin anew when the node's clock was set.
+Before anything goes the node asks twice whether it is deleted: the system group, read fresh, has to name the app in no organization, and its last organization's own group, asked at its leader, has to hold it no more or be deleted too.
+It notes which organization an app is in before it writes the first pack with it (its own row `backed-up-apps`); the files of an app that was gone before that stay.
+
+*What one node can build alone.*
+With the default of 7 days, a node that backed an app up all week builds every minute of them from its own directory.
+It also builds earlier ones from its base on, but not each in which the app wrote nothing: a pack that says so and nothing more goes with the 7 days.
+Any other minute needs the uploaded files of all nodes, and the build names the nearest minutes it can give.
+After a change of leader no node has the whole week. For one change:
+
+| Minutes of the last 7 days | Which files give them |
+| --- | --- |
+| up to the former leader's last pack, but for the last two or so | its own alone |
+| from there to the present leader's first full copy since | those of both |
+| from that copy on | the present leader's own alone |
+
+The present leader writes that copy at once, so the minutes that need both are few, but more while its copy waits for others or for room.
+The former leader keeps its files for the 7 days, unless its disk is short or the machine is replaced, and longer while the present leader names no base: one whose own disk is short may have only newer copies.
 
 `GET /ops/status` tells `index` and `writtenAt` of the app's last piece, and in `backup.pieces` the
 last proven index (`proven`) and the last full copy (`copy`, `copyWrittenAt`). `backup.reason` is
@@ -530,13 +688,30 @@ last proven index (`proven`) and the last full copy (`copy`, `copyWrittenAt`). `
 ### Restore
 
 `POST /ops/apps/{app}/restore` puts an app back to a backup the receiving node
-holds, as the operator's signed decision (`<app> / __restore_app / { backup,
-sha256 }`). The log records `RestoreApp`: the app moves to a new group whose
+holds, as the operator's signed decision (`<app> / __restore_app / <args>`).
+The arguments name all that the restore does:
+
+| Argument | What |
+| --- | --- |
+| `org` | the organization the app is in |
+| `backup`, `sha256`, `index` | the backup or built state: its name, its hash and the log index it is at |
+| `unproven` | whether it is a state that nothing proves |
+| `group` | the group the app leaves: the request's `group`, else the one it is in |
+| `replicas` | the nodes it runs on after, in order; the first seeds it |
+| `bundle`, `computeBundle` | the code it runs after; `computeBundle` is `null` without one |
+| `useBackupSecrets` | whether it takes the backup's secret values |
+
+The log refuses a restore that differs from its statement in any of them.
+So a statement is good for one group, and one the app left since is signed for again.
+Below the cluster version that brings `operatorStatements` the arguments are `{ backup, sha256 }`, with `bundle` and `computeBundle` for a pinned instance and `useBackupSecrets: true` where it is chosen.
+
+The log records `RestoreApp`: the app moves to a new group whose
 first replica is that node, the seed. The seed forms the group alone, writes
 the backup's rows into it (each opened and sealed again for the new group),
 appends `componentRestored`, snapshots and purges its log through that entry,
 then adds the other replicas, which can only catch up from that snapshot, and
-makes them voters; `FinishRestore` ends it. The new group's Raft terms start
+makes them voters; `FinishRestore` ends it. A restore whose end is logged before
+the seed filled the group answers `409 CONFLICT`: restore the app again. The new group's Raft terms start
 again at 1, so `componentRestored` moves the base of run ids past every term
 the restored state carries (D52). The old group is dropped everywhere.
 
@@ -563,15 +738,27 @@ What the operator decides is which backup the app goes back to: a restore is a
 rollback of the app's data, never a way to read it. A backup restores only on
 the cluster that sealed it (the same K_c), for the app its manifest names, on
 the release that wrote it or a later one ([Restore an app](/operate/runbooks/#restore-an-app)).
+An app of an organization that a joint account owns is restored only while it waits for its backup
+after a founding ([Under a joint owner](/protocol/identities/#under-a-joint-owner)).
+
+A caller that decided on what it saw earlier names the app's `group` of then.
+Where the app was restored or undone since, the restore is refused `409 APP_GROUP_CHANGED` and nothing is changed.
+The log judges it too, so nothing comes in between.
+Known limit: below the cluster version of `presentSecrets` only the node looks, and a restore logged in the moment after that is not seen.
 
 ### The state of a minute
 
-`POST /ops/apps/{app}/build { minute, founding?, unproven? }` builds the state an app had after the
+`POST /ops/apps/{app}/build { minute, founding?, unproven?, broughtBack? }` builds the state an app had after the
 last entry of a minute (a Unix minute: seconds since the epoch, divided by 60), as a backup the
 [restore](#restore) takes. The node it is sent to builds it, from full copies of the app's state
 (backup format 2, in `{dir}/{app}/`) and the packs of log entries after them (`{dir}/pieces/`) in its
-own `--backup-dir`: it loads the newest copy before the minute and replays the entries. The app runs
+own `--backup-dir` or in the `--restore-from` it was founded from: it loads the newest copy before the minute and replays the entries. The app runs
 on meanwhile, and nothing of it changes.
+
+It takes all of them from one directory: `--restore-from` first while the app waits for its backup, else its own.
+It asks the other one only where the first has nothing of the app, or of the `founding` that is named.
+It writes nothing into either.
+With `broughtBack` it takes them from [what was brought back](#backups-brought-back) alone.
 
 **A build never gives a state newer than the end of the minute, and says as of when it is.**
 What counts is when an entry was applied, not the minute in a file's name.
@@ -598,6 +785,7 @@ The state from before the difference can still be built as a proven one.
 **It needs these files.** On a cluster whose nodes do not write
 [full copies and packs](#pieces), every build answers `404 BACKUP_NOT_FOUND`: there is nothing to build from.
 The snapshots a backup pass writes (format 1) are restored as they are, and are not built from.
+The full copies in `{dir}/system/` are the system group's: a [founding](/protocol/storage/#founding-again) reads them, and no build does.
 
 Full copies and packs are compressed (zstd) before they are sealed, frame by frame, and a frame that
 would not get smaller is kept as it is.
@@ -608,16 +796,27 @@ Whoever can list the bucket sees the names, times and sizes of these files.
 They show roughly how much an app changed and how many apps were active.
 Compressed sizes can also give hints about content.
 
+For an app whose backup sizes must say nothing of its contents, the operator turns compression off for its organization:
+`POST /ops/quotas { org, uncompressedBackups: true }`; `null` or `false` turns it on again.
+From a node's next pass on, the log entries of that organization's apps in every pack, and their full copies, are kept as they are, and take up more of the disk and the bucket.
+Their sizes then show only how much was written and how large the state is, and are padded as before.
+Backups written before stay compressed until they are deleted, so set it before the organization's first backup.
+A node that cannot tell which organization an app is in leaves the app uncompressed while any organization has this set.
+The full copies of the system group are compressed whatever is set: they name the cluster's organizations and apps and hold no app's rows.
+An organization's own backup is a snapshot (format 1), which is never compressed.
+
 - **It runs on without its caller.** The request answers once the state is built. `GET` on the same
   path says how the last build of the app on that node went: `running`, what it `built`, or the
   `error` it ended with. Neither is relayed to another node.
 - **One at a time.** A second build on the node is refused `409 BUILD_IN_PROGRESS`, and
   `details.building` names the app.
-- **At most 6 hours.** A build that takes longer ends with `409 BUILD_TOO_LONG`. Every piece of the log
+- **At most 6 hours**, unless the quota `maxRestoreBuildHours` says otherwise when it begins. A build that takes longer ends with `409 BUILD_TOO_LONG`. Every piece of the log
   is read whole before the first is replayed, so a damaged one costs no replay.
 - **Where it lies.** In `{data}/built/{app}/` of that node, outside the backup directory, so it is not
-  copied elsewhere with it. It is removed 24 hours after it was built, but never while the app is
-  being restored or moved. A restore of it takes the bytes of files from `{dir}/{app}/segments/`.
+  copied elsewhere with it. It is removed 24 hours after it was built, or later where
+  the quota `restoreFilesKeptHours` says so, but never while the app is
+  being restored or moved. A restore of it takes the bytes of files from `{dir}/{app}/segments/`, then from
+  [what was brought back](#backups-brought-back).
 - **A node that stops** ends a build that still reads (`503 NODE_STOPPING`); the last step, writing the
   file, is not cut short. After the node runs again, `GET` says how the build ended.
 
@@ -646,7 +845,7 @@ The answer names the state: `name` and `sha256` of its file, the `founding` and 
   Entries from long before the copy or long after the minute are used only where the others do not give a
   proven state.
 - `missingSegments`: segments of the state's files that are neither in this node's store nor in its backup
-  directory (`moreMissing`: how many more). A restore asks the other nodes for them. Where the build's time
+  directory, [what was brought back](#backups-brought-back) included (`moreMissing`: how many more). A restore asks the other nodes for them. Where the build's time
   was over before it looked for them, `segmentsUnchecked` says so.
 
 A state that is not proven is refused `409 NOT_PROVEN` unless the request sends `unproven`. Its file's
@@ -659,8 +858,9 @@ be had, where it looked for them:
 | Code | Why |
 | --- | --- |
 | `404 BACKUP_NOT_FOUND` | No full copy and no pack of the app is in the directory |
+| `409 NOT_BROUGHT_BACK` | What `broughtBack` names is not all on this node, or is of another app or minute |
 | `409 FOUNDING_NOT_CLEAR` | Files of more than one founding of the cluster are there, or none of the one asked for: `details.foundings` names them |
-| `409 MINUTE_NOT_BACKED_UP` | No file says where the app's log ended in that minute or up to a minute before, or the files' minutes and entries are not in one order, as a node's clock was wrong or the app was restored: the message names two files that disagree. Where a clock was wrong, move that node's file out of the directory and build again. The minutes around a move of the app to another log, in which files name both, are refused so too. A clock about a minute off, or any wrong clock where only one node wrote the files, may show in no file: the state may then be that of another minute |
+| `409 MINUTE_NOT_BACKED_UP` | No file says where the app's log ended in that minute or up to a minute before (for a quiet app, until it is named again, every 10 minutes), or the files' minutes and entries are not in one order, as a node's clock was wrong or the app was restored: the message names two files that disagree. Where a clock was wrong, move that node's file out of the directory and build again. The minutes around a move of the app to another log, in which files name both, are refused so too. A clock about a minute off, or any wrong clock where only one node wrote the files, may show in no file: the state may then be that of another minute |
 | `409 APP_BETWEEN_GROUPS` | The app moved from one log to another around that minute |
 | `409 BACKUP_GAP` | Entries between the copy and the minute are missing |
 | `409 NOT_PROVEN` | Nothing proves the state: the message says whether too few replicas confirmed it, they are known to have had different states, or no pack at hand names the app's log |
@@ -668,7 +868,27 @@ be had, where it looked for them:
 | `409 BACKUP_FROM_NEWER_RELEASE` | A file that is needed is of a newer release |
 | `400 BAD_BACKUP` | The files contradict each other, do not give the state they say, or a file lies where a directory belongs |
 | `409 BUILD_TOO_LARGE` | The node has too little memory free, or the build would leave less than 15 % of its data disk free: build it on a larger one |
-| `409 BUILD_TOO_LONG` | The state was not built within 6 hours: build it on a faster node, or a minute sooner after a full copy |
+| `409 BUILD_TOO_LONG` | The state was not built within `maxRestoreBuildHours` (6 by default): build it on a faster node, or a minute sooner after a full copy |
+
+### Backups brought back
+
+A node deletes backups it has uploaded, so its own directory does not give every minute back.
+Another program on the node can bring uploaded files back into `{dir}/.brought-back/{id}/`, where `id` names the request (1 to 64 letters, digits and hyphens).
+It holds `pieces/`, as a backup directory does, and for each node that uploaded files `{node}/{app}/` and `{node}/{app}/segments/`.
+One node's files do not affect another's: where two have a file of the same name, the node takes the one that is right.
+A copy is right when its SHA-256 is the one its sealed manifest names, a manifest, a proof or a segment when it opens.
+
+- **When it is whole.** The program writes `state.json` last: `{ "id", "app", "minute", "what": "state" }`.
+  A build with `broughtBack: "{id}"` begins only when that file names the same id, app and minute, else it is refused `409 NOT_BROUGHT_BACK`.
+- **What a build reads.** That folder alone, and nothing of the node's own backups.
+  Each file is opened under the cluster's key and judged as any other: a file that does not open is named in `unread`, and one that is missing is refused as a gap.
+- **What a restore reads.** The bytes of a file are looked for in the node's store, in `{dir}/{app}/segments/`, then in these folders, then on the other nodes.
+  Only a restore of a built state looks in these folders. They may be brought back after the build, which names them in `missingSegments`.
+- **Which build it was.** `GET /ops/apps/{app}/build` answers the `minute`, `broughtBack`, `founding` and `unproven` that were asked for, also while the build runs.
+  A caller that did not get the build's own answer compares all of them before it takes the result.
+- **Links.** Whoever can write to the disk could place a link there, so the node follows none from `.brought-back` on, and opens plain files only.
+- **Not the node's own.** The node writes and deletes nothing in there.
+  The files count neither as its backups in `GET /ops/status` nor for what it deletes. The program that brought them back removes them.
 
 ### The recovery disk
 

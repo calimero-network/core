@@ -700,7 +700,7 @@ public protocol APIProtocol: Sendable {
     func apikeyList(_ input: Operations.ApikeyList.Input) async throws -> Operations.ApikeyList.Output
     /// Make an API key
     ///
-    /// Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`; `upgrades` makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with `upgrades`) names confirm call methods of the key's own `apps` that the same passkey approves, each naming the new key: every string argument exactly `key:$key` is written `key:<keyId>` (a follow-up without one is `400 BAD_FOLLOW_UP`), the consent and the system log state each call's arguments only by hash (`argsHash`: SHA-256 of a 16-byte salt, then the arguments as the `412` echoes them, keys sorted by UTF-8 bytes, in compact JSON), the `412` details list them so (`then`), and the retry runs them in order before making the key; the first that fails answers `422 FOLLOW_UP_FAILED` (`details: { index, app, method, error, applied }`) and no key is made. A key write that fails after follow-ups ran adds `applied` and `keyWrite` (`refused`, or `unknown` when it may still land: list the keys and revoke it if unwanted) to its error's `details`. `412` first. The key is shown once.
+    /// Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`. `package` makes a package key, scoped to an app rather than to some of its instances: it reaches every instance of that package the account reaches, those made later included, and creates more of them (`POST /apps`, unless read-only or scoped to `methods`); with `org`, only in that organization. `package` goes with neither `apps` nor `upgrades`, and `org` only with `package` (`400 BAD_PACKAGE_KEY`); a package the account cannot use and an organization it is not in are `404`; until every node runs a release that keeps the limit it is `409 FEATURE_NOT_ACTIVE`. `upgrades` makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with `upgrades`) names confirm call methods of the key's own `apps` that the same passkey approves, each naming the new key: every string argument exactly `key:$key` is written `key:<keyId>` (a follow-up without one is `400 BAD_FOLLOW_UP`), the consent and the system log state each call's arguments only by hash (`argsHash`: SHA-256 of a 16-byte salt, then the arguments as the `412` echoes them, keys sorted by UTF-8 bytes, in compact JSON), the `412` details list them so (`then`), and the retry runs them in order before making the key; the first that fails answers `422 FOLLOW_UP_FAILED` (`details: { index, app, method, error, applied }`) and no key is made. A key write that fails after follow-ups ran adds `applied` and `keyWrite` (`refused`, or `unknown` when it may still land: list the keys and revoke it if unwanted) to its error's `details`. `412` first. The key is shown once.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -3177,7 +3177,7 @@ extension APIProtocol {
     }
     /// Make an API key
     ///
-    /// Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`; `upgrades` makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with `upgrades`) names confirm call methods of the key's own `apps` that the same passkey approves, each naming the new key: every string argument exactly `key:$key` is written `key:<keyId>` (a follow-up without one is `400 BAD_FOLLOW_UP`), the consent and the system log state each call's arguments only by hash (`argsHash`: SHA-256 of a 16-byte salt, then the arguments as the `412` echoes them, keys sorted by UTF-8 bytes, in compact JSON), the `412` details list them so (`then`), and the retry runs them in order before making the key; the first that fails answers `422 FOLLOW_UP_FAILED` (`details: { index, app, method, error, applied }`) and no key is made. A key write that fails after follow-ups ran adds `applied` and `keyWrite` (`refused`, or `unknown` when it may still land: list the keys and revoke it if unwanted) to its error's `details`. `412` first. The key is shown once.
+    /// Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`. `package` makes a package key, scoped to an app rather than to some of its instances: it reaches every instance of that package the account reaches, those made later included, and creates more of them (`POST /apps`, unless read-only or scoped to `methods`); with `org`, only in that organization. `package` goes with neither `apps` nor `upgrades`, and `org` only with `package` (`400 BAD_PACKAGE_KEY`); a package the account cannot use and an organization it is not in are `404`; until every node runs a release that keeps the limit it is `409 FEATURE_NOT_ACTIVE`. `upgrades` makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with `upgrades`) names confirm call methods of the key's own `apps` that the same passkey approves, each naming the new key: every string argument exactly `key:$key` is written `key:<keyId>` (a follow-up without one is `400 BAD_FOLLOW_UP`), the consent and the system log state each call's arguments only by hash (`argsHash`: SHA-256 of a 16-byte salt, then the arguments as the `412` echoes them, keys sorted by UTF-8 bytes, in compact JSON), the `412` details list them so (`then`), and the retry runs them in order before making the key; the first that fails answers `422 FOLLOW_UP_FAILED` (`details: { index, app, method, error, applied }`) and no key is made. A key write that fails after follow-ups ran adds `applied` and `keyWrite` (`refused`, or `unknown` when it may still land: list the keys and revoke it if unwanted) to its error's `details`. `412` first. The key is shown once.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -9859,7 +9859,7 @@ public enum Components {
                 case outcome
             }
         }
-        /// `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports and the cluster's rollback epoch (`null`: a node without a rollback counter).
+        /// `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports, the cluster's rollback epoch (`null`: a node without a rollback counter) and, in a cluster founded again from its backups or a recovery disk, when that last was (`at`) and when the system state it was founded from was backed up (`backupAt`), both in Unix seconds.
         ///
         /// - Remark: Generated from `#/components/schemas/Health`.
         public struct Health: Codable, Hashable, Sendable {
@@ -9875,6 +9875,31 @@ public enum Components {
             public var clusterVersion: Swift.String
             /// - Remark: Generated from `#/components/schemas/Health/rollbackEpoch`.
             public var rollbackEpoch: Swift.Int64?
+            /// - Remark: Generated from `#/components/schemas/Health/foundedAgain`.
+            public struct FoundedAgainPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/Health/foundedAgain/at`.
+                public var at: Swift.Int64
+                /// - Remark: Generated from `#/components/schemas/Health/foundedAgain/backupAt`.
+                public var backupAt: Swift.Int64
+                /// Creates a new `FoundedAgainPayload`.
+                ///
+                /// - Parameters:
+                ///   - at:
+                ///   - backupAt:
+                public init(
+                    at: Swift.Int64,
+                    backupAt: Swift.Int64
+                ) {
+                    self.at = at
+                    self.backupAt = backupAt
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case at
+                    case backupAt
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/Health/foundedAgain`.
+            public var foundedAgain: Components.Schemas.Health.FoundedAgainPayload?
             /// Creates a new `Health`.
             ///
             /// - Parameters:
@@ -9884,13 +9909,15 @@ public enum Components {
             ///   - release:
             ///   - clusterVersion:
             ///   - rollbackEpoch:
+            ///   - foundedAgain:
             public init(
                 ok: Swift.Bool,
                 node: Swift.Int64,
                 systemLeader: Swift.Int64? = nil,
                 release: Swift.String,
                 clusterVersion: Swift.String,
-                rollbackEpoch: Swift.Int64? = nil
+                rollbackEpoch: Swift.Int64? = nil,
+                foundedAgain: Components.Schemas.Health.FoundedAgainPayload? = nil
             ) {
                 self.ok = ok
                 self.node = node
@@ -9898,6 +9925,7 @@ public enum Components {
                 self.release = release
                 self.clusterVersion = clusterVersion
                 self.rollbackEpoch = rollbackEpoch
+                self.foundedAgain = foundedAgain
             }
             public enum CodingKeys: String, CodingKey {
                 case ok
@@ -9906,6 +9934,7 @@ public enum Components {
                 case release
                 case clusterVersion
                 case rollbackEpoch
+                case foundedAgain
             }
         }
         /// What redeeming an invite answers: the organization joined; for an instance invite, the instance and whether the account is a member of its organization (else a guest).
@@ -13218,7 +13247,7 @@ public enum Components {
                 case assertion
             }
         }
-        /// The operator key's Ed25519 signature (hex) over the statement a `428 OPERATOR_SIGNATURE_REQUIRED` named, with that statement's nonce.
+        /// The operator key's Ed25519 signature (hex) over the statement a `428 OPERATOR_SIGNATURE_REQUIRED` named, with that statement's nonce, or better one of the signer's own in the same form, whose expiry its own clock names.
         ///
         /// - Remark: Generated from `#/components/schemas/OperatorProof`.
         public struct OperatorProof: Codable, Hashable, Sendable {
@@ -14144,7 +14173,7 @@ public enum Components {
                 case learners
             }
         }
-        /// The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default). `maxClientConnectionsPerNode` (1 to 12288) and `maxReservedConnectionsPerNode` (1024 to 8192, for the cluster's nodes and the operator) are the connections a node takes, each at most a quarter of the files the node may open; a change applies to the next connection, and a lower one closes only connections that have not asked for anything yet (in the reserve: whose caller has not proven to be a node or the operator), with the same `409`.
+        /// The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default). `maxClientConnectionsPerNode` (1 to 12288) and `maxReservedConnectionsPerNode` (1024 to 8192, for the cluster's nodes and the operator) are the connections a node takes, each at most a quarter of the files the node may open; a change applies to the next connection, and a lower one closes only connections that have not asked for anything yet (in the reserve: whose caller has not proven to be a node or the operator), with the same `409`. `backupKeptDays` and `deletedAppBackupKeptDays` (7 to 30: how long a node keeps every backup it wrote, and those of a deleted app), `restoreFilesKeptHours` (24 to 168: files brought back for a restore, and states built for one), `maxRestoreBuildHours` (1 to 24), and `backupLogBytesPerApp` (64 MiB to 4 GiB) and `backupLogBytesPerNode` (1 GiB to 64 GiB, no less than one app's) are the backup limits: a change applies at a node's next look, build or backup pass, and a shorter time lets go of what is older then; with the same `409`.
         ///
         /// - Remark: Generated from `#/components/schemas/Quotas`.
         public struct Quotas: Codable, Hashable, Sendable {
@@ -14196,6 +14225,18 @@ public enum Components {
             public var maxClientConnectionsPerNode: Swift.Int64
             /// - Remark: Generated from `#/components/schemas/Quotas/maxReservedConnectionsPerNode`.
             public var maxReservedConnectionsPerNode: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/Quotas/backupKeptDays`.
+            public var backupKeptDays: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/Quotas/deletedAppBackupKeptDays`.
+            public var deletedAppBackupKeptDays: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/Quotas/restoreFilesKeptHours`.
+            public var restoreFilesKeptHours: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/Quotas/maxRestoreBuildHours`.
+            public var maxRestoreBuildHours: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/Quotas/backupLogBytesPerApp`.
+            public var backupLogBytesPerApp: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/Quotas/backupLogBytesPerNode`.
+            public var backupLogBytesPerNode: Swift.Int64
             /// Creates a new `Quotas`.
             ///
             /// - Parameters:
@@ -14222,6 +14263,12 @@ public enum Components {
             ///   - maxRefExportStreamsPerNode:
             ///   - maxClientConnectionsPerNode:
             ///   - maxReservedConnectionsPerNode:
+            ///   - backupKeptDays:
+            ///   - deletedAppBackupKeptDays:
+            ///   - restoreFilesKeptHours:
+            ///   - maxRestoreBuildHours:
+            ///   - backupLogBytesPerApp:
+            ///   - backupLogBytesPerNode:
             public init(
                 maxAppsPerAccount: Swift.Int64,
                 maxBundleBytesPerAccount: Swift.Int64,
@@ -14245,7 +14292,13 @@ public enum Components {
                 maxExportStreamsPerNode: Swift.Int64,
                 maxRefExportStreamsPerNode: Swift.Int64,
                 maxClientConnectionsPerNode: Swift.Int64,
-                maxReservedConnectionsPerNode: Swift.Int64
+                maxReservedConnectionsPerNode: Swift.Int64,
+                backupKeptDays: Swift.Int64,
+                deletedAppBackupKeptDays: Swift.Int64,
+                restoreFilesKeptHours: Swift.Int64,
+                maxRestoreBuildHours: Swift.Int64,
+                backupLogBytesPerApp: Swift.Int64,
+                backupLogBytesPerNode: Swift.Int64
             ) {
                 self.maxAppsPerAccount = maxAppsPerAccount
                 self.maxBundleBytesPerAccount = maxBundleBytesPerAccount
@@ -14270,6 +14323,12 @@ public enum Components {
                 self.maxRefExportStreamsPerNode = maxRefExportStreamsPerNode
                 self.maxClientConnectionsPerNode = maxClientConnectionsPerNode
                 self.maxReservedConnectionsPerNode = maxReservedConnectionsPerNode
+                self.backupKeptDays = backupKeptDays
+                self.deletedAppBackupKeptDays = deletedAppBackupKeptDays
+                self.restoreFilesKeptHours = restoreFilesKeptHours
+                self.maxRestoreBuildHours = maxRestoreBuildHours
+                self.backupLogBytesPerApp = backupLogBytesPerApp
+                self.backupLogBytesPerNode = backupLogBytesPerNode
             }
             public enum CodingKeys: String, CodingKey {
                 case maxAppsPerAccount
@@ -14295,6 +14354,12 @@ public enum Components {
                 case maxRefExportStreamsPerNode
                 case maxClientConnectionsPerNode
                 case maxReservedConnectionsPerNode
+                case backupKeptDays
+                case deletedAppBackupKeptDays
+                case restoreFilesKeptHours
+                case maxRestoreBuildHours
+                case backupLogBytesPerApp
+                case backupLogBytesPerNode
             }
         }
         /// How an organization's owner and admins let an app's updates apply (`POST /orgs/{org}/upgrade-policy`, `POST /apps/{app}/upgrade-policy`); every field is answered; a request may leave any out (its default). `secondApprover` (default off): a red update needs two distinct owners or admins. `autoApply` (default `never`; `noDestinations`: a green update that removes no method and moves none of the apps it created, of an app whose unit has no destinations before or after it, so no data leaves Calimero) and `holdHours` (24 to 168, default 24): such an update applies on its own once `holdHours` have passed since the release was logged (its install, or its deployment's offer), after a restore point.
@@ -17436,7 +17501,7 @@ public enum Components {
                 case orgs
             }
         }
-        /// An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `upgrades` makes it an upgrade key; `pipelines`, only on a key made on 1.0.0-rc.45 or earlier, holds it to its `methods` (none when `null`).
+        /// An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `package` makes it a package key, held to that package's instances, and `org` to those in one organization; `upgrades` makes it an upgrade key; `pipelines`, only on a key made on 1.0.0-rc.45 or earlier, holds it to its `methods` (none when `null`).
         ///
         /// - Remark: Generated from `#/components/schemas/ApiKey`.
         public struct ApiKey: Codable, Hashable, Sendable {
@@ -17448,6 +17513,10 @@ public enum Components {
             public var label: Swift.String
             /// - Remark: Generated from `#/components/schemas/ApiKey/apps`.
             public var apps: [Swift.String]?
+            /// - Remark: Generated from `#/components/schemas/ApiKey/package`.
+            public var package: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/ApiKey/org`.
+            public var org: Swift.String?
             /// - Remark: Generated from `#/components/schemas/ApiKey/methods`.
             public var methods: [Swift.String]?
             /// - Remark: Generated from `#/components/schemas/ApiKey/readOnly`.
@@ -17502,6 +17571,8 @@ public enum Components {
             ///   - account:
             ///   - label:
             ///   - apps:
+            ///   - package:
+            ///   - org:
             ///   - methods:
             ///   - readOnly:
             ///   - allowConfirm:
@@ -17513,6 +17584,8 @@ public enum Components {
                 account: Swift.String,
                 label: Swift.String,
                 apps: [Swift.String]? = nil,
+                package: Swift.String? = nil,
+                org: Swift.String? = nil,
                 methods: [Swift.String]? = nil,
                 readOnly: Swift.Bool,
                 allowConfirm: Swift.Bool,
@@ -17524,6 +17597,8 @@ public enum Components {
                 self.account = account
                 self.label = label
                 self.apps = apps
+                self.package = package
+                self.org = org
                 self.methods = methods
                 self.readOnly = readOnly
                 self.allowConfirm = allowConfirm
@@ -17536,6 +17611,8 @@ public enum Components {
                 case account
                 case label
                 case apps
+                case package
+                case org
                 case methods
                 case readOnly
                 case allowConfirm
@@ -18724,7 +18801,7 @@ public enum Components {
                 case reviewed
             }
         }
-        /// The scope whose approvals cover an app: its organization. `account` is only `GET /auth/apps`' own scope: the apps the account owns, wherever they are.
+        /// The scope whose approvals cover an app: its organization. `account` is only `GET /auth/apps`' own scope: the apps the account owns, wherever they are. `joint` is only in `GET /ops/apps`: `true` where a joint account owns the organization, whose apps the operator restores none of.
         ///
         /// - Remark: Generated from `#/components/schemas/AppScope`.
         @frozen public enum AppScope: Codable, Hashable, Sendable {
@@ -19847,25 +19924,31 @@ public enum Components {
             public var org: Swift.String
             /// - Remark: Generated from `#/components/schemas/AppScopeOrg/personal`.
             public var personal: Swift.Bool?
+            /// - Remark: Generated from `#/components/schemas/AppScopeOrg/joint`.
+            public var joint: Swift.Bool?
             /// Creates a new `AppScopeOrg`.
             ///
             /// - Parameters:
             ///   - kind:
             ///   - org:
             ///   - personal:
+            ///   - joint:
             public init(
                 kind: Components.Schemas.AppScopeOrg.KindPayload,
                 org: Swift.String,
-                personal: Swift.Bool? = nil
+                personal: Swift.Bool? = nil,
+                joint: Swift.Bool? = nil
             ) {
                 self.kind = kind
                 self.org = org
                 self.personal = personal
+                self.joint = joint
             }
             public enum CodingKeys: String, CodingKey {
                 case kind
                 case org
                 case personal
+                case joint
             }
         }
         /// - Remark: Generated from `#/components/schemas/AppScopeAccount`.
@@ -34636,7 +34719,7 @@ public enum Operations {
     }
     /// Make an API key
     ///
-    /// Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`; `upgrades` makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with `upgrades`) names confirm call methods of the key's own `apps` that the same passkey approves, each naming the new key: every string argument exactly `key:$key` is written `key:<keyId>` (a follow-up without one is `400 BAD_FOLLOW_UP`), the consent and the system log state each call's arguments only by hash (`argsHash`: SHA-256 of a 16-byte salt, then the arguments as the `412` echoes them, keys sorted by UTF-8 bytes, in compact JSON), the `412` details list them so (`then`), and the retry runs them in order before making the key; the first that fails answers `422 FOLLOW_UP_FAILED` (`details: { index, app, method, error, applied }`) and no key is made. A key write that fails after follow-ups ran adds `applied` and `keyWrite` (`refused`, or `unknown` when it may still land: list the keys and revoke it if unwanted) to its error's `details`. `412` first. The key is shown once.
+    /// Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`. `package` makes a package key, scoped to an app rather than to some of its instances: it reaches every instance of that package the account reaches, those made later included, and creates more of them (`POST /apps`, unless read-only or scoped to `methods`); with `org`, only in that organization. `package` goes with neither `apps` nor `upgrades`, and `org` only with `package` (`400 BAD_PACKAGE_KEY`); a package the account cannot use and an organization it is not in are `404`; until every node runs a release that keeps the limit it is `409 FEATURE_NOT_ACTIVE`. `upgrades` makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with `upgrades`) names confirm call methods of the key's own `apps` that the same passkey approves, each naming the new key: every string argument exactly `key:$key` is written `key:<keyId>` (a follow-up without one is `400 BAD_FOLLOW_UP`), the consent and the system log state each call's arguments only by hash (`argsHash`: SHA-256 of a 16-byte salt, then the arguments as the `412` echoes them, keys sorted by UTF-8 bytes, in compact JSON), the `412` details list them so (`then`), and the retry runs them in order before making the key; the first that fails answers `422 FOLLOW_UP_FAILED` (`details: { index, app, method, error, applied }`) and no key is made. A key write that fails after follow-ups ran adds `applied` and `keyWrite` (`refused`, or `unknown` when it may still land: list the keys and revoke it if unwanted) to its error's `details`. `412` first. The key is shown once.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -34665,6 +34748,10 @@ public enum Operations {
                     public var label: Swift.String?
                     /// - Remark: Generated from `#/paths/auth/apikeys/POST/requestBody/json/apps`.
                     public var apps: [Swift.String]?
+                    /// - Remark: Generated from `#/paths/auth/apikeys/POST/requestBody/json/package`.
+                    public var package: Swift.String?
+                    /// - Remark: Generated from `#/paths/auth/apikeys/POST/requestBody/json/org`.
+                    public var org: Swift.String?
                     /// - Remark: Generated from `#/paths/auth/apikeys/POST/requestBody/json/methods`.
                     public var methods: [Swift.String]?
                     /// - Remark: Generated from `#/paths/auth/apikeys/POST/requestBody/json/readOnly`.
@@ -34740,6 +34827,8 @@ public enum Operations {
                     /// - Parameters:
                     ///   - label:
                     ///   - apps:
+                    ///   - package:
+                    ///   - org:
                     ///   - methods:
                     ///   - readOnly:
                     ///   - allowConfirm:
@@ -34750,6 +34839,8 @@ public enum Operations {
                     public init(
                         label: Swift.String? = nil,
                         apps: [Swift.String]? = nil,
+                        package: Swift.String? = nil,
+                        org: Swift.String? = nil,
                         methods: [Swift.String]? = nil,
                         readOnly: Swift.Bool? = nil,
                         allowConfirm: Swift.Bool? = nil,
@@ -34760,6 +34851,8 @@ public enum Operations {
                     ) {
                         self.label = label
                         self.apps = apps
+                        self.package = package
+                        self.org = org
                         self.methods = methods
                         self.readOnly = readOnly
                         self.allowConfirm = allowConfirm
@@ -34771,6 +34864,8 @@ public enum Operations {
                     public enum CodingKeys: String, CodingKey {
                         case label
                         case apps
+                        case package
+                        case org
                         case methods
                         case readOnly
                         case allowConfirm
@@ -34788,6 +34883,14 @@ public enum Operations {
                         self.apps = try container.decodeIfPresent(
                             [Swift.String].self,
                             forKey: .apps
+                        )
+                        self.package = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .package
+                        )
+                        self.org = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .org
                         )
                         self.methods = try container.decodeIfPresent(
                             [Swift.String].self,
@@ -34820,6 +34923,8 @@ public enum Operations {
                         try decoder.ensureNoAdditionalProperties(knownKeys: [
                             "label",
                             "apps",
+                            "package",
+                            "org",
                             "methods",
                             "readOnly",
                             "allowConfirm",

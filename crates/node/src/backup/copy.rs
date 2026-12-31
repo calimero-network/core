@@ -1,20 +1,21 @@
 //! A full copy of an app's state, backup format 2: its rows ([`calimero_log::state_copy`]) beside a
 //! sealed manifest that says whose they are and where in its log, and later the proof of it.
+//!
+//! Spec: [Pieces](https://calimero-network.github.io/core/protocol/operator/#pieces)
 
 use std::io::{BufReader, BufWriter, Read, Seek};
 use std::path::{Path, PathBuf};
 
-use calimero_log::sealed_file::FileError;
 use calimero_log::state_copy::{read_copy, CopyWriter, Rows, COPY_FORMAT};
 use calimero_log::types::LogId;
-use calimero_log::{NodeId, StateDigest};
+use calimero_log::{NodeId, StateDigest, SteadyFile};
 use serde::{Deserialize, Serialize};
 
-use super::pack::{History, Proof};
+use super::pack::{known, History, Proof};
 use super::{
     aside, bad, check_release, file_name, file_sha256, manifest_aad, manifest_path, not_the_one,
     open_file, open_plain, parse_name, put_aside, put_file, read_at_most, sha256_of, sync_dir, tag,
-    BackupError, MANIFEST_MAGIC, MANIFEST_SUFFIX, MAX_MANIFEST_BYTES,
+    BackupError, Manifest, MANIFEST_MAGIC, MANIFEST_SUFFIX, MAX_MANIFEST_BYTES, SYSTEM,
 };
 use crate::component::is_secrets_key;
 use crate::node::pieces::{Crashed, Step};
@@ -23,8 +24,6 @@ use crate::node::pieces::{Crashed, Step};
 pub const PROOF_SUFFIX: &str = ".proof";
 const COPY_ID_LABEL: &str = "calimero.backup.copy-id.v2";
 const PROOF_FORMAT: u32 = 1;
-/// What a copy or its proof may need its reader to know, beyond its format.
-const KNOWN: [&str; 0] = [];
 
 /// What the file of a copy's proof holds. A field of a later release is passed over, unless
 /// [`Self::needed_to_read`] names it.
@@ -44,14 +43,6 @@ struct ProofHead {
     format: u32,
     #[serde(default)]
     needed_to_read: Vec<String>,
-}
-
-/// Refuses `file` when it needs its reader to know what this release does not.
-fn known(file: &str, needed: &[String]) -> Result<(), BackupError> {
-    match needed.iter().find(|n| !KNOWN.contains(&n.as_str())) {
-        Some(n) => Err(bad(file, FileError::NeedsLater(n.clone()))),
-        None => Ok(()),
-    }
 }
 
 /// What a full copy records about itself, sealed beside it as `{name}.manifest`. A field of a later
@@ -100,6 +91,11 @@ fn joined(parts: &[&[u8]]) -> Vec<u8> {
 }
 
 impl CopyManifest {
+    /// The last time the app is known to have had this state: `at` alone may be long before the copy.
+    pub(crate) fn known_at(&self) -> u64 {
+        self.confirmed_at.map_or(self.at, |at| at.max(self.at))
+    }
+
     /// The copy's file name. The part no one without the cluster key can guess covers all that
     /// tells two copies apart, the node too: two nodes seal one state into different files.
     pub fn name(&self, cluster_key: &[u8; 32]) -> eyre::Result<String> {
@@ -127,9 +123,53 @@ impl CopyManifest {
         ]))
     }
 
+    /// What it says as the manifest of the backup `name`.
+    pub(super) fn of_backup(self, name: &str) -> Manifest {
+        Manifest {
+            format: self.format,
+            merod: self.merod,
+            release: self.release,
+            app: self.of.app,
+            group: self.of.group,
+            index: self.last.index,
+            snapshot_id: parse_name(name).map_or_else(String::new, |(.., id)| id.to_owned()),
+            sha256: self.sha256,
+            written_at: self.at,
+            node: self.node,
+        }
+    }
+
     fn seal(&self, cluster_key: &[u8; 32], name: &str) -> eyre::Result<Vec<u8>> {
         seal(cluster_key, &self.of.app, name, self)
     }
+}
+
+/// The full copy's manifest sealed as `bytes` for the backup `name` of `app`; `None` when it is of
+/// a snapshot file. Refused when a newer release than `own` wrote it, if that is given.
+pub(super) fn open_manifest(
+    cluster_key: &[u8; 32],
+    app: &str,
+    name: &str,
+    bytes: &[u8],
+    own: Option<&str>,
+) -> Result<Option<CopyManifest>, BackupError> {
+    let file = format!("{app}/{name}");
+    let plain = open_plain(cluster_key, app, name, bytes, COPY_FORMAT)?;
+    let head: super::ManifestHead = serde_json::from_slice(&plain).map_err(|e| bad(&file, e))?;
+    if head.format != COPY_FORMAT {
+        return Ok(None);
+    }
+    // Before the rest: a newer release's may not read here.
+    if let Some(own) = own {
+        check_release(&file, &head.merod, own)?;
+    }
+    let manifest: CopyManifest = serde_json::from_slice(&plain).map_err(|e| bad(&file, e))?;
+    known(&manifest.needed_to_read).map_err(|e| bad(&file, e))?;
+    let named = manifest.name(cluster_key).map_err(|e| bad(&file, e))?;
+    if manifest.of.app != app || named != name {
+        return Err(not_the_one(&file));
+    }
+    Ok(Some(manifest))
 }
 
 /// `what` sealed as the manifest `name` of `app`.
@@ -152,22 +192,38 @@ fn seal(
 pub fn write(
     dir: &Path,
     cluster_key: &[u8; 32],
-    mut manifest: CopyManifest,
-    rows: impl FnOnce(&mut CopyWriter<BufWriter<std::fs::File>>) -> eyre::Result<()>,
+    manifest: CopyManifest,
+    rows: impl FnOnce(&mut CopyWriter<BufWriter<SteadyFile>>) -> eyre::Result<()>,
 ) -> eyre::Result<String> {
+    write_new(dir, cluster_key, manifest, rows).map(|(name, _)| name)
+}
+
+/// [`write()`], and whether it wrote one: none when one that opens is there already.
+pub(crate) fn write_new(
+    dir: &Path,
+    cluster_key: &[u8; 32],
+    mut manifest: CopyManifest,
+    rows: impl FnOnce(&mut CopyWriter<BufWriter<SteadyFile>>) -> eyre::Result<()>,
+) -> eyre::Result<(String, bool)> {
     let app_dir = dir.join(&manifest.of.app);
     std::fs::create_dir_all(&app_dir)?;
     let name = manifest.name(cluster_key)?;
     let own = &manifest.merod;
-    if Copy::find(dir, cluster_key, &manifest.of.app, &name, own).is_ok() {
-        return Ok(name);
+    let there = Copy::find(dir, cluster_key, &manifest.of.app, &name, own);
+    if there.is_ok_and(|copy| copy.rows(cluster_key, |_, _| Ok(())).is_ok()) {
+        return Ok((name, false));
     }
+    let secret = if manifest.of.app == SYSTEM {
+        crate::system::holds_secret_values
+    } else {
+        is_secrets_key
+    };
     let tmp = app_dir.join(format!(".{name}.tmp"));
     let named = format!("{name}{MANIFEST_SUFFIX}");
     let mut renamed = false;
     let written = (|| {
-        let out = BufWriter::new(std::fs::File::create(&tmp)?);
-        let mut out = CopyWriter::new(out, cluster_key, &manifest.context()?, is_secrets_key)?;
+        let out = BufWriter::new(SteadyFile::create(&tmp)?);
+        let mut out = CopyWriter::new(out, cluster_key, &manifest.context()?, secret)?;
         rows(&mut out)?;
         let (out, wrote) = out.finish()?;
         out.into_inner()?.sync_all()?;
@@ -206,7 +262,7 @@ pub fn write(
         }
         Ok(()) => {}
     }
-    written.map(|()| name)
+    written.map(|()| (name, true))
 }
 
 fn read_rows(
@@ -262,21 +318,7 @@ impl Copy {
             Ok(None) => return Err(bad(&file, "its manifest is too large")),
             Err(e) => return Err(bad(&file, format_args!("its manifest does not read: {e}"))),
         };
-        let plain = open_plain(cluster_key, app, name, &bytes, COPY_FORMAT)?;
-        let head: super::ManifestHead =
-            serde_json::from_slice(&plain).map_err(|e| bad(&file, e))?;
-        if head.format != COPY_FORMAT {
-            return Ok(None);
-        }
-        // Before the rest: a newer release's may not read here.
-        check_release(&file, &head.merod, own)?;
-        let manifest: CopyManifest = serde_json::from_slice(&plain).map_err(|e| bad(&file, e))?;
-        known(&file, &manifest.needed_to_read)?;
-        let named = manifest.name(cluster_key).map_err(|e| bad(&file, e))?;
-        if manifest.of.app != app || named != name {
-            return Err(not_the_one(&file));
-        }
-        Ok(Some(manifest))
+        open_manifest(cluster_key, app, name, &bytes, Some(own))
     }
 
     /// The copy `name` of `app` in `dir`, for a node that runs `own`.
@@ -320,6 +362,24 @@ impl Copy {
             path,
             name: name.to_owned(),
             manifest,
+        })
+    }
+
+    /// The copy that the backup `found` is.
+    pub(crate) fn of_backup(
+        cluster_key: &[u8; 32],
+        found: &super::Found,
+    ) -> Result<Self, BackupError> {
+        let (app, name) = (&found.subject, &found.name);
+        let at = manifest_path(found.path.parent().unwrap_or(&found.path), name);
+        // The caller judges which release wrote it.
+        let own = found.manifest.as_ref().map_or("", |m| m.merod.as_str());
+        let manifest = Self::look_at(&at, cluster_key, app, name, own)?;
+        let file = format!("{app}/{name}");
+        Ok(Self {
+            path: found.path.clone(),
+            name: name.clone(),
+            manifest: manifest.ok_or_else(|| not_the_one(&file))?,
         })
     }
 
@@ -371,7 +431,7 @@ impl Copy {
 }
 
 /// The proof beside the copy `name` of `app` in `app_dir`.
-pub(super) fn proof_of(
+pub(crate) fn proof_of(
     app_dir: &Path,
     cluster_key: &[u8; 32],
     app: &str,
@@ -388,7 +448,7 @@ pub(super) fn proof_of(
     let plain = super::open_sealed(cluster_key, app, &name, &bytes)?;
     // First: another format's proof may not read here.
     let head: ProofHead = serde_json::from_slice(&plain).map_err(|e| bad(&file, e))?;
-    known(&file, &head.needed_to_read)?;
+    known(&head.needed_to_read).map_err(|e| bad(&file, e))?;
     if head.format != PROOF_FORMAT {
         let why = format_args!("its format {} is not one this release reads", head.format);
         return Err(bad(&file, why));
@@ -498,7 +558,7 @@ pub(crate) fn reseal(dir: &Path, key: &[u8; 32], name: &str, edit: impl FnOnce(&
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use calimero_log::machine::replay::REPLAY_MEMORY;
     use calimero_log::sealed_file::{Frame, FrameSource};
     use calimero_log::testing::entry;
@@ -517,7 +577,7 @@ mod tests {
             .collect()
     }
 
-    fn manifest(rows: &[Row]) -> CopyManifest {
+    pub(crate) fn manifest(rows: &[Row]) -> CopyManifest {
         let each = |d: StateDigest, (k, v): &Row| d.plus(StateDigest::of_row(k, v));
         CopyManifest {
             format: COPY_FORMAT,
@@ -562,6 +622,46 @@ mod tests {
         let e = r.unwrap_err();
         assert!(e.to_string().contains(why), "{e}");
         assert_eq!(e.code(), "BAD_BACKUP");
+    }
+
+    /// The system state's secret values are never compressed with what others wrote beside them.
+    #[test]
+    fn a_copy_of_the_system_state_keeps_its_secret_rows_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let size = |table: &str| {
+            use calimero_collections::encoding::key::{encode, KeyPart};
+            let key = encode(&[KeyPart::Str(table.to_owned())]);
+            let rows = [(key, vec![7; 40_000])];
+            let mut manifest = manifest(&rows);
+            manifest.of.app = SYSTEM.to_owned();
+            let name = write_rows(dir.path(), manifest, &rows).unwrap();
+            dir.path().join(SYSTEM).join(name).metadata().unwrap().len()
+        };
+        assert!(size("accounts") < 5_000);
+        assert!(size("operator_secrets") > 40_000);
+    }
+
+    #[test]
+    fn a_copy_of_the_system_state_whose_frames_do_not_open_is_not_good_and_written_again() {
+        let (dir, rows) = (tempfile::tempdir().unwrap(), state());
+        let mut manifest = manifest(&rows);
+        manifest.of.app = SYSTEM.to_owned();
+        let name = write_rows(dir.path(), manifest.clone(), &rows).unwrap();
+        let app_dir = dir.path().join(SYSTEM);
+        let opens = || super::super::opens_whole(&app_dir, &KEY, SYSTEM, &name, false);
+        assert!(opens().unwrap().is_some());
+
+        let file = app_dir.join(&name);
+        let mut bytes = std::fs::read(&file).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        std::fs::write(&file, bytes).unwrap();
+        let mut m = (Copy::look(dir.path(), &KEY, SYSTEM, &name, "1.0.0").unwrap()).unwrap();
+        m.sha256 = file_sha256(&file).unwrap();
+        std::fs::write(manifest_path(&app_dir, &name), m.seal(&KEY, &name).unwrap()).unwrap();
+        assert!(opens().is_err());
+
+        assert_eq!(write_rows(dir.path(), manifest, &rows).unwrap(), name);
+        assert!(opens().unwrap().is_some());
     }
 
     /// Beside rows whose content others chose, as an app's idempotency records and tables are.

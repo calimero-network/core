@@ -54,12 +54,13 @@ crates/node/src/node.rs | "could not start a kept app group" | RocksDB/openraft 
 crates/node/src/node.rs | "an app group stays: that it was left is not recorded" | RocksDB errors writing the node's own row
 crates/node/src/api/ops.rs | "a replaced move's new nodes stay learners" | openraft membership errors: node ids and addresses
 crates/node/src/node.rs | "system write timed out" | `why` is built from node ids and log indexes (Node::system_write)
-crates/node/src/node.rs | "a voter change of the leader before is not finished yet" | a membership change's WriteError: node ids and addresses, fixed texts, openraft errors
-crates/node/src/node.rs | "a removed node still counts in a group: its removal waits" | StillMember: fixed texts and node ids, or a membership change's WriteError
+crates/node/src/node/removal.rs | "a voter change of the leader before is not finished yet" | a membership change's WriteError: node ids and addresses, fixed texts, openraft errors
+crates/node/src/node/removal.rs | "a removed node still counts in a group: its removal waits" | StillMember: fixed texts and node ids, or a membership change's WriteError
 crates/node/src/node/cluster_version.rs | "could not log the cluster version a proposal needs" | a system proposal's error: versions and the node's own refusals
 crates/node/src/node/cluster_version.rs | "could not raise the cluster version yet" | a system proposal's error: versions and the node's own refusals
 
 # --- calimero-node: compute runs and job nodes ---------------------------------
+crates/node/src/component/records.rs | "a run could not read its app's records" | RocksDB errors and this node's own texts: paths, errno, the group's id
 crates/node/src/node/component/compute.rs | "assignment not built" | build_assignment: hex decoding, the node's key unwrap and signing; inputs are named by their file ids
 crates/node/src/job_node/exec.rs | "cannot start a compute run's thread" | std::thread spawn error (io)
 crates/node/src/job_node/exec.rs | "a compute run could not be served" | TODO(F6): the engine's error (compile, instantiate, inputs); a guest's trap goes to the outcome, not here, but a host error may quote an import name

@@ -62,7 +62,7 @@ pub struct DifferenceState {
     pub root_index: Option<u64>,
 }
 
-/// Why this leader's state is not compared with a voter's yet.
+/// Why this leader's state was not compared with a voter's the last time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Missing {
@@ -72,7 +72,7 @@ pub enum Missing {
     NotComparable,
 }
 
-/// An app group led here whose state is not compared with every other voter's yet.
+/// An app group led here whose last comparison was not with every other voter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotCompared {
     pub app: String,
@@ -123,7 +123,6 @@ impl Round {
                     let _new = self.compared.insert(peer);
                     continue;
                 }
-                _ if self.compared.contains(&peer) => continue,
                 Some(Comparison::Unknown) => Missing::NotComparable,
                 None => Missing::NoDigests,
             };
@@ -431,8 +430,12 @@ impl Node {
     }
 
     /// After a comparison: store the differences it found in the app groups led here, note whom it
-    /// was made with, and bring root's log what it does not have.
-    pub(super) async fn tend_differences(&self, compared: &[Compared]) {
+    /// was made with, and bring root's log what it does not have. `only` those groups were compared.
+    pub(super) async fn tend_differences(
+        &self,
+        compared: &[Compared],
+        only: Option<&BTreeSet<GroupId>>,
+    ) {
         let me = self.config.node_id;
         let mut pairs: BTreeMap<GroupId, Vec<Sighting>> = BTreeMap::new();
         for c in compared {
@@ -453,13 +456,13 @@ impl Node {
         for (group, found) in self.widest_differences(pairs.keys().copied()).await {
             self.note(group, found, &pairs[&group]);
         }
-        self.note_rounds(compared);
+        self.note_rounds(compared, only);
         self.report_agreements(compared).await;
         self.report_differences().await;
     }
 
     /// Note whom each app group led here was compared with, once what that found is stored.
-    fn note_rounds(&self, compared: &[Compared]) {
+    fn note_rounds(&self, compared: &[Compared], only: Option<&BTreeSet<GroupId>>) {
         let me = self.config.node_id;
         let at = (now_ms(), self.feature_logged(Feature::ProvenHistory));
         let led: BTreeMap<GroupId, calimero_log::Status> = (self.app_groups().iter())
@@ -469,6 +472,9 @@ impl Node {
         let mut rounds = lock(&self.differences.rounds);
         rounds.retain(|group, _| led.contains_key(group));
         for (group, status) in led {
+            if only.is_some_and(|only| !only.contains(&group)) {
+                continue;
+            }
             let found = |peer| {
                 let with = |c: &&Compared| (c.group, c.peer) == (group, peer);
                 compared.iter().find(with).map(|c| c.outcome)
@@ -491,8 +497,8 @@ impl Node {
             .all(|v| *v == self.config.node_id || round.is_some_and(|r| r.compared.contains(v)))
     }
 
-    /// The app groups led here for which [`Self::difference_state`] is not known because a voter
-    /// was not compared yet.
+    /// The app groups led here of which the last comparison lacked a voter, also one compared earlier
+    /// in the term: until each agrees again, none of their uploaded backups is deleted.
     #[must_use]
     pub fn apps_not_compared(&self) -> Vec<NotCompared> {
         let rounds = lock(&self.differences.rounds);
@@ -549,7 +555,7 @@ impl Node {
     }
 
     /// `peer`'s answers to each of `bodies` on `path`; one it did not answer is left out.
-    async fn ask_each<B: Serialize>(
+    pub(super) async fn ask_each<B: Serialize>(
         &self,
         peer: NodeId,
         path: &str,
@@ -836,10 +842,9 @@ mod tests {
         assert_eq!(named.concat(), groups);
     }
 
-    /// A leader is done once it compared itself with each voter in its term, and until then says
-    /// who is missing, why and since when.
+    /// After each comparison a leader says which voter was missing, why and since when.
     #[test]
-    fn a_leader_waits_for_each_voter_once_in_its_term() {
+    fn a_leader_says_which_voter_its_last_comparison_lacked() {
         let agree = Some(Comparison::Agree { index: 1 });
         let mut round = Round::default();
         let mut tend = |term, voters: &[NodeId], found: &[Option<Comparison>], now, recorded| {
@@ -852,16 +857,17 @@ mod tests {
         let two = vec![(3, Missing::NotComparable)];
         assert_eq!(tend(1, &[2, 3], &[agree, unknown], 10, true), (two, 10));
         let gone = vec![(3, Missing::NoDigests)];
+        let both = vec![(2, Missing::NoDigests), (3, Missing::NoDigests)];
         assert_eq!(
             tend(1, &[2, 3], &[None, None], 20, true),
-            (gone.clone(), 10)
+            (both.clone(), 10),
+            "also one compared before"
         );
         assert_eq!(
-            tend(1, &[2], &[None], 30, true).0,
+            tend(1, &[2], &[agree], 30, true).0,
             vec![],
             "it was moved off"
         );
-        let both = vec![(2, Missing::NoDigests), (3, Missing::NoDigests)];
         assert_eq!(tend(2, &[2, 3], &[None, None], 40, true), (both, 40));
         assert_eq!(
             tend(3, &[2, 3], &[agree, None], 50, true),

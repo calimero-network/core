@@ -18,10 +18,13 @@ async fn status(ops: &Client) -> Value {
     ops.ops().status(None, None).await.map(wire).unwrap()
 }
 
-/// The newest backup of each control-plane group, by group id.
+/// The newest backup of each control-plane group that is backed up, by group id: of all but the
+/// session groups.
 async fn control_groups(ops: &Client) -> Vec<Value> {
     let page = ops.ops().groups(None, None).await.map(wire).unwrap();
-    page["items"].as_array().unwrap().clone()
+    let mut groups = page["items"].as_array().unwrap().clone();
+    groups.retain(|g| g["family"] != "session" || !g["backup"].is_null());
+    groups
 }
 
 /// The backup file at the highest log index in `subject`.
@@ -153,6 +156,11 @@ fn write_as_before(file: &Path, bytes: &[u8]) {
     opened.set_modified(before.modified().unwrap()).unwrap();
 }
 
+/// Holds the cluster at a version whose backup of the system group is a snapshot file.
+fn writes_snapshot_files(config: &mut calimero_node::Config) {
+    testing::advertise_cluster_version(&config.public_url, Some("1.0.18"));
+}
+
 /// An idle group's backup that no longer opens is written again, though its file has the size and
 /// time it was written with and the group has not moved.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -205,7 +213,7 @@ async fn a_backup_damaged_after_it_was_found_good_is_written_again() {
 /// So is one whose frames do not open, though it is the file its manifest names.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_backup_whose_frames_do_not_open_is_written_again() {
-    let c = Cluster::start_dense(1).await;
+    let c = Cluster::start_dense_with(1, writes_snapshot_files).await;
     let node = &c.nodes[0].as_ref().unwrap().node;
     let dir = node.config.backup_dir.clone().unwrap();
     let ops = c.client(0);
@@ -242,20 +250,32 @@ async fn a_survivor_s_backup_that_does_not_open_is_written_again() {
     let subject = node.config.backup_dir.clone().unwrap().join("system");
     let ops = c.client(2);
     ops.use_api_key("ops-secret").await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let tenant = backup::tenant_subject(&home_org(&alice).await);
+    harness::poll::eventually(
+        harness::poll::EVENTUALLY,
+        "it backs up the organization",
+        || async {
+            let report = node.backup_everything().await.unwrap();
+            (report.backed_up.contains(&tenant))
+                .then_some(())
+                .ok_or(report)
+        },
+    )
+    .await;
     back_up_until_idle(&node).await;
     c.crash(0).await;
     c.crash(1).await;
     back_up_until_idle(&node).await;
 
-    let session = backup::session_subject(0);
-    for subject in [subject.clone(), subject.with_file_name(&session)] {
+    for subject in [subject.clone(), subject.with_file_name(&tenant)] {
         let file = newest_file(&subject);
         damage(&file);
         let _above = without_manifest_above(&file);
     }
     let failed = ops.ops().backup(Some(true)).await.unwrap_err().to_string();
     assert!(
-        failed.contains(&format!("system, {session}")),
+        failed.contains(&format!("system, {tenant}")),
         "{failed}, though neither group moved"
     );
     assert_eq!(system_backup(&ops).await["reason"], "behind");
@@ -289,7 +309,26 @@ async fn a_backup_whose_manifest_never_opened_is_written_again() {
 /// One whose snapshot does not open either is told, and not written in every pass.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_backup_of_a_damaged_snapshot_is_written_once() {
+    let c = Cluster::start_dense_with(1, writes_snapshot_files).await;
+    let file = without_a_snapshot_that_opens(&c).await;
+    let stored = std::fs::metadata(&file).unwrap().modified().unwrap();
+    is_told_unreadable(&c).await;
+    let now = std::fs::metadata(&file).unwrap().modified().unwrap();
+    assert_eq!(now, stored, "written again");
+}
+
+/// A full copy of it is not written at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_full_copy_of_a_damaged_snapshot_is_written() {
     let c = Cluster::start_dense(1).await;
+    let file = without_a_snapshot_that_opens(&c).await;
+    is_told_unreadable(&c).await;
+    assert!(!file.exists());
+}
+
+/// Damages the system group's snapshots and removes its newest backup, and has a pass fail for it.
+/// Answers where that backup was.
+async fn without_a_snapshot_that_opens(c: &Cluster) -> PathBuf {
     let node = &c.nodes[0].as_ref().unwrap().node;
     let subject = node.config.backup_dir.clone().unwrap().join("system");
     let ops = c.client(0);
@@ -309,14 +348,18 @@ async fn a_backup_of_a_damaged_snapshot_is_written_once() {
     std::fs::remove_file(&file).unwrap();
     let failed = ops.ops().backup(Some(true)).await.unwrap_err();
     assert!(failed.to_string().contains("system"), "{failed}");
-    let stored = std::fs::metadata(&file).unwrap().modified().unwrap();
+    file
+}
+
+async fn is_told_unreadable(c: &Cluster) {
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
     for _ in 0..3 {
         let failed = node.backup_everything().await.unwrap_err().to_string();
         assert!(failed.contains("system"), "{failed}");
         assert_eq!(system_backup(&ops).await["reason"], "unreadable");
     }
-    let now = std::fs::metadata(&file).unwrap().modified().unwrap();
-    assert_eq!(now, stored, "written again");
 }
 
 /// `plant`s files beside the system group's own newest backup: passes say `unreadable`, and store
@@ -358,7 +401,7 @@ async fn is_not_written_again_for(
 /// one whose manifest says it was written last.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_idle_group_is_not_written_again_for_another_s_file() {
-    let c = Cluster::start_dense(3).await;
+    let c = Cluster::start_dense_with(3, writes_snapshot_files).await;
     let first = &c.nodes[0].as_ref().unwrap().node;
     let (leader, _addr) = first.system.leader().await.unwrap();
     let follower = usize::try_from(leader).unwrap() % 3;
@@ -479,12 +522,12 @@ async fn a_backup_of_a_group_no_leader_confirms_is_not_good() {
     for _ in 0..50 {
         let _report = node.backup_everything().await.unwrap();
         groups = control_groups(&ops).await;
-        if groups.len() > 5 && groups.iter().all(|g| g["backup"]["good"] == true) {
+        if groups.len() > 1 && groups.iter().all(|g| g["backup"]["good"] == true) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    assert!(groups.len() > 5, "{groups:?}");
+    assert!(groups.len() > 1, "{groups:?}");
     for g in &groups {
         assert_eq!(g["backup"]["good"], true, "{g}");
     }
@@ -528,7 +571,7 @@ async fn a_survivor_waits_once_for_every_silent_leader() {
     let started = Instant::now();
     let report = node.backup_everything().await.unwrap();
     let took = started.elapsed();
-    assert!(report.behind.len() > 7, "{report:?}");
+    assert!(report.behind.len() > 3, "{report:?}");
     assert!(took >= wait, "it waited for a leader: {took:?}");
     assert!(took < wait * 3, "one after another: {took:?}");
 }

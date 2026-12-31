@@ -271,11 +271,10 @@ async fn stale_offers(c: &Cluster) -> (Client, SoftAuthenticator, String, String
         (notes, "0.1.0", unit.clone()),
         (notes, "0.2.0", unit.clone()),
     ] {
-        let tag = format!("{p}{v}");
         let _ = alice
             .packages()
             .upload(
-                mpk_using(p, v, &variant(&kv_wasm(), &tag), &key, &[], uses),
+                mpk_using(p, v, &variant(&kv_wasm(), v), &key, &[], uses),
                 Some(&acme),
             )
             .await

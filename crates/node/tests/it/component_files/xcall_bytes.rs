@@ -870,7 +870,8 @@ async fn a_delivery_commits_only_where_its_bytes_are() {
     let raw = <[u8; 32]>::try_from(hex::decode(&w.id).unwrap()).unwrap();
     let mark = w.record(0, &w.sender, &w.id).unwrap().mark(&raw).unwrap();
     let hash = &mark.segments[0];
-    let bytes = w.node(0).engine.get_segment(hash).unwrap().unwrap();
+    let held = (0..3).find_map(|i| w.node(i).engine.get_segment(hash).unwrap());
+    let bytes = held.expect("a node that holds the segment");
     let drop_everywhere = || w.c.forget_segments(std::slice::from_ref(hash));
     let deliver = || w.try_deliver(&w.id, vec![w.sender.clone()], 1);
     drop_everywhere();
@@ -882,6 +883,7 @@ async fn a_delivery_commits_only_where_its_bytes_are() {
     );
     assert!((0..3).all(|i| !w.holds(i, &w.peer, &w.id)));
 
+    w.c.keep_segments();
     let other = w.node((leader + 1) % 3);
     other.engine.put_segment(hash, &bytes).unwrap();
     let _ok = deliver().await.unwrap();
@@ -1067,8 +1069,8 @@ async fn refs_a_receiver_held_before_it_declared_egress_do_not_leave_until_their
     assert_eq!(w.stream_by(&w.carol, &peer, &id).await.unwrap(), w.bytes);
 }
 
-/// A member on the receiver's own page streams the receiver's own files with no declaration
-/// check, but a received ref still needs egress open, switch included, at the app it came from;
+/// A member on the receiver's own page, or with a key held to its package, streams the
+/// receiver's own files with no declaration check, but a received ref still needs egress open, switch included, at the app it came from;
 /// off the page a member skips origins.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_member_on_the_receivers_own_page_streams_a_received_ref_only_once_its_origin_is_open() {
@@ -1091,21 +1093,27 @@ async fn a_member_on_the_receivers_own_page_streams_a_received_ref_only_once_its
     )
     .await;
     let _s = dave.sign_in(&mut dave_pk).await;
+    let scope = json!({ "package": PEER_PACKAGE });
+    let key = common::with_key(w.c.client(0), &dave, &mut dave_pk, scope).await;
     let page = on_page_of(&w.c, 0, &dave_pk, PEER_PACKAGE).await;
-    assert_eq!(
-        w.stream_by(&page, &peer, &own).await.unwrap(),
-        own_bytes,
-        "the receiver's own file, every switch off"
-    );
-    let e = w.stream_by(&page, &peer, &id).await.unwrap_err();
-    assert_eq!(e.code(), Some("NOT_FOUND"), "the origin's switch off: {e}");
+    for held in [&page, &key] {
+        assert_eq!(
+            w.stream_by(held, &peer, &own).await.unwrap(),
+            own_bytes,
+            "the receiver's own file, every switch off"
+        );
+        let e = w.stream_by(held, &peer, &id).await.unwrap_err();
+        assert_eq!(e.code(), Some("NOT_FOUND"), "the origin's switch off: {e}");
+    }
     assert_eq!(
         w.stream_by(&dave, &peer, &id).await.unwrap(),
         w.bytes,
         "off the page"
     );
     w.egress(&sender, true).await;
-    assert_eq!(w.stream_by(&page, &peer, &id).await.unwrap(), w.bytes);
+    for held in [&page, &key] {
+        assert_eq!(w.stream_by(held, &peer, &id).await.unwrap(), w.bytes);
+    }
 }
 
 /// An action a member on the receiver's own page starts is bound by the origins of a received

@@ -27,7 +27,8 @@ class AppsReport:
 
         Attributes:
             scope (Union['AppScopeType0', 'AppScopeType1']): The scope whose approvals cover an app: its organization.
-                `account` is only `GET /auth/apps`' own scope: the apps the account owns, wherever they are.
+                `account` is only `GET /auth/apps`' own scope: the apps the account owns, wherever they are. `joint` is only in
+                `GET /ops/apps`: `true` where a joint account owns the organization, whose apps the operator restores none of.
             governance (Governance): Who decides what on this cluster: release approvals, app upgrades and outbound
                 approvals (`owner`: each app's owner; `operator`: the operator), and, left out at their defaults, `deployments`
                 (`open`), `deployers` (`operator`) and `signUp` (`open`).

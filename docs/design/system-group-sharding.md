@@ -1011,8 +1011,8 @@ governance commands — route, bake, route readers; (5) the two-phase `MoveApp`;
 (7) `Accounts`, as session groups keyed by session id rather than by
 organization context ("Session groups by session id" below); then S8 (the
 gate and the single-group path removed, the hard cutover declared); then S7
-(each tenant and session group backed up beside root, a cluster founded again
-keeping its sessions, invites and used proofs); last, store format 3, so a node
+(each tenant group backed up beside root, a cluster founded again
+keeping its invites and used proofs); last, store format 3, so a node
 refuses an earlier release's data rather than serving it stranded.
 
 ### Measured with the cutover on, after the sweep fixes
@@ -1386,14 +1386,17 @@ with `--urls`.
 
 ## S7 under the mirror design: snapshots, backup, recovery
 
-**As shipped (1.0.0-rc.40).** The system backup is root's snapshot, and each
-session group is backed up beside it (`backup::session_subject`, `session-<k>`).
-A cluster founded again (`Node::refound`) folds the session groups' sessions into
-root's state (`system::fold_sessions`), and `system::refound` forgets which
+**As shipped (1.0.0-rc.40; sessions left out from 1.0.0-rc.50 on).** The system
+backup is root's state. The session groups are not backed up, and a cluster
+founded again (`Node::refound`) starts with no session: `system::refound` drops
+those root holds, and forgets which
 groups the old fleet formed (`formed_groups`), so the new fleet forms its tenant
 and session groups afresh and seeds each tenant from root's mirror. The recovery
-disk's system file holds root's state with the sessions folded in
-(`Node::sys_with_sessions`). A session root holds but its group does not moves
+disk's system file holds root's state without the sessions
+(`Node::sys_without_sessions`). Releases before 1.0.0-rc.50 backed each session
+group up (`backup::session_subject`, `session-<k>`) and folded the sessions into
+root's state when they founded a cluster again. In such a cluster, a session root
+holds but its group does not moves
 into its group on its first refresh (`MoveSession`); one root holds revoked stays
 refused, and the gate checks root's revocations as well as the group's. A
 refresh token exchanged before the backup and presented again afterwards ends
@@ -1422,9 +1425,9 @@ sent again because its answer was lost is refused as made already
 (`REFRESH_EXCHANGED`), and the refresh goes on with the token it made. A node that
 cannot catch up asks the log, and answers `503` where the log does not decide. Each tenant group is backed up
 too (`backup::tenant_subject`); the founder puts back what root's mirror does
-not hold, the organization's pending invites and used proofs, before the tenant
-is seeded (`RestoreTenant`). Regressions:
-`restore::a_cluster_founded_again_keeps_invites_and_ends_a_reused_session`,
+not hold: the organization's metadata, in the state it seeds the tenant from, and its
+pending invites and used proofs before the tenant is seeded (`RestoreTenant`). Regressions:
+`restore::a_cluster_founded_again_keeps_invites_and_ends_every_session`,
 `restore::an_organization_takes_changes_once_its_state_is_back`.
 
 The `Apps` flip changes what S7 needs. **No snapshot format change**: a tenant

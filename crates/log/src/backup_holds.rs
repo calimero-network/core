@@ -1,20 +1,22 @@
 //! The log this node keeps for a backup that reads it ([`crate::Engine::hold_log`]): from which
 //! entry on, per group, and when the node lets go of it. In memory only.
+//!
+//! Spec: [State, restarts and snapshots](https://calimero-network.github.io/core/protocol/replication/#state-restarts-and-snapshots)
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::cut::{Hold, Reason};
 use crate::types::{GroupId, StorageError};
 
-/// The log kept for a backup in one group, unless its followers may have more.
-const GROUP_MOST: u64 = 256 << 20;
-/// The log kept for backups alone in all groups together, or a [`NODE_DISK_PARTS`]th of the disk
-/// if that is less.
-const NODE_MOST: u64 = 4 << 30;
+/// The log kept for a backup in one group, unless its followers may have more, until the node says.
+pub const GROUP_MOST: u64 = 256 << 20;
+/// The log kept for backups alone in all groups together, or `1 / NODE_DISK_PARTS` of the disk
+/// if that is less, until the node says.
+pub const NODE_MOST: u64 = 4 << 30;
 const NODE_DISK_PARTS: u64 = 20;
 /// Percent of the disk free: under the first nothing is kept, from the second on it is again.
 const FREE_LOW: u64 = 15;
@@ -56,9 +58,9 @@ fn low(was: bool, disk: Option<Space>) -> bool {
     })
 }
 
-/// What all groups may keep for backups.
-pub(crate) fn node_most(disk: Option<Space>) -> u64 {
-    disk.map_or(NODE_MOST, |d| NODE_MOST.min(d.total / NODE_DISK_PARTS))
+/// What all groups may keep for backups, of `most`.
+fn node_most(most: u64, disk: Option<Space>) -> u64 {
+    disk.map_or(most, |d| most.min(d.total / NODE_DISK_PARTS))
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -68,14 +70,45 @@ struct Held {
     bytes: u64,
     let_go: bool,
     counting: bool,
+    /// Whether its reader was told that the log fills up, once for one place of the hold.
+    told: bool,
+    /// Told, and not taken yet ([`BackupHolds::take_filling`]).
+    fills: bool,
+    /// A cut went past it.
+    broken: bool,
 }
 
-#[derive(Default)]
 pub(crate) struct BackupHolds {
     groups: Mutex<HashMap<GroupId, Held>>,
     disk_low: AtomicBool,
     /// Held by the one count that runs ([`BackupHolds::count`]).
     turn: tokio::sync::Mutex<()>,
+    filling: Arc<tokio::sync::Notify>,
+    /// What one group may keep, and all together ([`BackupHolds::allow`]).
+    group_most: AtomicU64,
+    all_most: AtomicU64,
+    /// What a test allows instead.
+    #[cfg(feature = "testing")]
+    test_group_most: std::sync::OnceLock<u64>,
+    #[cfg(feature = "testing")]
+    test_all_most: std::sync::OnceLock<u64>,
+}
+
+impl Default for BackupHolds {
+    fn default() -> Self {
+        Self {
+            groups: Mutex::default(),
+            disk_low: AtomicBool::default(),
+            turn: tokio::sync::Mutex::default(),
+            filling: Arc::default(),
+            group_most: AtomicU64::new(GROUP_MOST),
+            all_most: AtomicU64::new(NODE_MOST),
+            #[cfg(feature = "testing")]
+            test_group_most: std::sync::OnceLock::new(),
+            #[cfg(feature = "testing")]
+            test_all_most: std::sync::OnceLock::new(),
+        }
+    }
 }
 
 impl BackupHolds {
@@ -86,7 +119,91 @@ impl BackupHolds {
     pub(crate) fn set(&self, group: GroupId, after: u64) {
         let mut groups = self.groups();
         // One let go stays so: a reader moves its hold faster than the cut check runs.
-        groups.entry(group).or_default().after = after;
+        let held = groups.entry(group).or_default();
+        if held.after != after {
+            held.after = after;
+            (held.told, held.fills, held.broken) = (false, false, false);
+        }
+    }
+
+    fn group_most(&self) -> u64 {
+        #[cfg(feature = "testing")]
+        if let Some(most) = self.test_group_most.get() {
+            return *most;
+        }
+        self.group_most.load(Ordering::Relaxed)
+    }
+
+    /// From the next cut check on one group keeps at most `group` bytes, and all together `all`.
+    pub(crate) fn allow(&self, group: u64, all: u64) {
+        self.group_most.store(group, Ordering::Relaxed);
+        self.all_most.store(all, Ordering::Relaxed);
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn allowed(&self) -> (u64, u64) {
+        let [group, all] = [&self.group_most, &self.all_most].map(|n| n.load(Ordering::Relaxed));
+        (group, all)
+    }
+
+    /// [`Self::limit`] by what all groups may keep on a node with that `disk`.
+    pub(crate) fn limit_on(&self, disk: Option<Space>) {
+        self.limit(node_most(self.all_most.load(Ordering::Relaxed), disk));
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn keep_at_most(&self, bytes: u64) {
+        let _first = self.test_group_most.set(bytes);
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn keep_all_at_most(&self, bytes: u64) {
+        let _first = self.test_all_most.set(bytes);
+    }
+
+    /// `bytes` of `group`'s log lie after `hold`: past half of what it may keep, the reader is told.
+    pub(crate) fn grew(&self, group: GroupId, hold: Hold, bytes: u64) {
+        if hold.most == 0 || bytes <= hold.most / 2 {
+            return;
+        }
+        let mut groups = self.groups();
+        if let Some(held) =
+            (groups.get_mut(&group)).filter(|held| held.after == hold.after && !held.told)
+        {
+            (held.told, held.fills) = (true, true);
+            self.filling.notify_one();
+        }
+    }
+
+    pub(crate) fn filling(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.filling)
+    }
+
+    pub(crate) fn take_filling(&self) -> Vec<GroupId> {
+        let mut groups = self.groups();
+        let filling = groups
+            .iter_mut()
+            .filter_map(|(group, held)| std::mem::take(&mut held.fills).then_some(*group));
+        filling.collect()
+    }
+
+    pub(crate) fn broke(&self, group: GroupId, hold: Hold) {
+        if let Some(held) = self.groups().get_mut(&group) {
+            held.broken |= held.after == hold.after;
+        }
+    }
+
+    pub(crate) fn is_broken(&self, group: GroupId) -> bool {
+        self.groups().get(&group).is_some_and(|held| held.broken)
+    }
+
+    /// [`Self::set`], also of one that was let go or broken, with no moment between without it.
+    pub(crate) fn set_anew(&self, group: GroupId, after: u64) {
+        let held = Held {
+            after,
+            ..Held::default()
+        };
+        let _before = self.groups().insert(group, held);
     }
 
     pub(crate) fn release(&self, group: GroupId) {
@@ -105,7 +222,11 @@ impl BackupHolds {
         Some(Hold {
             after: held.after,
             fixed: false,
-            most: if off { 0 } else { followers.max(GROUP_MOST) },
+            most: if off {
+                0
+            } else {
+                followers.max(self.group_most())
+            },
             reason: Reason::Backup,
         })
     }
@@ -171,6 +292,8 @@ impl BackupHolds {
     /// Let go of the largest until all groups together keep under three quarters of `most`, once
     /// they keep more than it.
     pub(crate) fn limit(&self, most: u64) {
+        #[cfg(feature = "testing")]
+        let most = self.test_all_most.get().copied().unwrap_or(most);
         let mut groups = self.groups();
         let mut sum = groups.values().map(|h| h.bytes).sum::<u64>();
         if sum <= most {
@@ -210,9 +333,35 @@ mod tests {
     #[test]
     fn all_groups_keep_4_gib_or_a_twentieth_of_the_disk() {
         let disk = |total| Some(Space { free: 0, total });
-        assert_eq!(node_most(None), 4 * GIB);
-        assert_eq!(node_most(disk(1000 * GIB)), 4 * GIB);
-        assert_eq!(node_most(disk(40 * GIB)), 2 * GIB);
+        assert_eq!(node_most(NODE_MOST, None), 4 * GIB);
+        assert_eq!(node_most(NODE_MOST, disk(1000 * GIB)), 4 * GIB);
+        assert_eq!(node_most(NODE_MOST, disk(40 * GIB)), 2 * GIB);
+        assert_eq!(node_most(64 * GIB, disk(1000 * GIB)), 50 * GIB);
+    }
+
+    #[test]
+    fn what_may_be_kept_changes_while_logs_are_held() {
+        let holds = BackupHolds::default();
+        for group in [1, 2] {
+            holds.set(group, 7);
+            holds.note(group, GIB);
+        }
+        assert_eq!(most(&holds, 1), GROUP_MOST);
+        holds.allow(2 * GIB, 2 * GIB);
+        assert_eq!(most(&holds, 1), 2 * GIB);
+        holds.limit_on(None);
+        assert_eq!([1, 2].map(|g| most(&holds, g) > 0), [true, true]);
+        holds.allow(64 << 20, 2 * GIB - 1);
+        assert_eq!(most(&holds, 1), 64 << 20);
+        holds.limit_on(None);
+        assert_eq!(
+            [1, 2]
+                .map(|g| most(&holds, g) > 0)
+                .iter()
+                .filter(|on| **on)
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -230,9 +379,8 @@ mod tests {
         assert_eq!([1, 2, 3].map(|g| most(&holds, g) > 0), [true, false, true]);
         holds.set(2, 9);
         assert_eq!(most(&holds, 2), 0, "moved, it is still let go");
-        holds.release(2);
-        holds.set(2, 9);
-        assert!(most(&holds, 2) > 0, "released and set again");
+        holds.set_anew(2, 9);
+        assert!(most(&holds, 2) > 0, "kept again");
         holds.set(2, 3);
         assert_eq!(holds.of(2, 0).unwrap().after, 3, "moved backwards");
         // Exactly three quarters are too many still.
@@ -249,6 +397,48 @@ mod tests {
         holds.set(1, 7);
         assert_eq!(most(&holds, 1), 256 << 20);
         assert_eq!(holds.of(1, 512 << 20).unwrap().most, 512 << 20);
+    }
+
+    #[tokio::test]
+    async fn a_reader_is_told_once_that_the_log_it_keeps_fills_up() {
+        let holds = BackupHolds::default();
+        let grew = |bytes| holds.grew(1, holds.of(1, 0).unwrap(), bytes);
+        let told = || async {
+            let within = Duration::from_millis(20);
+            (tokio::time::timeout(within, holds.filling().notified()).await).is_ok()
+        };
+        holds.set(1, 7);
+        grew(GROUP_MOST / 2);
+        assert!(!told().await, "half is not over it");
+        grew(GROUP_MOST / 2 + 1);
+        assert!(told().await);
+        assert_eq!(holds.take_filling(), [1]);
+        // It is being read: not again, however much comes.
+        grew(GROUP_MOST);
+        holds.set(1, 7);
+        grew(GROUP_MOST);
+        assert!(!told().await);
+        assert!(holds.take_filling().is_empty());
+        holds.set(1, 9);
+        grew(GROUP_MOST);
+        let judged = holds.of(1, 0).unwrap();
+        holds.broke(1, judged);
+        assert!(holds.is_broken(1));
+        holds.set(1, 11);
+        assert!(
+            !holds.is_broken(1) && holds.take_filling().is_empty(),
+            "moved since"
+        );
+        // What was found of the place before says nothing of this one.
+        holds.broke(1, judged);
+        holds.grew(1, judged, GROUP_MOST);
+        assert!(!holds.is_broken(1) && holds.take_filling().is_empty());
+        // One that was let go keeps nothing that could fill up.
+        holds.limit(0);
+        holds.note(1, 5);
+        holds.limit(1);
+        grew(GROUP_MOST);
+        assert!(holds.take_filling().is_empty());
     }
 
     /// What the last checks kept is over any disk's limit here.

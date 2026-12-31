@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// The accounts `cl` sees present in `app`.
+async fn accounts_present(cl: &Client, app: &str) -> std::collections::BTreeSet<String> {
+    let got = cl.apps().presence_get(app).await.map(wire).unwrap();
+    let present = got["present"].as_array().unwrap();
+    let account = |p: &Value| p["account"].as_str().unwrap().to_owned();
+    present.iter().map(account).collect()
+}
+
 /// Ephemeral presence: members on different nodes see each other, live;
 /// the newest seq wins and a retract shows them leaving; a heartbeat keeps an
 /// entry alive on every node and silence expires it everywhere. Nothing of it
@@ -82,38 +90,48 @@ async fn presence_reaches_every_node_and_expires() {
     );
 
     // Heartbeats keep an entry alive past the TTL on every node; silence ends it.
-    let _ = alice
-        .apps()
-        .presence_publish(&app, 3, Some(Some(hex::encode(b"here")).as_deref()), None)
-        .await
-        .map(wire)
-        .unwrap();
-    for _ in 0..4 {
-        tokio::time::sleep(Duration::from_secs(2)).await;
+    let bob_id = account_id(&bob).await;
+    for (who, seq) in [(&alice, 3), (&bob, 1)] {
+        let _ = who
+            .apps()
+            .presence_publish(&app, seq, Some(Some(hex::encode(b"here")).as_deref()), None)
+            .await
+            .unwrap();
+    }
+    let both = [alice_id.clone(), bob_id].into();
+    harness::poll::eventually(
+        harness::poll::EVENTUALLY,
+        "every node sees both",
+        || async {
+            for cl in [&alice, &bob, &carol] {
+                let now = accounts_present(cl, &app).await;
+                if now != both {
+                    return Err(now);
+                }
+            }
+            Ok(())
+        },
+    )
+    .await;
+    let silent = Duration::from_millis(calimero_node::presence::PRESENCE_TTL_MS + 1_500);
+    let until = tokio::time::Instant::now() + silent;
+    while tokio::time::Instant::now() < until {
         let _ = alice
             .apps()
             .presence_publish(&app, 3, Some(Some(hex::encode(b"here")).as_deref()), None)
             .await
             .unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        for cl in [&alice, &bob, &carol] {
+            let now = accounts_present(cl, &app).await;
+            assert!(now.contains(&alice_id), "kept alive by heartbeats: {now:?}");
+        }
     }
-    for cl in [&bob, &carol] {
-        assert_eq!(
-            cl.apps().presence_get(&app).await.map(wire).unwrap()["present"]
-                .as_array()
-                .unwrap()
-                .len(),
-            1,
-            "kept alive by heartbeats"
-        );
-    }
-    tokio::time::sleep(Duration::from_millis(
-        calimero_node::presence::PRESENCE_TTL_MS + 1_500,
-    ))
-    .await;
     for cl in [&alice, &bob, &carol] {
         assert_eq!(
-            cl.apps().presence_get(&app).await.map(wire).unwrap()["present"],
-            json!([])
+            accounts_present(cl, &app).await,
+            [alice_id.clone()].into(),
+            "alice's heartbeats keep one entry, bob's silence ended the other"
         );
     }
 }

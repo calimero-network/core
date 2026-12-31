@@ -56,6 +56,7 @@ use serde_json::{json, Value};
 use tracing::debug;
 
 use self::files::{blobs_of, stored_of_blobs, Blob, NodeFiles, PendingBytes, Stored};
+use super::engines::Flight;
 use super::{has_copy, status_of, CallRequest, Node, ViewAnswer, ViewRequest};
 use crate::api::{Reach, FEATURE_NOT_ACTIVE};
 use crate::app::{AppMachine, Status};
@@ -1476,20 +1477,42 @@ impl Node {
     /// the engine refuses is `422 BAD_BUNDLE`; a bundle not reachable yet is `503`.
     /// Single-flight per bundle (`Engines::prepared_or`).
     pub async fn prepared_for(&self, bundle: &str) -> Result<Prepared, ApiError> {
-        (self.engines)
-            .prepared_or(bundle, || self.prepare_now(bundle))
-            .await
+        self.prepared(bundle, true).await
+    }
+
+    /// [`Self::prepared_for`], for work no request waits for: it compiles behind the requests.
+    async fn prepared_behind(&self, bundle: &str) -> Result<Prepared, ApiError> {
+        self.prepared(bundle, false).await
+    }
+
+    /// In a task of its own: a request that goes away leaves its compile to the next one.
+    async fn prepared(&self, bundle: &str, asked: bool) -> Result<Prepared, ApiError> {
+        if let Some(prepared) = self.engines.cached(bundle) {
+            return Ok(prepared);
+        }
+        let stopping = || ApiError::unavailable("this node is stopping");
+        let (me, bundle) = (self.shared().ok_or_else(stopping)?, bundle.to_owned());
+        let (tell, told) = tokio::sync::oneshot::channel();
+        self.spawn_until_stopped(async move {
+            let prepare = |behind| me.prepare_now(&bundle, behind);
+            let _left = tell.send(me.engines.prepared_or(&bundle, asked, prepare).await);
+        });
+        told.await.map_err(|_| stopping())?
     }
 
     /// Prepares `bundle` and keeps the result ([`Self::prepared_for`]).
-    async fn prepare_now(&self, bundle: &str) -> Result<Prepared, ApiError> {
+    async fn prepare_now(
+        &self,
+        bundle: &str,
+        behind: Option<Arc<Flight>>,
+    ) -> Result<Prepared, ApiError> {
         #[cfg(feature = "testing")]
         if let Some(delay) = crate::testing::prepare_delay(&self.config.public_url) {
             tokio::time::sleep(delay).await;
         }
         let component = self.bundle_wasm(bundle).await?;
         self.usage.learn(bundle, &component);
-        let prepared = self.prepare_bytes(bundle, component).await?;
+        let prepared = (self.engines.prepare(bundle, component, behind.as_deref())).await?;
         // Components no app uses any more (an upgrade's old bundle, a deleted app)
         // are dropped as a new one comes in, so `prepared` stays bounded by the live
         // apps. Dropping one only costs a prepare from the disk cache if it returns.
@@ -1558,7 +1581,7 @@ impl Node {
         let app = app.clone();
         self.spawn_until_stopped(async move {
             let bundle = me.running_bundle(&app);
-            if let Err(e) = me.prepared_for(&bundle).await {
+            if let Err(e) = me.prepared_behind(&bundle).await {
                 debug!(app = %app.app_id, error = %e.message, "named target not prepared ahead");
             }
         });
@@ -1571,7 +1594,7 @@ impl Node {
         hash: &str,
         component: Vec<u8>,
     ) -> Result<Prepared, ApiError> {
-        self.engines.prepare(hash, component).await
+        self.engines.prepare(hash, component, None).await
     }
 
     /// The bundles some app uses: the directory's records and what the app groups
@@ -1660,6 +1683,7 @@ impl Node {
                 timeout: CALL_FETCH_TIMEOUT,
                 deadline,
                 ahead: extras.ahead.clone(),
+                cut: Arc::default(),
             })
         });
         // Whom this run serves, for the apps it calls (each call runs as them only with
@@ -1682,6 +1706,7 @@ impl Node {
                 deadline,
                 ahead: extras.ahead.clone(),
                 of_action: false,
+                cut: Arc::default(),
             }) as Arc<dyn calimero_app_host::XcallHost>)
         });
         let this = self.this.lock().map(|w| w.clone()).unwrap_or_default();
@@ -2304,7 +2329,7 @@ impl Node {
         }) else {
             return;
         };
-        let Ok(prepared) = self.prepared_for(&bundle).await else {
+        let Ok(prepared) = self.prepared_behind(&bundle).await else {
             return;
         };
         self.deliver_xcalls(g, &app_id, &prepared).await;
@@ -4332,6 +4357,8 @@ impl Node {
         };
         // The action's wall clock, which its host calls keep too (`HostCore::with_deadline`).
         let deadline = Instant::now() + budget.wall_clock;
+        let cut = Arc::<AtomicBool>::default();
+        let _cut_with_this = CutOnDrop(Arc::clone(&cut));
         let runner = Arc::new(NodeAction {
             node: Arc::clone(self),
             app_id: app_id.to_owned(),
@@ -4339,6 +4366,7 @@ impl Node {
             key: record.id.clone(),
             handle: tokio::runtime::Handle::current(),
             deadline,
+            cut: Arc::clone(&cut),
         });
         let xcalls = Arc::new(NodeXcall {
             node: Arc::clone(self),
@@ -4352,6 +4380,7 @@ impl Node {
             deadline,
             ahead: None,
             of_action: true,
+            cut: Arc::clone(&cut),
         });
         let meter = self.meter(app_id, &prepared.hash);
         // What the action reports counts toward the operator's limited secrets its requests
@@ -4385,6 +4414,7 @@ impl Node {
             timeout: budget.wall_clock,
             deadline,
             ahead: None,
+            cut: Arc::clone(&cut),
         });
         let invocation = Invocation {
             kind: InvocationKind::Action,
@@ -4412,15 +4442,17 @@ impl Node {
                 ) {
                     Ok(host) => {
                         let host = host.with_units(units);
-                        let out = wasm.invoke(
+                        let out = wasm.invoke_cancellable(
                             &prepared,
                             host.with_deadline(deadline)
+                                .with_cut(Arc::clone(&cut))
                                 .with_mac_key(crate::backup::app_mac_key(&cluster_key, &app))
                                 .with_action(runner)
                                 .with_http(http)
                                 .with_xcall_host(xcalls)
                                 .with_logs(keep_logs),
                             budget,
+                            cut,
                         );
                         print_app_logs(&app, InvocationKind::Action, &method, &out.logs);
                         Outcome::from_host(out)
@@ -5055,6 +5087,40 @@ struct NodeAction {
     handle: tokio::runtime::Handle,
     /// When the action's wall clock ends: no view or call is waited for past it.
     deadline: Instant,
+    /// Set once the node stops: nothing is waited for any more.
+    cut: Arc<AtomicBool>,
+}
+
+/// How often a run's wait for an answer looks whether the run was cut.
+const CUT_LOOK_EVERY: Duration = Duration::from_millis(50);
+
+/// What `rx` answers by `deadline`; `Disconnected` once `cut` is set, as when its sender is gone.
+fn answer_by<T>(
+    rx: &std::sync::mpsc::Receiver<T>,
+    deadline: Instant,
+    cut: &AtomicBool,
+) -> Result<T, std::sync::mpsc::RecvTimeoutError> {
+    use std::sync::mpsc::RecvTimeoutError::{Disconnected, Timeout};
+    loop {
+        if cut.load(Ordering::Acquire) {
+            return Err(Disconnected);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left.min(CUT_LOOK_EVERY)) {
+            Err(Timeout) if left > CUT_LOOK_EVERY => {}
+            answer => return answer,
+        }
+    }
+}
+
+/// Sets its flag as it drops: an action's attempt that is dropped, as the node stops, logs no end,
+/// so its run is cut rather than left to hold the node.
+struct CutOnDrop(Arc<AtomicBool>);
+
+impl Drop for CutOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
 }
 
 impl NodeAction {
@@ -5068,8 +5134,7 @@ impl NodeAction {
         drop(self.handle.spawn(async move {
             let _sent = tx.send(fut.await);
         }));
-        rx.recv_timeout(self.deadline.saturating_duration_since(Instant::now()))
-            .ok()
+        answer_by(&rx, self.deadline, &self.cut).ok()
     }
 }
 
@@ -5439,7 +5504,7 @@ fn declared_in(
 }
 
 /// Whether the person `person` names may be served at `target`'s `method` through a
-/// delegation: an account always; an API key only within its own scope (its apps, its
+/// delegation: an account always; an API key only within its own scope (its apps or package, its
 /// methods, and no write from a read-only key), as `api::gate` holds a direct request, so
 /// a delegation never widens what the key reaches. A key no longer on record reaches
 /// nothing.
@@ -5459,7 +5524,10 @@ fn key_reaches(
         .find(|k| &k.key_id == key && &k.account == account)
         .is_some_and(|k| {
             k.expires_at > crate::types::now_secs()
-                && crate::api::key_scoped_to(k, target)
+                && s.apps
+                    .records
+                    .get(target)
+                    .is_some_and(|app| s.key_admits(k, app))
                 && k.calls(method)
                 && !(write && k.read_only)
         })
@@ -5553,6 +5621,8 @@ struct TimedHttp {
     deadline: Instant,
     /// A run built ahead of the log ([`RunExtras::ahead`]): a send sets it and fails.
     ahead: Option<Arc<AtomicBool>>,
+    /// As [`NodeAction::cut`]; never set for a run of the log or a view.
+    cut: Arc<AtomicBool>,
 }
 
 /// Why a run built ahead of the log reaches no other app and sends no request: it is built
@@ -5577,7 +5647,7 @@ impl calimero_app_host::HttpHost for TimedHttp {
             })
             .map_err(|e| e.to_string())?;
         let wait = (self.timeout).min(self.deadline.saturating_duration_since(Instant::now()));
-        rx.recv_timeout(wait)
+        answer_by(&rx, Instant::now() + wait, &self.cut)
             .unwrap_or_else(|_| Err(format!("no response within {wait:?}")))
     }
 }
@@ -5614,6 +5684,8 @@ struct NodeXcall {
     ahead: Option<Arc<AtomicBool>>,
     /// The run is an action, which may last hours.
     of_action: bool,
+    /// As [`TimedHttp::cut`].
+    cut: Arc<AtomicBool>,
 }
 
 /// A pending action a worker may take now (`Node::due_actions`).
@@ -5771,8 +5843,7 @@ impl NodeXcall {
         waiting
             .into_iter()
             .map(|rx| {
-                let left = deadline.saturating_duration_since(Instant::now());
-                rx?.recv_timeout(left).unwrap_or_else(|e| match e {
+                answer_by(&rx?, deadline, &self.cut).unwrap_or_else(|e| match e {
                     std::sync::mpsc::RecvTimeoutError::Timeout => {
                         Err(xcall_failure("the xcall timed out"))
                     }

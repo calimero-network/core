@@ -22,7 +22,12 @@ class Quotas:
     `maxClientConnectionsPerNode` (1 to 12288) and `maxReservedConnectionsPerNode` (1024 to 8192, for the cluster's
     nodes and the operator) are the connections a node takes, each at most a quarter of the files the node may open; a
     change applies to the next connection, and a lower one closes only connections that have not asked for anything yet
-    (in the reserve: whose caller has not proven to be a node or the operator), with the same `409`.
+    (in the reserve: whose caller has not proven to be a node or the operator), with the same `409`. `backupKeptDays`
+    and `deletedAppBackupKeptDays` (7 to 30: how long a node keeps every backup it wrote, and those of a deleted app),
+    `restoreFilesKeptHours` (24 to 168: files brought back for a restore, and states built for one),
+    `maxRestoreBuildHours` (1 to 24), and `backupLogBytesPerApp` (64 MiB to 4 GiB) and `backupLogBytesPerNode` (1 GiB to
+    64 GiB, no less than one app's) are the backup limits: a change applies at a node's next look, build or backup pass,
+    and a shorter time lets go of what is older then; with the same `409`.
 
         Attributes:
             max_apps_per_account (int):
@@ -48,6 +53,12 @@ class Quotas:
             max_ref_export_streams_per_node (int):
             max_client_connections_per_node (int):
             max_reserved_connections_per_node (int):
+            backup_kept_days (int):
+            deleted_app_backup_kept_days (int):
+            restore_files_kept_hours (int):
+            max_restore_build_hours (int):
+            backup_log_bytes_per_app (int):
+            backup_log_bytes_per_node (int):
     """
 
     max_apps_per_account: int
@@ -73,6 +84,12 @@ class Quotas:
     max_ref_export_streams_per_node: int
     max_client_connections_per_node: int
     max_reserved_connections_per_node: int
+    backup_kept_days: int
+    deleted_app_backup_kept_days: int
+    restore_files_kept_hours: int
+    max_restore_build_hours: int
+    backup_log_bytes_per_app: int
+    backup_log_bytes_per_node: int
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -122,6 +139,18 @@ class Quotas:
 
         max_reserved_connections_per_node = self.max_reserved_connections_per_node
 
+        backup_kept_days = self.backup_kept_days
+
+        deleted_app_backup_kept_days = self.deleted_app_backup_kept_days
+
+        restore_files_kept_hours = self.restore_files_kept_hours
+
+        max_restore_build_hours = self.max_restore_build_hours
+
+        backup_log_bytes_per_app = self.backup_log_bytes_per_app
+
+        backup_log_bytes_per_node = self.backup_log_bytes_per_node
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -149,6 +178,12 @@ class Quotas:
                 "maxRefExportStreamsPerNode": max_ref_export_streams_per_node,
                 "maxClientConnectionsPerNode": max_client_connections_per_node,
                 "maxReservedConnectionsPerNode": max_reserved_connections_per_node,
+                "backupKeptDays": backup_kept_days,
+                "deletedAppBackupKeptDays": deleted_app_backup_kept_days,
+                "restoreFilesKeptHours": restore_files_kept_hours,
+                "maxRestoreBuildHours": max_restore_build_hours,
+                "backupLogBytesPerApp": backup_log_bytes_per_app,
+                "backupLogBytesPerNode": backup_log_bytes_per_node,
             }
         )
 
@@ -203,6 +238,18 @@ class Quotas:
 
         max_reserved_connections_per_node = d.pop("maxReservedConnectionsPerNode")
 
+        backup_kept_days = d.pop("backupKeptDays")
+
+        deleted_app_backup_kept_days = d.pop("deletedAppBackupKeptDays")
+
+        restore_files_kept_hours = d.pop("restoreFilesKeptHours")
+
+        max_restore_build_hours = d.pop("maxRestoreBuildHours")
+
+        backup_log_bytes_per_app = d.pop("backupLogBytesPerApp")
+
+        backup_log_bytes_per_node = d.pop("backupLogBytesPerNode")
+
         quotas = cls(
             max_apps_per_account=max_apps_per_account,
             max_bundle_bytes_per_account=max_bundle_bytes_per_account,
@@ -227,6 +274,12 @@ class Quotas:
             max_ref_export_streams_per_node=max_ref_export_streams_per_node,
             max_client_connections_per_node=max_client_connections_per_node,
             max_reserved_connections_per_node=max_reserved_connections_per_node,
+            backup_kept_days=backup_kept_days,
+            deleted_app_backup_kept_days=deleted_app_backup_kept_days,
+            restore_files_kept_hours=restore_files_kept_hours,
+            max_restore_build_hours=max_restore_build_hours,
+            backup_log_bytes_per_app=backup_log_bytes_per_app,
+            backup_log_bytes_per_node=backup_log_bytes_per_node,
         )
 
         quotas.additional_properties = d

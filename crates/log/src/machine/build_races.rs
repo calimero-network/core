@@ -81,7 +81,7 @@ async fn built(db: &Db, snapshot: Snapshot) -> (u64, State) {
 /// The id, index and rows of the snapshot a group serves (to peers, to
 /// backups).
 fn served(db: &Db) -> (String, u64, State) {
-    let (index, id, path) = current_snapshot_file(db, GROUP)
+    let (last, id, path) = current_snapshot_file(db, GROUP)
         .unwrap()
         .expect("the group serves a snapshot whose file exists");
     let mut rows = Vec::new();
@@ -93,7 +93,7 @@ fn served(db: &Db) -> (String, u64, State) {
         Ok(())
     })
     .unwrap();
-    (id, index, rows)
+    (id, last.map_or(0, |l| l.index), rows)
 }
 
 /// Start a build of `sm`'s group on its own thread, held at `at`, and wait

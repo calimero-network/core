@@ -85,7 +85,7 @@ pub(crate) async fn peer(
 }
 
 /// [`peer`] for the Raft routes, which also take a node on its way out of the system group
-/// (`Node::is_raft_sender`); [`admit_raft`] holds it to that group.
+/// (`Node::is_raft_sender`) and the leader that has left it; [`admit_raft`] holds both to that group.
 async fn raft_sender(
     node: &Node,
     headers: &HeaderMap,
@@ -133,11 +133,13 @@ pub(crate) async fn request_peer(
 }
 
 /// The routes [`known_peer`] holds to [`peer`], as their handlers do.
-pub(super) const PEER_ROUTES: [&str; 9] = [
+pub(super) const PEER_ROUTES: [&str; 11] = [
     "/internal/app-members",
+    "/internal/backup-base",
     "/internal/blob/delete",
     "/internal/clock",
     "/internal/digests",
+    "/internal/members",
     "/internal/read-index",
     "/internal/runtime",
     "/internal/session/index",
@@ -430,6 +432,7 @@ async fn internal_raft(
             "a test holds this group's Raft messages",
         ));
     }
+    still_sends(&node, &caller, Some(&body.rpc))?;
     if let calimero_log::RpcRequest::Alive(alive) = &body.rpc {
         // A node's alive notice names no group (calimero_log's `quiet` module): only who
         // sends it is checked, as every Raft message's sender is.
@@ -465,6 +468,20 @@ fn not_addressee(node: &Node, target: calimero_log::NodeId) -> ApiError {
             node.config.node_id
         ),
     )
+}
+
+/// Refused once the caller has left the system group, but for the lead it hands on
+/// ([Removing nodes](https://calimero-network.github.io/core/protocol/replication/#removing-nodes)).
+fn still_sends(
+    node: &Node,
+    caller: &PeerCaller,
+    rpc: Option<&calimero_log::RpcRequest>,
+) -> Result<(), ApiError> {
+    let hands_on = matches!(rpc, Some(calimero_log::RpcRequest::TransferLeader(_)));
+    if hands_on || node.is_raft_sender(caller.node) {
+        return Ok(());
+    }
+    Err(refuse_caller(node, caller.node, NOT_A_NODE))
 }
 
 /// Whether `caller` may hand this node `rpc` for `group`: the checks every
@@ -590,6 +607,7 @@ async fn internal_raft_batch(
     if body.target != node.config.node_id {
         return Err(not_addressee(&node, body.target));
     }
+    still_sends(&node, &caller, None)?;
     if body.items.len() > calimero_log::MAX_HEARTBEATS_PER_BATCH {
         return Err(ApiError::new(
             413,
@@ -738,7 +756,12 @@ async fn internal_system_write(
 ) -> ApiResult {
     let caller = request_peer(&node, &headers, key).await?;
     node.judge_report(caller.caller.node, &mut cmd)?;
-    node.sys_write_here(&cmd).await.map(Json)
+    let written = node.sys_write_here(&cmd).await;
+    #[cfg(feature = "testing")]
+    if let Some(lost) = crate::testing::written_answer_lost(&node.config.public_url) {
+        return Err(lost);
+    }
+    written.map(Json)
 }
 
 #[derive(Deserialize)]
@@ -1151,7 +1174,8 @@ async fn internal_restore_point(
         }
         ("take", None, None) => {
             let wait = crate::node::RESTORE_POINT_WAIT;
-            let taken = node.take_restore_point_here(&body.app, wait, body.at_least);
+            let dir = node.restore_points_dir();
+            let taken = node.copy_state_here(&body.app, wait, body.at_least, dir);
             let file = taken.await?;
             let mut answer = json!(file);
             if file.source.index == 0 {
@@ -1159,10 +1183,12 @@ async fn internal_restore_point(
             }
             Ok(Json(answer))
         }
-        ("keep", None, None) => Ok(Json(json!(
-            node.keep_state_here(&body.app, crate::node::RESTORE_POINT_WAIT)
-                .await?
-        ))),
+        ("keep", None, None) => {
+            let (wait, dir) = (crate::node::RESTORE_POINT_WAIT, node.kept_states_dir());
+            Ok(Json(json!(
+                node.copy_state_here(&body.app, wait, None, dir).await?
+            )))
+        }
         (op @ ("check" | "look"), Some(file), None) => Ok(Json(
             node.restore_point_here(&body.app, &file, op == "check")
                 .await?,
@@ -1458,6 +1484,23 @@ async fn internal_clock(
     Ok(Json(json!({ "node": id, "tsc": tsc })))
 }
 
+/// The cluster's replica nodes, for a new node whose `--peers` are out of date
+/// (`Node::learn_members`).
+async fn internal_members(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+) -> ApiResult {
+    let _caller = peer(&node, &headers, key).await?;
+    let applied = node.system.applied();
+    let members = node.sys(|s| {
+        let nodes = s.replica_nodes().map(|n| (n.id, n.addr.clone()));
+        nodes.collect()
+    });
+    let said = crate::node::ToldMembers { applied, members };
+    Ok(Json(serde_json::to_value(said).unwrap_or_default()))
+}
+
 /// The voters and learners of each app group asked about that this node leads, for a peer that
 /// may drop its copy (`Node::out_of`): node ids only, so any node of the cluster may ask.
 async fn internal_app_members(
@@ -1523,13 +1566,39 @@ async fn internal_digests(
         return Err(ApiError::unavailable("the test refuses it"));
     }
     let most = crate::node::digests::DIGEST_GROUPS_PER_ASK;
-    if ask.groups.len().max(ask.after.len()) > most {
+    if ask.groups.len().max(ask.after.len()).max(ask.packed.len()) > most {
         return Err(ApiError::bad_request(
             "BAD_REQUEST",
             "too many groups in one ask",
         ));
     }
     Ok(Json(json!(node.digests_for(caller.node, &ask).await)))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupBaseBody {
+    apps: Vec<String>,
+    disk_is_short: bool,
+}
+
+/// The full copies this node has of those of the apps it leads, which let another node delete its
+/// older uploaded backups of them ([`Node::told_bases`]).
+async fn internal_backup_base(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+    Json(ask): Json<BackupBaseBody>,
+) -> ApiResult {
+    let _caller = peer(&node, &headers, key).await?;
+    if ask.apps.len() > crate::node::clean_up::BASES_PER_ASK {
+        return Err(ApiError::bad_request(
+            "BAD_REQUEST",
+            "too many apps in one ask",
+        ));
+    }
+    let bases = node.told_bases(&ask.apps, ask.disk_is_short).await;
+    Ok(Json(json!({ "bases": bases })))
 }
 
 /// This node's runtime (`Config::release`), for a peer judging whether this
@@ -1682,10 +1751,12 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/internal/org-read", post(internal_org_read))
         .route("/internal/app/index", post(internal_app_index))
         .route("/internal/clock", post(internal_clock))
+        .route("/internal/members", post(internal_members))
         .route("/internal/app-members", post(internal_app_members))
         .route("/internal/await-leader", post(internal_await_leader))
         .route("/internal/runtime", post(internal_runtime))
         .route("/internal/digests", post(internal_digests))
+        .route("/internal/backup-base", post(internal_backup_base))
         .route("/internal/call", post(internal_call))
         .route(
             "/internal/upload/{app}/{account}/{upload}",

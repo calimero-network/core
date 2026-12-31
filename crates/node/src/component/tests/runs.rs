@@ -164,7 +164,7 @@ impl World {
     }
 
     fn wrote(&self, key: &str) -> Option<Vec<u8>> {
-        self.r.machine.view().get(&stored_key(key))
+        self.r.machine.view().get(&stored_key(key), false).unwrap()
     }
 }
 

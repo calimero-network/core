@@ -104,6 +104,7 @@ class E2E(Cluster):
 
     def start_job(self, i, identity):
         self.identity = identity
+        self.jobs.add(i)
         self.procs[i] = None
         self.start_node(i)
 

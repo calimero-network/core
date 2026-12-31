@@ -243,12 +243,15 @@ impl Node {
         app: &AppRecord,
         left: bool,
     ) -> Result<Option<GroupSecrets>, ApiError> {
+        let wait = ASK_WAIT;
+        #[cfg(feature = "testing")]
+        let wait = (crate::testing::SECRETS_WAIT.get(&self.config.data_dir)).unwrap_or(wait);
         tokio::select! {
             biased;
             () = self.stopping.cancelled() => {
                 Err(ApiError::unavailable("the node is shutting down"))
             }
-            asked = tokio::time::timeout(ASK_WAIT, self.ask_secrets(app, left)) => {
+            asked = tokio::time::timeout(wait, self.ask_secrets(app, left)) => {
                 Ok(asked.ok().flatten())
             }
         }
@@ -348,6 +351,14 @@ impl Node {
                 k.as_of = None;
             }
         })
+    }
+
+    /// Whether this node seeds the restore `app_id` is under and needs no more of the group it left.
+    pub(super) fn seed_has_read(&self, app_id: &str) -> bool {
+        let all = self.kept().unwrap_or_default();
+        let app = self.sys(|s| s.apps.records.get(app_id).cloned());
+        let kept = app.and_then(|a| needed(all.get(app_id)?, &a, self.config.node_id));
+        kept.is_some_and(|k| k.as_of.is_none())
     }
 
     /// Since when a change of the secret values kept for the restore `app` is under may be missing

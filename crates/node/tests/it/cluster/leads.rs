@@ -83,8 +83,10 @@ async fn a_stopping_node_hands_on_every_group_it_leads() {
     let (mut c, leader, _there, _apps) = leading(6).await;
     let (led, took) = stop(&mut c, leader).await;
     assert!(led.len() > 1 && took < HAND_OVER, "{led:?} {took:?}");
-    let now = led_by_others(&c);
-    assert!(led.is_subset(&now), "led {led:?}, now {now:?}");
+    harness::poll::until(Duration::from_secs(1), "the others lead them", || {
+        led.is_subset(&led_by_others(&c))
+    })
+    .await;
 }
 
 /// The proxy in front of a node may stop first: the node hears nothing from the others any more.

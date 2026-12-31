@@ -37,7 +37,7 @@ async fn upgradable_in(c: common::Cluster) -> egress::World {
 }
 
 /// Uploads `version`: the same component under another custom section.
-async fn release(w: &egress::World, version: &str) {
+pub(crate) async fn release(w: &egress::World, version: &str) {
     let mut wasm = common::component("fixture-files").to_vec();
     wasm.extend_from_slice(&[0, 6, 5]);
     wasm.extend_from_slice(version.as_bytes());
@@ -63,13 +63,16 @@ fn node(w: &egress::World, i: usize) -> &Arc<Node> {
 }
 
 /// Alice's client on node `i`.
-async fn alice_on(w: &egress::World, i: usize) -> Client {
+pub(crate) async fn alice_on(w: &egress::World, i: usize) -> Client {
     let client = w.c.client(i);
     client.use_session(w.alice.session().await.unwrap()).await;
     client
 }
 
-async fn upgrade(w: &mut egress::World, on: &Client) -> Result<Value, calimero_client::Error> {
+pub(crate) async fn upgrade(
+    w: &mut egress::World,
+    on: &Client,
+) -> Result<Value, calimero_client::Error> {
     upgrade_as(w, on, json!({ "version": "1.1.0" })).await
 }
 
@@ -501,17 +504,10 @@ async fn checked(w: &egress::World, on: &Client) {
     poll::eventually(poll::EVENTUALLY, "the files are checked", all).await;
 }
 
-/// An upgraded app with two files, whose bytes the node of its restore point lost and the others
-/// serve after `slow`; that node, and Alice's client of the first one.
-async fn two_files_lost(slow: Duration) -> (egress::World, Arc<Node>, Client) {
-    let (w, me, on, _segments) = two_files_and_segments_lost(slow).await;
-    (w, me, on)
-}
-
-/// [`two_files_lost`], with the segments of both.
-async fn two_files_and_segments_lost(
-    slow: Duration,
-) -> (egress::World, Arc<Node>, Client, Vec<String>) {
+/// What a check of the files answers and how often it reads them, on one restore point whose node
+/// lost the bytes of its two files.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_check_of_the_files_reads_each_once_and_says_what_it_found() {
     let mut w = upgradable().await;
     let second = put(&w, &[3; 60]).await;
     let mut segments = recorded(&w, 0).expect("the file's record");
@@ -519,50 +515,74 @@ async fn two_files_and_segments_lost(
     segments.extend(recorded(&w, 0).expect("the second file's record"));
     let on = alice_on(&w, 0).await;
     let _up = upgrade(&mut w, &on).await.unwrap();
-    let at = holder(&w, &restore_point(&w).await);
-    lose_bytes(node(&w, at), &segments);
-    for i in (0..3).filter(|i| *i != at) {
-        let url = &node(&w, i).config.public_url;
-        calimero_node::testing::slow_segment_reads(url, slow);
-    }
-    let me = Arc::clone(node(&w, at));
-    (w, me, on, segments)
-}
+    let me = Arc::clone(node(&w, holder(&w, &restore_point(&w).await)));
+    let others = (0..3).map(|i| Arc::clone(node(&w, i)));
+    let others: Vec<_> = others.filter(|n| !Arc::ptr_eq(n, &me)).collect();
+    let data = &me.config.data_dir;
+    calimero_node::testing::checked_hold(data, Duration::ZERO);
+    // Its bytes lost anew, which the others serve after `slow`, and the check before forgotten.
+    let lost_again = async |slow: Duration| {
+        me.sweep_restore_points().await;
+        lose_bytes(&me, &segments);
+        for other in &others {
+            calimero_node::testing::slow_segment_reads(&other.config.public_url, slow);
+        }
+        me.segment_reads()
+    };
 
-/// A check that takes longer than the undo that asked for it waits goes on without another request,
-/// and the undo sent once it ended goes through.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_check_of_the_files_goes_on_after_its_undo_was_answered() {
-    let (mut w, me, on) = two_files_lost(Duration::from_millis(1200)).await;
-    calimero_node::testing::files_wait(&me.config.data_dir, Duration::from_secs(2));
-    let before = me.segment_reads();
-    let none = json!({ "state": "notChecked", "read": 0, "of": null });
-    assert_eq!(files(&w, &on).await, none);
-    assert_eq!(me.segment_reads(), before, "a look reads nothing");
+    let _before = lost_again(Duration::ZERO).await;
+    calimero_node::testing::keep_no_segments(data, true);
     let why = check(&w, &on).await.unwrap_err();
-    assert!(why.contains("1 of 2 segments so far; try again"), "{why}");
-    let reading = json!({ "state": "reading", "read": 1, "of": 2 });
-    assert_eq!(files(&w, &on).await, reading);
-    checked(&w, &on).await;
-    assert_eq!(me.segment_reads() - before, 2, "each looked for here once");
-    let undone = on
-        .apps()
-        .undo(&w.app, None, None, Some(&mut w.alice_pk))
-        .await;
-    let undone = undone.map(wire).unwrap();
-    assert_eq!(undone["restored"], true, "{undone}");
-}
+    let unkept = "could not be stored on its node";
+    assert!(why.contains(unkept), "files it cannot store: {why}");
+    let shown = files(&w, &on).await;
+    assert_eq!(shown["state"], "notChecked", "files it cannot store");
+    calimero_node::testing::keep_no_segments(data, false);
+    assert_eq!(check(&w, &on).await, Ok(()), "once it can store them");
 
-/// Undos that come at once share one check, and looks beside it read nothing.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn undos_at_once_read_each_segment_once() {
-    let (w, me, on) = two_files_lost(Duration::from_millis(500)).await;
-    let before = me.segment_reads();
+    let before = lost_again(Duration::from_millis(500)).await;
     let undos = futures_util::future::join_all((0..4).map(|_| check(&w, &on)));
     let looks = futures_util::future::join_all((0..4).map(|_| files(&w, &on)));
     let (undos, _looks) = tokio::join!(undos, looks);
-    assert_eq!(undos, vec![Ok(()); 4]);
-    assert_eq!(me.segment_reads() - before, 2, "once for each of the two");
+    assert_eq!(undos, vec![Ok(()); 4], "undos at once");
+    let reads = me.segment_reads() - before;
+    assert_eq!(reads, 2, "undos at once: one for each of the two");
+
+    let bytes: Vec<_> = (segments.iter())
+        .map(|h| me.engine.get_segment(h).unwrap().unwrap())
+        .collect();
+    let before = lost_again(Duration::ZERO).await;
+    others.iter().for_each(|other| lose_bytes(other, &segments));
+    let why = check(&w, &on).await.unwrap_err();
+    assert!(why.contains("no longer on any node"), "files lost: {why}");
+    let reads = me.segment_reads() - before;
+    assert_eq!(
+        reads, 1,
+        "files lost: it ends at the first, as all are needed"
+    );
+    for other in &others {
+        for (hash, bytes) in segments.iter().zip(&bytes) {
+            other.engine.put_segment(hash, bytes).unwrap();
+        }
+    }
+
+    // It takes longer than the undo that asked for it waits, and goes on without another request.
+    let before = lost_again(Duration::from_millis(1200)).await;
+    calimero_node::testing::files_wait(data, Duration::from_secs(2));
+    let none = json!({ "state": "notChecked", "read": 0, "of": null });
+    assert_eq!(files(&w, &on).await, none, "a long check");
+    assert_eq!(me.segment_reads(), before, "a look reads nothing");
+    let why = check(&w, &on).await.unwrap_err();
+    let far = "1 of 2 segments so far; try again";
+    assert!(why.contains(far), "a long check: {why}");
+    let reading = json!({ "state": "reading", "read": 1, "of": 2 });
+    assert_eq!(files(&w, &on).await, reading, "a long check");
+    checked(&w, &on).await;
+    let reads = me.segment_reads() - before;
+    assert_eq!(reads, 2, "a long check: each looked for here once");
+    let undone = (on.apps()).undo(&w.app, None, None, Some(&mut w.alice_pk));
+    let undone = undone.await.map(wire).unwrap();
+    assert_eq!(undone["restored"], true, "after a long check: {undone}");
 }
 
 /// Reading the files off a slow disk holds no call up, also on a node with one worker thread.
@@ -597,26 +617,14 @@ async fn a_check_of_the_files_holds_no_call_up() {
     assert!(calls > 5, "beside the check");
 }
 
-/// A check ends at the first segment that no node has: an undo needs them all.
+/// A node checks two restore points at once: a third one waits its turn and says so, and an undo
+/// whose files were all read waits for none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_check_of_the_files_ends_at_the_first_one_lost() {
-    let (w, me, on, segments) = two_files_and_segments_lost(Duration::ZERO).await;
-    let others = (0..3).map(|i| node(&w, i));
-    for other in others.filter(|n| !Arc::ptr_eq(n, &me)) {
-        lose_bytes(other, &segments);
-    }
-    let before = me.segment_reads();
-    let why = check(&w, &on).await.unwrap_err();
-    assert!(why.contains("no longer on any node"), "{why}");
-    assert_eq!(me.segment_reads() - before, 1, "of one segment");
-}
-
-/// Three upgraded apps on one node, and Alice's client of it.
-async fn three_upgraded() -> (egress::World, Client, Vec<String>) {
+async fn a_node_checks_two_restore_points_at_once() {
     let mut w = upgradable_in(common::Cluster::start(1).await).await;
     let on = alice_on(&w, 0).await;
     let mut apps = vec![w.app.clone()];
-    for _ in 0..2 {
+    for _ in 0..3 {
         egress::with_grants(&mut w, json!([{ "kind": "anyone" }])).await;
         apps.push(w.app.clone());
     }
@@ -625,13 +633,8 @@ async fn three_upgraded() -> (egress::World, Client, Vec<String>) {
         let _up = upgrade(&mut w, &on).await.unwrap();
         let _point = restore_point(&w).await;
     }
-    (w, on, apps)
-}
-
-/// A node checks two restore points at once; a third one waits its turn and says so.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_node_checks_two_restore_points_at_once() {
-    let (mut w, on, apps) = three_upgraded().await;
+    let read = apps.pop().unwrap();
+    assert_eq!(check(&w, &on).await, Ok(()), "the last app's");
     let data = node(&w, 0).config.data_dir.clone();
     calimero_node::testing::files_wait(&data, Duration::from_millis(500));
     calimero_node::testing::slow_disk(&data, Duration::from_secs(6));
@@ -641,27 +644,13 @@ async fn a_node_checks_two_restore_points_at_once() {
         assert_eq!(
             why.contains("waits for its turn"),
             state == "waiting",
-            "{why}"
+            "{state}: {why}"
         );
-        assert_eq!(files(&w, &on).await["state"], state);
+        assert_eq!(files(&w, &on).await["state"], state, "app {app}");
     }
-}
-
-/// An undo whose files were all read waits for no other app's check.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_checked_undo_waits_for_no_turn() {
-    let (mut w, on, apps) = three_upgraded().await;
-    w.app.clone_from(&apps[0]);
-    check(&w, &on).await.unwrap();
-    let data = node(&w, 0).config.data_dir.clone();
-    calimero_node::testing::files_wait(&data, Duration::from_millis(500));
-    calimero_node::testing::slow_disk(&data, Duration::from_secs(15));
-    for app in &apps[1..] {
-        w.app.clone_from(app);
-        let _reading = check(&w, &on).await.unwrap_err();
-    }
-    w.app.clone_from(&apps[0]);
-    assert_eq!(check(&w, &on).await, Ok(()));
+    w.app = read;
+    let undo = check(&w, &on).await;
+    assert_eq!(undo, Ok(()), "read before, it waits for no turn");
 }
 
 /// A node that is down is not taken for one that lacks the bytes: once it is back they are found.
@@ -690,18 +679,6 @@ async fn a_node_that_is_down_makes_no_file_missing() {
     })
     .await;
     assert_eq!(files(&w, &on).await["state"], "checked");
-}
-
-/// Bytes that another node has and the restore point's node cannot store are not lost.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_file_that_cannot_be_stored_is_not_missing() {
-    let (w, me, on) = two_files_lost(Duration::ZERO).await;
-    calimero_node::testing::keep_no_segments(&me.config.data_dir, true);
-    let why = check(&w, &on).await.unwrap_err();
-    assert!(why.contains("could not be stored on its node"), "{why}");
-    assert_eq!(files(&w, &on).await["state"], "notChecked");
-    calimero_node::testing::keep_no_segments(&me.config.data_dir, false);
-    check(&w, &on).await.unwrap();
 }
 
 /// What a check found is known for a while after it, which looks do not extend, and no sweep ends a
@@ -1365,11 +1342,17 @@ async fn a_run_over_an_upgraded_app_keeps_its_undo() {
     undone(&mut w, was, &bytes).await;
 }
 
-/// A run says of an app that another upgrade was at it, and the app's own record says nothing.
+/// An upgrade whose caller went away while it waited for the restore point ends as any other, and
+/// none runs beside it. A run names an app another upgrade is at, and one that got no restore point
+/// once it stops going back to it; the app's own record says nothing of either.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_run_names_an_app_another_upgrade_is_at() {
+async fn a_run_names_an_app_it_could_not_upgrade() {
     let mut w = upgradable().await;
+    release(&w, "1.2.0").await;
     let on = alice_on(&w, 0).await;
+    let failed = |run: &calimero_node::types::UpgradeRun, app: &String| {
+        run.failed.get(app).map(|e| e["code"].clone())
+    };
     let _file = put(&w, &[1; 50]).await;
     hold_builds(&w, true);
     let waits = waits_for_snapshot(&w);
@@ -1377,28 +1360,40 @@ async fn a_run_names_an_app_another_upgrade_is_at() {
         up = upgrade(&mut w, &on) => panic!("it did not wait: {up:?}"),
         () = waits => {}
     }
+    tokio::time::sleep(Duration::from_millis(500)).await; // the node sees the caller go
+    let second = upgrade(&mut w, &on).await.unwrap_err();
+    assert_eq!(
+        second.code(),
+        Some("UPGRADE_IN_PROGRESS"),
+        "a second one: {second}"
+    );
     let run = run_to_its_end(&mut w, &on, "1.1.0").await;
-    let why = run.failed.get(&w.app).map(|e| e["code"].clone());
-    assert_eq!(why, Some(json!("UPGRADE_IN_PROGRESS")), "{run:?}");
-    let app = w.alice.apps().get(&w.app).await.map(wire).unwrap();
-    assert!(app["lastUpgrade"].is_null(), "{app}");
+    let why = failed(&run, &w.app);
+    assert_eq!(
+        why,
+        Some(json!("UPGRADE_IN_PROGRESS")),
+        "beside another: {run:?}"
+    );
+    let app = record(&w).await;
+    assert!(app["lastUpgrade"].is_null(), "beside another: {app}");
     hold_builds(&w, false);
     let _point = restore_point(&w).await;
-}
+    let app = record(&w).await;
+    assert_eq!(app["release"]["version"], "1.1.0", "its caller gone: {app}");
 
-/// ... and of one that got no restore point, once it stops going back to it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_run_names_an_app_that_got_no_restore_point() {
-    let mut w = upgradable().await;
-    let on = alice_on(&w, 0).await;
-    let _file = put(&w, &[1; 50]).await;
+    let _file = put(&w, &[2; 50]).await;
     node(&w, 0).retry_runs_for(Duration::ZERO);
     hold_snapshots(&w, true);
-    let run = run_to_its_end(&mut w, &on, "1.1.0").await;
-    let why = run.failed.get(&w.app).map(|e| e["code"].clone());
-    assert_eq!(why, Some(json!("RESTORE_POINT_NOT_TAKEN")), "{run:?}");
-    let app = w.alice.apps().get(&w.app).await.map(wire).unwrap();
-    assert!(app["lastUpgrade"].is_null(), "{app}");
+    let run = run_to_its_end(&mut w, &on, "1.2.0").await;
+    let why = failed(&run, &w.app);
+    assert_eq!(
+        why,
+        Some(json!("RESTORE_POINT_NOT_TAKEN")),
+        "no restore point: {run:?}"
+    );
+    let last = app["lastUpgrade"].clone();
+    let app = record(&w).await;
+    assert_eq!(app["lastUpgrade"], last, "no restore point: {app}");
     hold_snapshots(&w, false);
 }
 
@@ -1425,28 +1420,6 @@ fn waits_for_snapshot(w: &egress::World) -> impl std::future::Future<Output = ()
         })
         .await;
     }
-}
-
-/// An upgrade whose caller went away while it waited for the restore point ends as any other,
-/// and no second one runs beside it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn an_upgrade_ends_whole_though_its_caller_went_away() {
-    let mut w = upgradable().await;
-    let on = alice_on(&w, 0).await;
-    let _file = put(&w, &[1; 50]).await;
-    hold_builds(&w, true);
-    let waits = waits_for_snapshot(&w);
-    tokio::select! {
-        up = upgrade(&mut w, &on) => panic!("it did not wait: {up:?}"),
-        () = waits => {}
-    }
-    tokio::time::sleep(Duration::from_millis(500)).await; // the node sees the caller go
-    let second = upgrade(&mut w, &on).await.unwrap_err();
-    assert_eq!(second.code(), Some("UPGRADE_IN_PROGRESS"), "{second}");
-    hold_builds(&w, false);
-    let _point = restore_point(&w).await;
-    let app = w.alice.apps().get(&w.app).await.map(wire).unwrap();
-    assert_eq!(app["release"]["version"], "1.1.0", "{app}");
 }
 
 /// The same upgrade through two nodes at once: the one that finds the app switched already leaves
@@ -1563,30 +1536,6 @@ async fn an_upgrade_by_one_who_may_no_longer_does_not_run() {
     assert_eq!(ran(&w), before, "the app's group switched its code");
 }
 
-/// A leader that cannot be told for a moment does not cost the upgrade its restore point.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_restore_point_is_taken_though_no_leader_answers_at_first() {
-    let mut w = upgradable().await;
-    let _file = put(&w, &[1; 50]).await;
-    let leader = poll::found(poll::EVENTUALLY, "the app has a leader", || {
-        w.c.app_leader(&w.app)
-    })
-    .await;
-    let (at, other) = ((leader + 1) % 3, (leader + 2) % 3);
-    let on = alice_on(&w, at).await;
-    let (url, wrong) = (w.c.urls[at].clone(), w.c.urls[other].clone());
-    calimero_node::testing::mislead_read_rounds(&url, Some((&wrong, Duration::ZERO)));
-    let clear = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(1500)).await;
-        calimero_node::testing::mislead_read_rounds(&url, None);
-    });
-    let up = upgrade(&mut w, &on).await;
-    clear.await.unwrap();
-    let _up = up.unwrap();
-    let point = restore_point(&w).await;
-    assert_eq!(point.node, node(&w, at).config.node_id, "{point:?}");
-}
-
 /// A node that hosts none of the app's replicas has one of them take the restore point.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_upgrade_through_a_node_without_a_replica_can_be_undone() {
@@ -1640,6 +1589,9 @@ async fn an_undos_check_goes_past_a_node_that_does_not_answer() {
     let holder = (0..3).find(|i| id(*i) == point.node).unwrap();
     for hash in &segments {
         node(&w, holder).engine.delete_segment(hash).unwrap();
+    }
+    for i in 0..3 {
+        calimero_node::testing::segment_wait(&data_dir(&w, i), Duration::from_secs(1));
     }
     let replicas = node(&w, 0).sys(|s| s.apps.records[&w.app].replicas.clone());
     let mut others = replicas.iter().filter(|r| **r != point.node);
@@ -1988,36 +1940,51 @@ async fn an_undo_overtaken_by_another_keeps_no_state() {
     assert_eq!(kept(), kept_by_first);
 }
 
-/// A replica that takes another one for the leader learns from the others what the app wrote.
+/// A replica that takes another one for the leader learns what the app wrote none the less, and
+/// takes the restore point of an upgrade through it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_restore_point_is_taken_through_a_replica_that_remembers_an_old_leader() {
-    restore_point_past_an_old_leader(Duration::ZERO).await;
-}
-
-/// ... also where the one it remembers does not answer at all.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_restore_point_is_taken_though_the_remembered_leader_is_silent() {
-    restore_point_past_an_old_leader(Duration::from_secs(60)).await;
-}
-
-/// Upgrades through a replica whose first question for the leader goes to another replica, and
-/// takes `silent` before that.
-async fn restore_point_past_an_old_leader(silent: Duration) {
     let mut w = upgradable().await;
-    let _file = put(&w, &[1; 50]).await;
-    let leader = poll::found(poll::EVENTUALLY, "the app has a leader", || {
-        w.c.app_leader(&w.app)
-    })
-    .await;
-    let (at, other) = ((leader + 1) % 3, (leader + 2) % 3);
-    let on = alice_on(&w, at).await;
-    let (url, wrong) = (w.c.urls[at].clone(), w.c.urls[other].clone());
-    calimero_node::testing::mislead_read_rounds(&url, Some((&wrong, silent)));
-    let up = upgrade(&mut w, &on).await;
-    calimero_node::testing::mislead_read_rounds(&url, None);
-    let _up = up.unwrap();
-    let point = restore_point(&w).await;
-    assert_eq!(point.node, node(&w, at).config.node_id, "{point:?}");
+    release(&w, "1.2.0").await;
+    release(&w, "1.3.0").await;
+    let (none, soon) = (Duration::ZERO, Duration::from_millis(1500));
+    let long = Duration::from_secs(60);
+    // How long the one it remembers takes to answer, and when it remembers it no more.
+    let cases = [
+        ("it knows the leader soon", "1.1.0", none, Some(soon)),
+        ("the others tell it", "1.2.0", none, None),
+        ("the one it remembers is silent", "1.3.0", long, None),
+    ];
+    for (case, version, takes, until) in cases {
+        let _file = put(&w, &[1; 50]).await;
+        let leader = || w.c.app_leader(&w.app);
+        let leader = poll::found(poll::EVENTUALLY, case, leader).await;
+        let (at, other) = ((leader + 1) % 3, (leader + 2) % 3);
+        let on = alice_on(&w, at).await;
+        let (url, wrong) = (w.c.urls[at].clone(), w.c.urls[other].clone());
+        calimero_node::testing::mislead_read_rounds(&url, Some((&wrong, takes)));
+        let known = async {
+            if let Some(until) = until {
+                tokio::time::sleep(until).await;
+                calimero_node::testing::mislead_read_rounds(&url, None);
+            }
+        };
+        let (up, ()) = tokio::join!(
+            upgrade_as(&mut w, &on, json!({ "version": version })),
+            known
+        );
+        calimero_node::testing::mislead_read_rounds(&url, None);
+        let _up = up.unwrap_or_else(|e| panic!("{case}: {e}"));
+        let point = poll::found(poll::EVENTUALLY, case, || {
+            node(&w, 0).sys(|s| {
+                let app = &s.apps.records[&w.app];
+                let moved = app.release.as_ref().is_some_and(|r| r.version == version);
+                app.restore_point.clone().filter(|_| moved)?.file
+            })
+        })
+        .await;
+        assert_eq!(point.node, node(&w, at).config.node_id, "{case}: {point:?}");
+    }
 }
 
 /// Who may undo is judged again when the undo is written, on the organization's own group and not
@@ -2679,88 +2646,95 @@ async fn a_run_notes_an_app_whose_restore_did_not_end() {
     .await;
 }
 
-/// An undo made while a run waits for the app's restore point wins: the run fails the app.
+/// An undo made while a run waits for the app's restore point wins: the run fails the app, also
+/// where the undone release is of the same code, so that the app keeps its group.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_run_leaves_an_app_an_undo_took_back_since_it_began() {
-    run_before_an_undo_of("1.1.0", false).await;
-}
-
-/// ... also where the undone release is of the same code, so that the app keeps its group.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_run_leaves_an_app_taken_back_in_its_group_since_it_began() {
-    run_before_an_undo_of("1.0.1", false).await;
+    run_before_an_undo_of(&["1.1.0", "1.0.1"], false).await;
 }
 
 /// ... and where the run began after the undo was asked for, but before it was written.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_run_leaves_an_app_whose_undo_was_asked_for_before_it_began() {
-    run_before_an_undo_of("1.1.0", true).await;
+    run_before_an_undo_of(&["1.1.0"], true).await;
 }
 
-/// Undoes the app's upgrade to `first` while a run to 1.2.0 waits for its restore point; with
-/// `asked_first` the undo was asked for before the run began, and is written then.
-async fn run_before_an_undo_of(first: &str, asked_first: bool) {
+/// Undoes the app's upgrade to each of `firsts` in turn, while a run to 1.2.0 waits for its
+/// restore point; with `asked_first` the undo was asked for before the run began, and is written
+/// then.
+async fn run_before_an_undo_of(firsts: &[&str], asked_first: bool) {
     let mut w = upgradable().await;
     release_of(&w, "1.0.1", &common::component("fixture-files")).await;
     release(&w, "1.2.0").await;
     let (dave, mut dave_pk) = second_admin(&mut w, 1).await;
     let on = alice_on(&w, 0).await;
     let was = runs_code(&w);
-    let _up = upgrade_as(&mut w, &on, json!({ "version": first }))
-        .await
-        .unwrap();
-    poll::until(poll::EVENTUALLY, "node 0 knows of the upgrade", || {
-        node(&w, 0).sys(|s| s.apps.records[&w.app].restore_point.is_some())
-    })
-    .await;
-    let _file = put(&w, &[7; 50]).await;
-    let app = w.app.clone();
-    hold_builds(&w, true);
-    let waits = waits_for_snapshot(&w);
-    let old = group_of(&w, 0);
-    let dirs: Vec<_> = (0..3).map(|i| data_dir(&w, i)).collect();
-    let hold = |step| dirs.iter().for_each(|data| hold_undos(data, step));
-    let (run_waits, run_waiting) = tokio::sync::oneshot::channel();
-    if asked_first {
-        hold(Some(UndoStep::Write));
-    }
-    let undo = async {
-        if !asked_first {
-            run_waiting.await.unwrap();
-        }
-        let undone = dave.apps().undo(&app, Some(true), None, Some(&mut dave_pk));
-        let undone = undone.await.map(wire).unwrap();
-        for data in &dirs {
-            calimero_log::testing::release_build(data, old);
-        }
-        undone
-    };
-    let run = async {
+    for first in firsts {
+        let _up = upgrade_as(&mut w, &on, json!({ "version": first }))
+            .await
+            .unwrap_or_else(|e| panic!("{first}: {e}"));
+        poll::until(
+            poll::EVENTUALLY,
+            &format!("node 0 knows of the upgrade to {first}"),
+            || {
+                node(&w, 0).sys(|s| {
+                    let point = s.apps.records[&w.app].restore_point.as_ref();
+                    point.is_some_and(|p| p.undone_at.is_none())
+                })
+            },
+        )
+        .await;
+        let _file = put(&w, &[7; 50]).await;
+        let app = w.app.clone();
+        hold_builds(&w, true);
+        let waits = waits_for_snapshot(&w);
+        let old = group_of(&w, 0);
+        let dirs: Vec<_> = (0..3).map(|i| data_dir(&w, i)).collect();
+        let hold = |step| dirs.iter().for_each(|data| hold_undos(data, step));
+        let (run_waits, run_waiting) = tokio::sync::oneshot::channel();
         if asked_first {
-            let held = || dirs.iter().any(|data| undo_waits(data));
-            poll::until(poll::EVENTUALLY, "the undo waits", held).await;
-            // Logged times are whole seconds, and an undo of the run's own second wins anyway.
-            tokio::time::sleep(Duration::from_millis(1100)).await;
+            hold(Some(UndoStep::Write));
         }
-        run_to_its_end(&mut w, &on, "1.2.0").await
-    };
-    let let_go = async {
-        waits.await;
-        hold(None);
-        let _sent = run_waits.send(());
-    };
-    let (run, undone, ()) = tokio::join!(run, undo, let_go);
-    assert_eq!(undone["restored"], true, "{undone}");
-    let why = run.failed.get(&w.app).map(|e| e["message"].clone());
-    let undone = calimero_node::system::RUN_UNDONE;
-    assert_eq!(why, Some(json!(undone)), "{run:?}");
-    let app = w.alice.apps().get(&w.app).await.map(wire).unwrap();
-    assert_eq!(app["lastUpgrade"]["undo"], true, "{app}");
-    assert_eq!(app["release"]["version"], "1.0.0", "{app}");
-    poll::until(poll::EVENTUALLY, "the app runs its old code", || {
-        runs_code(&w) == was
-    })
-    .await;
+        let undo = async {
+            if !asked_first {
+                run_waiting.await.unwrap();
+            }
+            let undone = dave.apps().undo(&app, Some(true), None, Some(&mut dave_pk));
+            let undone = undone.await.map(wire).unwrap();
+            for data in &dirs {
+                calimero_log::testing::release_build(data, old);
+            }
+            undone
+        };
+        let run = async {
+            if asked_first {
+                let held = || dirs.iter().any(|data| undo_waits(data));
+                poll::until(poll::EVENTUALLY, "the undo waits", held).await;
+                // Logged times are whole seconds, and an undo of the run's own second wins anyway.
+                tokio::time::sleep(Duration::from_millis(1100)).await;
+            }
+            run_to_its_end(&mut w, &on, "1.2.0").await
+        };
+        let let_go = async {
+            waits.await;
+            hold(None);
+            let _sent = run_waits.send(());
+        };
+        let (run, undone, ()) = tokio::join!(run, undo, let_go);
+        assert_eq!(undone["restored"], true, "{first}: {undone}");
+        let why = run.failed.get(&w.app).map(|e| e["message"].clone());
+        let undone = calimero_node::system::RUN_UNDONE;
+        assert_eq!(why, Some(json!(undone)), "{first}: {run:?}");
+        let app = w.alice.apps().get(&w.app).await.map(wire).unwrap();
+        assert_eq!(app["lastUpgrade"]["undo"], true, "{first}: {app}");
+        assert_eq!(app["release"]["version"], "1.0.0", "{first}: {app}");
+        poll::until(
+            poll::EVENTUALLY,
+            &format!("{first}: the app runs its old code"),
+            || runs_code(&w) == was,
+        )
+        .await;
+    }
 }
 
 /// An undo that keeps the app's group and lands once a run switched the app is followed by the

@@ -3,6 +3,8 @@
 //!
 //! The file is a [`calimero_log::sealed_file`]: the pieces one after another, then the table, which
 //! is read first. A pack is authentic once its table opened, a piece once it was read to its end.
+//!
+//! Spec: [Pieces](https://calimero-network.github.io/core/protocol/operator/#pieces)
 
 use std::collections::BTreeSet;
 use std::io::{Read, Seek, Write};
@@ -38,7 +40,7 @@ const MAX_TABLE_BYTES: usize = 16 << 20;
 const TABLE_SPARE: usize = 64 << 10;
 const MAX_APPS: usize = 65_536;
 const MAX_PIECES: usize = 65_536;
-/// What a pack may need its reader to know, beyond [`PACK_FORMAT`].
+/// What a pack, a full copy or its proof may need its reader to know, beyond its format.
 const KNOWN: [&str; 0] = [];
 
 /// The hash that names a part (a segment) of a file.
@@ -126,7 +128,12 @@ pub struct Doubt {
 impl Doubt {
     /// Whether `proof` says nothing any more: the difference is open, or it was decided since.
     pub fn voids(&self, proof: &Proof) -> bool {
-        proof.at.index >= self.from && (self.open || proof.decided_at < self.decided_at)
+        self.voids_at(proof.at.index, proof.decided_at)
+    }
+
+    /// [`Self::voids`] a proof of entry `index` that counts after the decision of `decided_at`.
+    pub(crate) fn voids_at(&self, index: u64, decided_at: Option<u64>) -> bool {
+        index >= self.from && (self.open || decided_at < self.decided_at)
     }
 
     /// What this and `other`, of the same log, say together.
@@ -242,7 +249,7 @@ fn follows(before: Option<LogId>, next: LogId) -> bool {
 }
 
 /// Refuses what this release does not know of `needed`.
-fn known(needed: &[String]) -> eyre::Result<()> {
+pub(super) fn known(needed: &[String]) -> eyre::Result<()> {
     let unknown = needed.iter().find(|n| !KNOWN.contains(&n.as_str()));
     unknown.map_or(Ok(()), |n| Err(FileError::NeedsLater(n.clone()).into()))
 }
@@ -335,14 +342,19 @@ impl<W: Write> PackWriter<W> {
     /// The apps lie in the file as they are named: a caller draws their order anew for each pack,
     /// or whoever sees the files could follow one app by its place.
     pub fn app(&mut self, row: RowOf<'_>) -> eyre::Result<()> {
+        self.app_with(row, false)
+    }
+
+    /// [`Self::app`], but a piece that is `uncompressed` says nothing of its content by its size.
+    pub fn app_with(&mut self, row: RowOf<'_>, uncompressed: bool) -> eyre::Result<()> {
         let whole = !std::mem::replace(&mut self.broken, true);
         eyre::ensure!(whole, "a pack goes on after an app that failed");
-        self.add(row)?;
+        self.add(row, uncompressed)?;
         self.broken = false;
         Ok(())
     }
 
-    fn add(&mut self, row: RowOf<'_>) -> eyre::Result<()> {
+    fn add(&mut self, row: RowOf<'_>, uncompressed: bool) -> eyre::Result<()> {
         let RowOf {
             of,
             committed,
@@ -358,7 +370,7 @@ impl<W: Write> PackWriter<W> {
         eyre::ensure!(!self.full(), "a pack holds no more apps");
         eyre::ensure!(self.named.insert(of.clone()), "a pack names an app once");
         let pieces = match piece {
-            Some(p) => vec![self.piece(&of, p)?],
+            Some(p) => vec![self.piece(&of, p, uncompressed)?],
             None => Vec::new(),
         };
         let last = pieces.last().map(|p| p.last);
@@ -401,7 +413,7 @@ impl<W: Write> PackWriter<W> {
         Ok(())
     }
 
-    fn piece(&mut self, of: &History, p: PieceOf<'_>) -> eyre::Result<Piece> {
+    fn piece(&mut self, of: &History, p: PieceOf<'_>, uncompressed: bool) -> eyre::Result<Piece> {
         let from = self.out.at();
         let mut entries = p.entries;
         let Some(head) = entries.next().transpose()? else {
@@ -419,11 +431,12 @@ impl<W: Write> PackWriter<W> {
             count += 1;
             secret |= command_of(&entry).is_some_and(ComponentCmd::sets_secret);
             if let Some(frame) = list.push(&calimero_cbor::to_vec(&entry)?)? {
-                (self.out).frame_with(ENTRIES, &context, &frame, std::mem::take(&mut secret))?;
+                let whole = std::mem::take(&mut secret) || uncompressed;
+                (self.out).frame_with(ENTRIES, &context, &frame, whole)?;
             }
         }
         if let Some(frame) = list.end() {
-            (self.out).frame_with(ENTRIES, &context, &frame, secret)?;
+            (self.out).frame_with(ENTRIES, &context, &frame, secret || uncompressed)?;
         }
         eyre::ensure!(
             last == Some(p.last),

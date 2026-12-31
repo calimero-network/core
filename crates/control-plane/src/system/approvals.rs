@@ -226,7 +226,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             approved,
             proof,
         } => {
-            let proven = proofs.fresh(proofs.operator(proof)?)?;
+            let proven = proofs.fresh_operator(proof)?;
             release_stated(proofs, proven, "cluster", version, *approved)
         }
         SystemCmd::SetOutboundApproval {
@@ -297,7 +297,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             after,
             proof,
         } => {
-            let (statement, used) = proofs.fresh(proofs.operator(proof)?)?;
+            let (statement, used) = proofs.fresh_operator(proof)?;
             proofs.states(&statement, "cluster", "__release_deadline", &|args| {
                 args["version"] == json!(version) && args["after"] == json!(after)
             })?;
@@ -339,7 +339,7 @@ fn authorize_outbound(
     consent: &Value,
 ) -> Result<Option<String>, Rejection> {
     let (statement, used) = if *scope == ReleaseScope::Cluster {
-        proofs.fresh(proofs.operator(consent)?)?
+        proofs.fresh_operator(consent)?
     } else {
         proofs.fresh(proofs.consent_of(actor, consent)?)?
     };

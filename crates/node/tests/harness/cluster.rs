@@ -116,6 +116,16 @@ pub async fn ops_signed(
         .await
 }
 
+/// The operator's statement as a signer makes it now: it expires in a day.
+pub fn operator_statement(
+    subject: &str,
+    method: &str,
+    args: &serde_json::Value,
+) -> calimero_node::proof::Statement {
+    let expires = calimero_node::types::now_secs() + calimero_node::proof::OPERATOR_STATEMENT_SECS;
+    calimero_node::proof::Statement::for_operator(subject, method, args, expires)
+}
+
 /// The operator key's signature over `message`.
 pub fn operator_sign(message: &[u8]) -> Vec<u8> {
     use ed25519_dalek::Signer;
@@ -214,6 +224,7 @@ pub fn node_config(id: u64, peers: &BTreeMap<u64, String>, dir: &std::path::Path
             election_max_ms: 1000,
             snapshot_every: 200,
             snapshot_scale_bytes: None,
+            ordered_tags: calimero_node::component::records::as_tested(),
             ..calimero_log::Config::default()
         },
         read_wait: Duration::from_secs(2),

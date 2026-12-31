@@ -584,7 +584,7 @@ A node registered as a replica becomes a learner only after it attests its trans
 
 - Every site that picks nodes for the cluster's work reads `SystemState::replica_nodes` / `replica_node(id)`, never `nodes`; a ceremony holder is resolved the same way.
 - `internal/cluster-key` refuses a job node, `/ops/placement` lists it with its `role`, and app counts stay replica-only.
-- Nodes are reached by id: Raft's `PeerTransport::send` uses `Node::replica_addr(id)` (the directory's address, else `--peers`; none for a job node).
+- Nodes are reached by id: Raft's `PeerTransport::send` uses `Node::replica_addr(id)` (the directory's address, else the one a peer named to a new node, else `--peers`; none for a job node).
 - `internal/cluster-key` uses `Node::key_recipient_addr(id)`: the directory's address, else the system group's membership, else `--peers` before genesis only.
 - Address-only callers (`Node::peer`, so `peer_post` and streams) compare normalized addresses (`system::normalize_addr`) and refuse any that is not a replica's.
 

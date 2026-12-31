@@ -34,6 +34,7 @@ import kotlinx.serialization.Contextual
  * @param minute 
  * @param founding 
  * @param unproven 
+ * @param broughtBack 
  */
 @Serializable
 
@@ -46,7 +47,10 @@ data class OpsBuildRequest (
     val founding: kotlin.String? = null,
 
     @SerialName(value = "unproven")
-    val unproven: kotlin.Boolean? = null
+    val unproven: kotlin.Boolean? = null,
+
+    @SerialName(value = "broughtBack")
+    val broughtBack: kotlin.String? = null
 
 ) {
 

@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::ops::Bound;
 
-use crate::state::{bounds, KeyBounds, KeyValue, StateView};
+use crate::state::{bounds, KeyBounds, KeyValue, ReadFault, StateView};
 use crate::types::Write;
 
 /// One write to a key: the run's write sequence number and the value (`None` deletes).
@@ -111,22 +111,23 @@ impl Cursor {
     /// the next batch starts with. The first entry is always returned, so a cursor never
     /// stalls on one entry larger than `max_bytes`. The committed side is read lazily, one
     /// entry ahead of the merge, so at most `max + 1` entries are held at once; `buffered`
-    /// is raised to that count and to the bytes they hold.
+    /// is raised to that count and to the bytes they hold. `cached` reads the committed side as
+    /// [`StateView`] says; a fault there ends the cursor's run.
     pub(crate) fn next_batch(
         &mut self,
-        state: &dyn StateView,
+        (state, cached): (&dyn StateView, bool),
         overlay: &Overlay,
         max: usize,
         max_bytes: usize,
         buffered: &mut Buffered,
-    ) -> Vec<KeyValue> {
+    ) -> Result<Vec<KeyValue>, ReadFault> {
         let mut out = Vec::new();
         let mut bytes = 0_usize;
         if max == 0 {
-            return out;
+            return Ok(out);
         }
         let Some(window) = self.remaining() else {
-            return out;
+            return Ok(out);
         };
         let seq = self.seq;
         let overlay_side = overlay.slots.range::<[u8], _>(window);
@@ -140,12 +141,12 @@ impl Cursor {
             .filter_map(|(key, versions)| as_of(versions, seq).map(|value| (key, value)));
         let mut overlay_head = overlay_side.next();
         let (base_start, base_end) = self.committed_window();
-        let mut base = state.range(&base_start, &base_end, self.reverse);
+        let mut base = state.range(&base_start, &base_end, self.reverse, cached);
         let mut pending: Option<KeyValue> = None;
 
         while out.len() < max {
             if pending.is_none() {
-                pending = base.next();
+                pending = base.next().transpose()?;
             }
             let order = match (&overlay_head, &pending) {
                 (None, None) => break,
@@ -202,7 +203,7 @@ impl Cursor {
             out.len() + usize::from(pending.is_some()),
             bytes + pending_bytes,
         );
-        out
+        Ok(out)
     }
 
     /// The part of `[start, end)` not yet returned, as overlay bounds.

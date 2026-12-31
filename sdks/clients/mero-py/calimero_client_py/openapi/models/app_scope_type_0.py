@@ -19,11 +19,13 @@ class AppScopeType0:
         kind (AppScopeType0Kind):
         org (str):
         personal (Union[Unset, bool]):
+        joint (Union[Unset, bool]):
     """
 
     kind: AppScopeType0Kind
     org: str
     personal: Union[Unset, bool] = UNSET
+    joint: Union[Unset, bool] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -32,6 +34,8 @@ class AppScopeType0:
         org = self.org
 
         personal = self.personal
+
+        joint = self.joint
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -43,6 +47,8 @@ class AppScopeType0:
         )
         if personal is not UNSET:
             field_dict["personal"] = personal
+        if joint is not UNSET:
+            field_dict["joint"] = joint
 
         return field_dict
 
@@ -55,10 +61,13 @@ class AppScopeType0:
 
         personal = d.pop("personal", UNSET)
 
+        joint = d.pop("joint", UNSET)
+
         app_scope_type_0 = cls(
             kind=kind,
             org=org,
             personal=personal,
+            joint=joint,
         )
 
         app_scope_type_0.additional_properties = d

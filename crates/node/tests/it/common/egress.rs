@@ -166,10 +166,15 @@ async fn raise(c: &Cluster) {
 /// Raises a cluster held at an older version ([`calimero_node::testing::advertise_cluster_version`])
 /// to this build's, on every node but the `behind` whose root a test holds.
 pub async fn raise_to_this_build(nodes: &[Arc<Node>], behind: usize) {
-    let to = calimero_node::system::cluster_version::supported();
+    raise_to(nodes, behind, None).await;
+}
+
+/// [`raise_to_this_build`], or to the older version `to`.
+async fn raise_to(nodes: &[Arc<Node>], behind: usize, to: Option<&'static str>) {
     for n in nodes {
-        calimero_node::testing::advertise_cluster_version(&n.config.public_url, None);
+        calimero_node::testing::advertise_cluster_version(&n.config.public_url, to);
     }
+    let to = to.unwrap_or(calimero_node::system::cluster_version::supported());
     for _ in 0..200 {
         for n in nodes {
             let pass = n.raise_cluster_version_once();
@@ -185,15 +190,15 @@ pub async fn raise_to_this_build(nodes: &[Arc<Node>], behind: usize) {
 }
 
 /// Raises the cluster of `nodes`, which moves an app the way of 1.0.13, between the two writes of the
-/// move held at step 1.
-pub async fn raise_between_the_writes(nodes: &[Arc<Node>]) {
+/// move held at step 1, to `to` or this build's version.
+pub async fn raise_between_the_writes(nodes: &[Arc<Node>], to: Option<&'static str>) {
     use calimero_node::testing::{hold_org_moves, parked_org_moves};
     let at = |n: &Arc<Node>| parked_org_moves(&n.config.data_dir, 1) == 1;
     until(EVENTUALLY, "the target has the app", || {
         nodes.iter().any(at)
     })
     .await;
-    raise_to_this_build(nodes, 0).await;
+    raise_to(nodes, 0, to).await;
     for n in nodes {
         hold_org_moves(&n.config.data_dir, 1, false);
     }

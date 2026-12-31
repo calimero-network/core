@@ -333,10 +333,19 @@ fn a_minute_no_pack_names_or_calls_complete_is_refused_with_the_nearest() {
         e.to_string().contains("before it is none, after it 2"),
         "{e}"
     );
-    assert_eq!(
-        plan(&b, 9).unwrap_err(),
-        Refusal::NotNamed(near(Some(4), None))
-    );
+    // Only after the last minute that can be had may a later pack still say more.
+    let quiet = "named only every 10 minutes: ask again after that, or take the nearest";
+    let e = plan(&b, 9).unwrap_err();
+    assert_eq!(e, Refusal::NotNamed(near(Some(4), None)));
+    assert!(e.to_string().contains(quiet), "{e}");
+    for near in [
+        near(Some(1), Some(4)),
+        near(None, Some(2)),
+        near(None, None),
+    ] {
+        let e = Refusal::NotNamed(near);
+        assert!(!e.to_string().contains(quiet), "{e}");
+    }
     let empty = plan(&backups(vec![], vec![]), 1).unwrap_err();
     assert_eq!((&empty, empty.code()), (&Refusal::None, "BACKUP_NOT_FOUND"));
 }
@@ -862,7 +871,7 @@ fn a_copy_shows_how_far_the_app_was_too() {
 #[test]
 fn a_plan_says_what_is_at_hand_after_its_end() {
     let all = plan(&backups(good(), minutes()), 1).unwrap();
-    assert_eq!((all.newest, all.hole_after, all.end_at), (4, false, 70));
+    assert_eq!((all.hole_after, all.end_at), (false, 70));
     assert_eq!((all.packs_of, all.voters), ([1].into(), [1, 2, 3].into()));
     assert_eq!(
         all.at_end,
@@ -874,7 +883,7 @@ fn a_plan_says_what_is_at_hand_after_its_end() {
     assert!(p.hole_after, "36-40 is at hand, and 21-35 is not");
     rows.truncate(1);
     let p = plan(&backups(good(), rows.clone()), 1).unwrap();
-    assert_eq!((p.newest, p.hole_after), (1, false));
+    assert!(!p.hole_after);
     // Every piece after it is lost, and one idle row, or one copy, shows that there were some.
     let mut idle = says(3, None, 35);
     idle.complete = false;
