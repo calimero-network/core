@@ -385,12 +385,12 @@ def rolling_upgrade(ctx, cl):
     apps = ops_status(cl)["apps"]
     check(apps == 1, f"ops status counts {apps} apps, want 1")
     check(not errors, f"refused writes under the upgrade: {errors[:3]}")
-    entries = alice.view(app, "entries")["result"]
-    lost = {k: v for k, v in acked.items() if entries.get(k) != v}
+    # Key by key: a list answers 1000 entries at most, and a fast machine writes more.
+    lost = [k for k, v in acked.items() if alice.view(app, "get", {"key": k})["result"] != v]
     ctx.note(f"{len(acked)} acknowledged writes during the upgrade, {len(retries)} retried answers"
              + (f" (first: {sorted(set(retries))[:3]})" if retries else ""))
     check(len(acked) > 0, "no write was acknowledged during the upgrade")
-    check(not lost, f"acknowledged writes lost: {list(lost)[:10]}")
+    check(not lost, f"acknowledged writes lost: {lost[:10]}")
 
 
 # The kv-store fuzzy load: workflows/fuzzy-tests/kv-store/scenarios/fuzzy-test.json, the same
