@@ -213,12 +213,12 @@ fn unavailable(why: &str) -> ApiError {
 
 impl Node {
     /// This node's restore point directory.
-    pub(super) fn restore_points_dir(&self) -> PathBuf {
+    pub(crate) fn restore_points_dir(&self) -> PathBuf {
         self.config.data_dir.join(RESTORE_POINTS_DIR)
     }
 
     /// Where the states undos took back are kept on this node.
-    pub(super) fn kept_states_dir(&self) -> PathBuf {
+    pub(crate) fn kept_states_dir(&self) -> PathBuf {
         self.config.data_dir.join(KEPT_STATES_DIR)
     }
 
@@ -228,34 +228,10 @@ impl Node {
         off_workers(|| crate::backup::find(&dir, self.cluster_key(), app_id, name)).ok()
     }
 
-    /// Take a restore point of `app_id`, which this node hosts, within `wait`
-    /// ([`Self::copy_state_here`]), of a snapshot at or past `at_least` where the node that asks
-    /// has had that confirmed already.
-    pub(crate) async fn take_restore_point_here(
-        &self,
-        app_id: &str,
-        wait: Duration,
-        at_least: Option<u64>,
-    ) -> Result<RestorePointFile, ApiError> {
-        let dir = self.restore_points_dir();
-        self.copy_state_here(app_id, wait, at_least, dir).await
-    }
-
-    /// Keep the newest state of `app_id`, which this node hosts, before an undo takes it back
-    /// ([`Self::copy_state_here`]).
-    pub(crate) async fn keep_state_here(
-        &self,
-        app_id: &str,
-        wait: Duration,
-    ) -> Result<RestorePointFile, ApiError> {
-        let dir = self.kept_states_dir();
-        self.copy_state_here(app_id, wait, None, dir).await
-    }
-
     /// Copy the snapshot of `app_id`'s group into `dir` beside its manifest, once it holds all
     /// the group had committed when this was asked, or `at_least`. `503` when that takes longer
     /// than `wait`, the copy included; the snapshot goes on being built, so the next try finds it further.
-    async fn copy_state_here(
+    pub(crate) async fn copy_state_here(
         &self,
         app_id: &str,
         wait: Duration,
@@ -297,10 +273,21 @@ impl Node {
                 "this replica is behind the app's group",
             ));
         }
-        let snap = match tokio::time::timeout_at(by, self.fresh_snapshot(&g)).await {
-            Ok(snap) => snap.map(Some),
+        let ended = tokio::time::sleep_until(by);
+        #[cfg(feature = "testing")]
+        let ended = async {
+            tokio::select! {
+                () = ended => {}
+                () = crate::testing::restore_point_given_up(&self.config.data_dir) => {}
+            }
+        };
+        let snap = tokio::select! {
+            biased;
+            snap = self.fresh_snapshot(&g) => {
+                snap.map(|(last, id, file)| Some((last.map_or(0, |l| l.index), id, file)))
+            }
             // The one there now may still hold all that is needed.
-            Err(_) => self.engine.snapshot_file(g.id()),
+            () = ended => self.engine.snapshot_file(g.id()),
         };
         let (mut index, snapshot_id, file) = snap
             .map_err(|e| internal(&e))?
@@ -343,6 +330,7 @@ impl Node {
                 // Taken again: kept from now on, as no record names it yet.
                 for name in [&name, &format!("{name}{}", crate::backup::MANIFEST_SUFFIX)] {
                     let path = dir.join(app_id).join(name);
+                    #[expect(clippy::disallowed_methods, reason = "only its time is set")]
                     let file = std::fs::File::options().write(true).open(path)?;
                     file.set_modified(std::time::SystemTime::now())?;
                 }
@@ -525,12 +513,12 @@ impl Node {
             } else {
                 left.saturating_sub(PEERS_WAIT)
             };
-            let copied = if op == "keep" {
-                self.keep_state_here(&app.app_id, wait).await
+            let (at_least, dir) = if op == "keep" {
+                (None, self.kept_states_dir())
             } else {
-                self.take_restore_point_here(&app.app_id, wait, Some(needed))
-                    .await
+                (Some(needed), self.restore_points_dir())
             };
+            let copied = self.copy_state_here(&app.app_id, wait, at_least, dir).await;
             match copied {
                 Ok(file) if of_app(&file) => return Ok(file),
                 Ok(_) => last = Some(ApiError::unavailable("this replica holds another group")),
@@ -918,18 +906,28 @@ impl Node {
             .ok_or_else(|| ApiError::unavailable("the node is shutting down"))?;
         let app_id = app_id.to_owned();
         self.spawn_until_stopped(async move {
-            // Another try may hold the app, or a move, which ends once this node dropped the group it left.
+            // Another try may hold the app, or a move, which ends once this node dropped the group it
+            // left: that waits for the seed, so the seed reads it before the move ends.
+            let mut read = false;
             let moving = loop {
                 let moving = me.begin_move(&app_id);
                 let under_way = me.sys(|s| {
-                    (s.apps.records.get(&app_id))
-                        .is_some_and(|a| a.group == group && a.restore.is_some())
+                    let app = s.apps.records.get(&app_id);
+                    app.filter(|a| a.group == group && a.restore.is_some())
+                        .cloned()
                 });
-                if !under_way {
+                let Some(app) = under_way else {
                     return;
-                }
+                };
                 if let Some(moving) = moving {
                     break moving;
+                }
+                if !std::mem::replace(&mut read, true) {
+                    // What fails here is tried again once the app is held no more.
+                    let _read = me.read_secrets_again(&app).await;
+                }
+                if me.seed_has_read(&app_id) {
+                    me.stop_read_group(&app_id).await;
                 }
                 tokio::time::sleep(HELD_PAUSE).await;
             };

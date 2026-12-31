@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::system::{
-    difference_args, DifferenceRecord, Sighting, DIFFERENCE_CHANGED, MAX_DIFFERING_NODES,
-    MAX_SIGHTINGS, STILL_IN_GROUP,
+    difference_args, DifferenceRecord, FoundedAgain, Sighting, DIFFERENCE_CHANGED,
+    MAX_DIFFERING_NODES, MAX_SIGHTINGS, STILL_IN_GROUP,
 };
 
 const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -375,6 +375,10 @@ fn a_record_stays_until_it_is_decided_or_its_app_is_deleted() {
             std::slice::from_ref(&node),
             3,
             "second".into(),
+            FoundedAgain {
+                at: 9000,
+                backup_at: 8000,
+            },
         );
     };
     founded(&mut m);

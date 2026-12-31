@@ -134,6 +134,7 @@ from .openapi.api.ops import ops_deployment as _ops_deployment
 from .openapi.api.ops import ops_deployments_granted as _ops_deployments_granted
 from .openapi.api.ops import ops_differences as _ops_differences
 from .openapi.api.ops import ops_digest_difference as _ops_digest_difference
+from .openapi.api.ops import ops_drain_node as _ops_drain_node
 from .openapi.api.ops import ops_groups as _ops_groups
 from .openapi.api.ops import ops_instance_cap_get as _ops_instance_cap_get
 from .openapi.api.ops import ops_instance_cap_set as _ops_instance_cap_set
@@ -2599,6 +2600,8 @@ class Auth(Group):
         *,
         label=UNSET,
         apps=UNSET,
+        package=UNSET,
+        org=UNSET,
         methods=UNSET,
         read_only=UNSET,
         allow_confirm=UNSET,
@@ -2609,13 +2612,15 @@ class Auth(Group):
     ):
         """Make an API key (`POST /auth/apikeys`, `apikey_create`).
 
-        Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`; `upgrades` makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with `upgrades`) names confirm call methods of the key's own `apps` that the same passkey approves, each naming the new key: every string argument exactly `key:$key` is written `key:<keyId>` (a follow-up without one is `400 BAD_FOLLOW_UP`), the consent and the system log state each call's arguments only by hash (`argsHash`: SHA-256 of a 16-byte salt, then the arguments as the `412` echoes them, keys sorted by UTF-8 bytes, in compact JSON), the `412` details list them so (`then`), and the retry runs them in order before making the key; the first that fails answers `422 FOLLOW_UP_FAILED` (`details: { index, app, method, error, applied }`) and no key is made. A key write that fails after follow-ups ran adds `applied` and `keyWrite` (`refused`, or `unknown` when it may still land: list the keys and revoke it if unwanted) to its error's `details`. `412` first. The key is shown once.
+        Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`. `package` makes a package key, scoped to an app rather than to some of its instances: it reaches every instance of that package the account reaches, those made later included, and creates more of them (`POST /apps`, unless read-only or scoped to `methods`); with `org`, only in that organization. `package` goes with neither `apps` nor `upgrades`, and `org` only with `package` (`400 BAD_PACKAGE_KEY`); a package the account cannot use and an organization it is not in are `404`; until every node runs a release that keeps the limit it is `409 FEATURE_NOT_ACTIVE`. `upgrades` makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with `upgrades`) names confirm call methods of the key's own `apps` that the same passkey approves, each naming the new key: every string argument exactly `key:$key` is written `key:<keyId>` (a follow-up without one is `400 BAD_FOLLOW_UP`), the consent and the system log state each call's arguments only by hash (`argsHash`: SHA-256 of a 16-byte salt, then the arguments as the `412` echoes them, keys sorted by UTF-8 bytes, in compact JSON), the `412` details list them so (`then`), and the retry runs them in order before making the key; the first that fails answers `422 FOLLOW_UP_FAILED` (`details: { index, app, method, error, applied }`) and no key is made. A key write that fails after follow-ups ran adds `applied` and `keyWrite` (`refused`, or `unknown` when it may still land: list the keys and revoke it if unwanted) to its error's `details`. `412` first. The key is shown once.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
         Args:
             label: body `label`
             apps: body `apps`
+            package: body `package`
+            org: body `org`
             methods: body `methods`
             read_only: body `readOnly`
             allow_confirm: body `allowConfirm`
@@ -2633,6 +2638,8 @@ class Auth(Group):
             {
                 "label": label,
                 "apps": apps,
+                "package": package,
+                "org": org,
                 "methods": methods,
                 "readOnly": read_only,
                 "allowConfirm": allow_confirm,
@@ -3884,6 +3891,9 @@ _OPS_DIGEST_DIFFERENCE = Operation(
     answer="json",
     operator=True,
 )
+_OPS_DRAIN_NODE = Operation(
+    _ops_drain_node, "ops_drain_node", body=ProofOnly, answer="json", operator=True
+)
 _OPS_GROUPS = Operation(
     _ops_groups,
     "ops_groups",
@@ -4278,10 +4288,10 @@ class Ops(Group):
         """
         return self._run(_OPS_BACKUP_KEY, (), {}, None)
 
-    def build(self, *, app, minute, founding=UNSET, unproven=UNSET):
+    def build(self, *, app, minute, founding=UNSET, unproven=UNSET, brought_back=UNSET):
         """Build the state an app had at a minute (`POST /ops/apps/{app}/build`, `ops_build`).
 
-        From the full copies and packs in the receiving node's `--backup-dir`, never relayed to another; `409 NO_BACKUP_DIR` without one, `404 BACKUP_NOT_FOUND` where no such file of the app is there. `minute` is a Unix minute (seconds since the epoch, divided by 60): the state is the one after the last entry of that minute. `founding` names the founding of the cluster it is of, needed where files of more than one are at hand (`409 FOUNDING_NOT_CLEAR`, whose `details` name them). A state the replicas are not known to have agreed on is refused `409 NOT_PROVEN` unless `unproven` is sent. The app runs on meanwhile. Answers once the state is built, and goes on when the caller goes away (`GET` then says how it went); one is built at a time on a node, another is refused `409 BUILD_IN_PROGRESS`. The state is kept on that node for a day, for `POST /ops/apps/{app}/restore { built }`.
+        From the full copies and packs in the receiving node's `--backup-dir`, never relayed to another; `409 NO_BACKUP_DIR` without one, `404 BACKUP_NOT_FOUND` where no such file of the app is there. `minute` is a Unix minute (seconds since the epoch, divided by 60): the state is the one after the last entry of that minute. `founding` names the founding of the cluster it is of, needed where files of more than one are at hand (`409 FOUNDING_NOT_CLEAR`, whose `details` name them). A state the replicas are not known to have agreed on is refused `409 NOT_PROVEN` unless `unproven` is sent. `broughtBack` names a request whose uploaded backups were brought back into `{backup-dir}/.brought-back/{id}/`: the state is built from those alone, once they are all there for this app and minute, else `409 NOT_BROUGHT_BACK`. The app runs on meanwhile. Answers once the state is built, and goes on when the caller goes away (`GET` then says how it went); one is built at a time on a node, another is refused `409 BUILD_IN_PROGRESS`. The state is kept on that node for `restoreFilesKeptHours` (`GET /ops/quotas`; a day by default), for `POST /ops/apps/{app}/restore { built }`.
 
         **Who:** the ops token.
 
@@ -4290,6 +4300,7 @@ class Ops(Group):
             minute: body `minute`
             founding: body `founding`
             unproven: body `unproven`
+            brought_back: body `broughtBack`
 
         Returns: StateBuilt
         """
@@ -4297,13 +4308,18 @@ class Ops(Group):
             _OPS_BUILD,
             (app,),
             {},
-            {"minute": minute, "founding": founding, "unproven": unproven},
+            {
+                "minute": minute,
+                "founding": founding,
+                "unproven": unproven,
+                "broughtBack": brought_back,
+            },
         )
 
     def build_status(self, *, app):
         """How the last build of an app's state went (`GET /ops/apps/{app}/build`, `ops_build_status`).
 
-        On the receiving node, never relayed to another: whether it runs, what it built, or the error it ended with. `404 NOT_FOUND` where none was asked for in the last day.
+        On the receiving node, never relayed to another: whether it runs, what it built, or the error it ended with. `404 NOT_FOUND` where none was asked for lately (`restoreFilesKeptHours`).
 
         **Who:** the ops token.
 
@@ -4464,10 +4480,25 @@ class Ops(Group):
             operator_proof=operator_proof,
         )
 
+    def drain_node(self, *, id, operator_proof=None):
+        """Drain a node before its apps move (`POST /ops/nodes/{id}/drain`, `ops_drain_node`).
+
+        Marks a node that apps still keep replicas on as on its way out, to leave the cluster fewer than 3 replica nodes: nothing new is placed on it, tenant and session groups move their votes off it, and an app may be moved onto the nodes that stay, however few. Nothing is removed: move the apps, then `DELETE /ops/nodes/{id}`, which refuses as ever while an app is on the node. Signed as the removal is, over `cluster / __remove_node / { id }`, without spending it. Refused `400` where no other replica node stays, `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.21. Again: changes nothing. Registering the node again ends the drain.
+
+        **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+
+        Args:
+            id: path
+            operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
+
+        Returns: OpsDrainNodeResponse200
+        """
+        return self._run(_OPS_DRAIN_NODE, (id,), {}, {}, operator_proof=operator_proof)
+
     def groups(self, *, cursor=UNSET, limit=UNSET):
         """The control-plane groups on this node (`GET /ops/groups`, `ops_groups`).
 
-        Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (what its state's rows take here) and `backup` (its newest backup, while this node backs it up). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.
+        Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (what its state's rows take here) and `backup` (its newest backup, while this node backs it up; a session group has none). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.
 
         **Who:** the ops token.
 
@@ -4922,10 +4953,17 @@ class Ops(Group):
         max_ref_export_streams_per_node=UNSET,
         max_client_connections_per_node=UNSET,
         max_reserved_connections_per_node=UNSET,
+        backup_kept_days=UNSET,
+        deleted_app_backup_kept_days=UNSET,
+        restore_files_kept_hours=UNSET,
+        max_restore_build_hours=UNSET,
+        backup_log_bytes_per_app=UNSET,
+        backup_log_bytes_per_node=UNSET,
         max_concurrent_runs=UNSET,
         compute_fuel=UNSET,
         max_file_bytes=UNSET,
         max_orgs=UNSET,
+        uncompressed_backups=UNSET,
         operator_proof=None,
     ):
         """Change quotas (`POST /ops/quotas`, `ops_quotas_set`).
@@ -4960,10 +4998,17 @@ class Ops(Group):
             max_ref_export_streams_per_node: body `maxRefExportStreamsPerNode`
             max_client_connections_per_node: body `maxClientConnectionsPerNode`
             max_reserved_connections_per_node: body `maxReservedConnectionsPerNode`
+            backup_kept_days: body `backupKeptDays`
+            deleted_app_backup_kept_days: body `deletedAppBackupKeptDays`
+            restore_files_kept_hours: body `restoreFilesKeptHours`
+            max_restore_build_hours: body `maxRestoreBuildHours`
+            backup_log_bytes_per_app: body `backupLogBytesPerApp`
+            backup_log_bytes_per_node: body `backupLogBytesPerNode`
             max_concurrent_runs: body `maxConcurrentRuns`
             compute_fuel: body `computeFuel`
             max_file_bytes: body `maxFileBytes`
             max_orgs: body `maxOrgs`
+            uncompressed_backups: body `uncompressedBackups`
             operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
 
         Returns: OpsQuotasSetResponse200
@@ -4998,10 +5043,17 @@ class Ops(Group):
                 "maxRefExportStreamsPerNode": max_ref_export_streams_per_node,
                 "maxClientConnectionsPerNode": max_client_connections_per_node,
                 "maxReservedConnectionsPerNode": max_reserved_connections_per_node,
+                "backupKeptDays": backup_kept_days,
+                "deletedAppBackupKeptDays": deleted_app_backup_kept_days,
+                "restoreFilesKeptHours": restore_files_kept_hours,
+                "maxRestoreBuildHours": max_restore_build_hours,
+                "backupLogBytesPerApp": backup_log_bytes_per_app,
+                "backupLogBytesPerNode": backup_log_bytes_per_node,
                 "maxConcurrentRuns": max_concurrent_runs,
                 "computeFuel": compute_fuel,
                 "maxFileBytes": max_file_bytes,
                 "maxOrgs": max_orgs,
+                "uncompressedBackups": uncompressed_backups,
             },
             operator_proof=operator_proof,
         )
@@ -5161,11 +5213,12 @@ class Ops(Group):
         use_backup_secrets=UNSET,
         built=UNSET,
         unproven=UNSET,
+        group=UNSET,
         operator_proof=None,
     ):
         """Restore an app from its sealed backup (`POST /ops/apps/{app}/restore`, `ops_restore`).
 
-        Signed over `<app> / __restore_app / { backup, sha256 }`, and for a pinned instance (its record's `lineage`) `bundle` and `computeBundle` too, what the restore runs; with `useBackupSecrets` also `useBackupSecrets: true`. The app keeps the secret values it had when the restore started; where its group does not confirm them, `409 PRESENT_SECRETS_UNREACHABLE` and nothing is restored, unless `useBackupSecrets` takes the backup's (only from the cluster version of `presentSecrets` on: `409 FEATURE_NOT_ACTIVE` below it). An app that waits for its backup in a cluster founded again gets the backup's without it. `built` names a state built on the receiving node (`POST /ops/apps/{app}/build`) instead of a backup, which is kept for a day; one that nothing proves (`-unproven` in its name, and so in what is signed) is refused `409 NOT_PROVEN` unless `unproven` is sent. The bytes of the app's files come from beside the backup, `{app}/segments` of `--backup-dir` or a node that serves them; `409 RECOVERY_SEGMENTS_MISSING` names what is nowhere. The receiving node holds the backup (`backup`, in `{app}/` of its `--backup-dir` or, on the founder of a cluster founded again, of `--restore-from`, first there for an app that waits for its backup; when left out, the one an earlier restore that is not done took, else the newest of the app's present group, or after a founding of the group backed up last) and seeds the restore; answers once every replica holds the restored state: the rows restored, the backup (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app group's Raft status. `recovery` restores from a recovery-disk file instead (in the app's holder's directory under `--recover-from`, else `--recovery-dir`), opened with the data key its holder opened from it (hex); `backup` is then the file's name and `sha256` its body's. A pinned instance (its record's `lineage`) is restored only from a backup whose bundle a release of its own package and publisher ships (`409 OUTSIDE_LINEAGE`), never one older than its `floor` (`409 LINEAGE_OLDER_RELEASE`), whoever signs it, each before the signature is asked for.
+        Signed over `<app> / __restore_app / { org, backup, sha256, index, unproven, group, replicas, bundle, computeBundle, useBackupSecrets }`: the organization the app is in, the backup, the group the app leaves, the nodes and the code it runs on after. Below the cluster version of `operatorStatements`, over `{ backup, sha256 }`, for a pinned instance (its record's `lineage`) `bundle` and `computeBundle` too, and with `useBackupSecrets` also `useBackupSecrets: true`. The app keeps the secret values it had when the restore started; where its group does not confirm them, `409 PRESENT_SECRETS_UNREACHABLE` and nothing is restored, unless `useBackupSecrets` takes the backup's (only from the cluster version of `presentSecrets` on: `409 FEATURE_NOT_ACTIVE` below it). An app that waits for its backup in a cluster founded again gets the backup's without it. `built` names a state built on the receiving node (`POST /ops/apps/{app}/build`) instead of a backup, which is kept for `restoreFilesKeptHours`; one that nothing proves (`-unproven` in its name, and so in what is signed) is refused `409 NOT_PROVEN` unless `unproven` is sent. `group` names the app group the caller expects to replace: `409 APP_GROUP_CHANGED`, and nothing is changed, where the app is in another one by then. An app of an organization a joint account owns is restored only while it waits for its backup in a cluster founded again, until that restore is done (from the cluster version of `jointRestores` on: `409 FEATURE_NOT_ACTIVE` below it), and never from a state that nothing proves; any other is refused `400 REJECTED` before the signature is asked for. The bytes of the app's files come from beside the backup, `{app}/segments` of `--backup-dir` or a node that serves them; `409 RECOVERY_SEGMENTS_MISSING` names what is nowhere. The receiving node holds the backup (`backup`, in `{app}/` of its `--backup-dir` or, on the founder of a cluster founded again, of `--restore-from`, first there for an app that waits for its backup; when left out, the one an earlier restore that is not done took, else the newest of the app's present group, or after a founding of the group backed up last) and seeds the restore; answers once every replica holds the restored state: the rows restored, the backup (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app group's Raft status. `recovery` restores from a recovery-disk file instead (in the app's holder's directory under `--recover-from`, else `--recovery-dir`), opened with the data key its holder opened from it (hex); `backup` is then the file's name and `sha256` its body's. A pinned instance (its record's `lineage`) is restored only from a backup whose bundle a release of its own package and publisher ships (`409 OUTSIDE_LINEAGE`), never one older than its `floor` (`409 LINEAGE_OLDER_RELEASE`), whoever signs it, each before the signature is asked for.
 
         **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
 
@@ -5176,6 +5229,7 @@ class Ops(Group):
             use_backup_secrets: body `useBackupSecrets`
             built: body `built`
             unproven: body `unproven`
+            group: body `group`
             operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
 
         Returns: AppRestored
@@ -5190,6 +5244,7 @@ class Ops(Group):
                 "useBackupSecrets": use_backup_secrets,
                 "built": built,
                 "unproven": unproven,
+                "group": group,
             },
             operator_proof=operator_proof,
         )
@@ -5417,7 +5472,7 @@ class Ops(Group):
     def set_replicas(self, *, app, replicas, operator_proof=None):
         """Move an app's replicas (`POST /ops/apps/{app}/replicas`, `ops_set_replicas`).
 
-        Signed over `<app> / __set_replicas / { replicas }` (sorted); at least `min(3, nodes)` registered nodes (fewer only where a majority of the app's group confirms that exactly those vote in it now, and not during a restore), each on a release the app's owner approved. The set it already has answers `unchanged: true`. `status` is the app group's Raft status when the move finished (as the leader saw it).
+        Signed over `<app> / __set_replicas / { replicas, org }` (`org`: the organization the app is in, named from the cluster version of `operatorStatements` on; `replicas` sorted); at least `min(3, nodes)` registered nodes, a node being drained not counted (fewer only where a majority of the app's group confirms that exactly those vote in it now, and not during a restore), each on a release the app's owner approved. The set it already has answers `unchanged: true`. `status` is the app group's Raft status when the move finished (as the leader saw it).
 
         **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
 
@@ -5560,7 +5615,7 @@ class Ops(Group):
     ):
         """Upgrade an app as the operator (`POST /ops/apps/{app}/upgrade`, `ops_upgrade`).
 
-        To a release the operator installed, where the operator holds app upgrades. A pinned instance (its record's `lineage`) is held to its package, publisher and forward order as for anyone (`409 OUTSIDE_LINEAGE`, `409 LINEAGE_OLDER_RELEASE`). `error` is the app log's error value (`null` when it ran), free-form: the app's own. A restore point is taken first, the week's way back (`POST /apps/{app}/undo`); where none can be, `503 RESTORE_POINT_NOT_TAKEN` and nothing ran, unless `withoutRestorePoint` says to go on without one.
+        Signed over `<app> / __upgrade / { bundle, migrate, org }` (`org`: the organization the app is in, named from the cluster version of `operatorStatements` on). To a release the operator installed, where the operator holds app upgrades. A pinned instance (its record's `lineage`) is held to its package, publisher and forward order as for anyone (`409 OUTSIDE_LINEAGE`, `409 LINEAGE_OLDER_RELEASE`). `error` is the app log's error value (`null` when it ran), free-form: the app's own. A restore point is taken first, the week's way back (`POST /apps/{app}/undo`); where none can be, `503 RESTORE_POINT_NOT_TAKEN` and nothing ran, unless `withoutRestorePoint` says to go on without one.
 
         **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
 

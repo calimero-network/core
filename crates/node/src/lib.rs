@@ -11,6 +11,8 @@
 // openraft 0.10's futures nest deeper than the default limit lets rustc lay out the
 // handlers that await a group's Raft core (`api::account_proof::prove`).
 #![recursion_limit = "256"]
+// Tests write their files however is shortest; clippy lints the crate without them too.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -80,6 +82,12 @@ const _: () = assert!(
 );
 const _: () =
     assert!(calimero_control_plane::limits::MAX_ACTIVE_RUNS == calimero_app_host::MAX_ACTIVE_RUNS);
+// Until a node reads the quotas, its log engine goes by its own.
+const _: () = {
+    use calimero_control_plane::system::backup_limits as quotas;
+    assert!(quotas::DEFAULT_BACKUP_LOG_BYTES_PER_APP == calimero_log::GROUP_MOST);
+    assert!(quotas::DEFAULT_BACKUP_LOG_BYTES_PER_NODE == calimero_log::NODE_MOST);
+};
 
 /// The core release this build is: `[workspace.metadata.workspaces].version`
 /// (`build.rs`). Not `CARGO_PKG_VERSION`, which is the workspace placeholder
@@ -265,7 +273,7 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
     let server = tokio::spawn(connections::serve(
         listener,
         app,
-        connections::live_shares(&node, shutdown.clone()),
+        connections::live_shares(&node),
         connections::Waits::default(),
         shutdown.clone(),
     ));
@@ -544,7 +552,7 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
     }));
 
     // Restore points no upgrade names any more, or past their undo window, and states built
-    // more than a day ago.
+    // longer ago than the operator keeps them.
     let weak = Arc::downgrade(&node);
     let stop = shutdown.clone();
     drop(tokio::spawn(async move {
@@ -593,6 +601,26 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
         }));
     }
 
+    // Beside the passes: one also copies files, which takes time an app that writes much has not.
+    if node.config.backup_dir.is_some() {
+        let weak = Arc::downgrade(&node);
+        let stop = shutdown.clone();
+        let fills = node.engine.log_fills();
+        drop(tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    () = stop.cancelled() => return,
+                    () = fills.notified() => {}
+                }
+                let Some(node) = weak.upgrade() else { return };
+                tokio::select! {
+                    () = stop.cancelled() => return,
+                    () = node.write_early_packs() => {}
+                }
+            }
+        }));
+    }
+
     // The full copies the packs of a backup pass go on from.
     if node.config.backup_dir.is_some() {
         let weak = Arc::downgrade(&node);
@@ -612,6 +640,13 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
                 tokio::select! {
                     () = stop.cancelled() => return,
                     _failed = node.write_due_copies() => {}
+                }
+                tokio::select! {
+                    () = stop.cancelled() => return,
+                    done = node.clean_up_backups() => if let Err(e) = done {
+                        let error_kind = log_safe::kind(e.as_ref());
+                        warn!(%error_kind, "uploaded packs and full copies were not deleted");
+                    }
                 }
             }
         }));

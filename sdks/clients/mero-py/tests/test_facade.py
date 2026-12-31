@@ -144,16 +144,15 @@ def test_a_closed_body_takes_only_the_fields_it_names():
 
 
 def test_operator_proof_takes_a_seed_or_false():
-    details = {"nonce": "n", "message": base64.b64encode(b"m").decode()}
+    details = {"cluster": "c", "subject": "cluster", "method": "m", "args": "{}"}
     native = Native(
         refusal(428, "OPERATOR_SIGNATURE_REQUIRED", details),
         answer(200, {"status": "s", "unchanged": True}),
     )
     client_on(native).ops.quotas_set(operator_proof="ab" * 32)
-    assert native.sent[1]["body"]["operatorProof"] == {
-        "nonce": "n",
-        "signature": native.operator_sign(b"m", "ab" * 32),
-    }
+    proof = native.sent[1]["body"]["operatorProof"]
+    message = f"calimero.operator.v1\0c\0cluster\0m\0{{}}\0{proof['nonce']}\0".encode()
+    assert proof["signature"] == native.operator_sign(message, "ab" * 32)
     native = Native(refusal(428, "OPERATOR_SIGNATURE_REQUIRED", details))
     with pytest.raises(CloudError):
         client_on(native).ops.quotas_set(operator_proof=False)

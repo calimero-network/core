@@ -20,6 +20,7 @@ T = TypeVar("T", bound="ApiKey")
 @_attrs_define
 class ApiKey:
     """An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one;
+    `package` makes it a package key, held to that package's instances, and `org` to those in one organization;
     `upgrades` makes it an upgrade key; `pipelines`, only on a key made on 1.0.0-rc.45 or earlier, holds it to its
     `methods` (none when `null`).
 
@@ -32,6 +33,8 @@ class ApiKey:
             read_only (bool):
             allow_confirm (bool):
             expires_at (int):
+            package (Union[Unset, str]):
+            org (Union[Unset, str]):
             upgrades (Union[Unset, ApiKeyUpgrades]):
             pipelines (Union[Unset, list[str]]):
     """
@@ -44,6 +47,8 @@ class ApiKey:
     read_only: bool
     allow_confirm: bool
     expires_at: int
+    package: Union[Unset, str] = UNSET
+    org: Union[Unset, str] = UNSET
     upgrades: Union[Unset, "ApiKeyUpgrades"] = UNSET
     pipelines: Union[Unset, list[str]] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
@@ -77,6 +82,10 @@ class ApiKey:
 
         expires_at = self.expires_at
 
+        package = self.package
+
+        org = self.org
+
         upgrades: Union[Unset, dict[str, Any]] = UNSET
         if not isinstance(self.upgrades, Unset):
             upgrades = self.upgrades.to_dict()
@@ -99,6 +108,10 @@ class ApiKey:
                 "expiresAt": expires_at,
             }
         )
+        if package is not UNSET:
+            field_dict["package"] = package
+        if org is not UNSET:
+            field_dict["org"] = org
         if upgrades is not UNSET:
             field_dict["upgrades"] = upgrades
         if pipelines is not UNSET:
@@ -153,6 +166,10 @@ class ApiKey:
 
         expires_at = d.pop("expiresAt")
 
+        package = d.pop("package", UNSET)
+
+        org = d.pop("org", UNSET)
+
         _upgrades = d.pop("upgrades", UNSET)
         upgrades: Union[Unset, ApiKeyUpgrades]
         if isinstance(_upgrades, Unset):
@@ -171,6 +188,8 @@ class ApiKey:
             read_only=read_only,
             allow_confirm=allow_confirm,
             expires_at=expires_at,
+            package=package,
+            org=org,
             upgrades=upgrades,
             pipelines=pipelines,
         )

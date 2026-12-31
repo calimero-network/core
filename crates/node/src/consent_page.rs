@@ -3499,7 +3499,7 @@ pub async fn result(
     if !is_request_id(&id) {
         return Err(unknown_request());
     }
-    let ask = json!({ "id": id, "account": account, "package": p.bound_app() });
+    let ask = json!({ "id": id, "account": account, "package": p.only_package() });
     let path = "internal/consent/result";
     match crate::api::ask_holder(&node, &id, path, &ask, unknown_request).await? {
         None => Ok(Json(local_result(&node, &ask)?)),
@@ -3511,7 +3511,7 @@ fn local_result(node: &Node, ask: &Value) -> Result<Value, ApiError> {
     let id = ask["id"].as_str().unwrap_or_default();
     let r = node.consent.get(id, now_secs())?;
     // Another account's request does not exist for this one, nor another
-    // app's for a package-bound session.
+    // app's for a package-bound session or a package key.
     let package = ask["package"].as_str();
     if Some(r.account.as_str()) != ask["account"].as_str()
         || package.is_some_and(|p| r.package.as_deref() != Some(p))

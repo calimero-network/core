@@ -28,7 +28,7 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
-use calimero_log::PortableRow;
+use calimero_log::{PortableRow, SteadyFile};
 use ed25519_dalek::{Signer, SigningKey};
 use eyre::Result as EyreResult;
 use ring::digest::{Context, SHA256};
@@ -191,7 +191,7 @@ fn write_parts(
     // The body first, to a file of its own: the header names its hash.
     let mut sealer = FileSealer::new();
     let data_key = Zeroizing::new(*sealer.data_key());
-    let mut cipher = BufWriter::new(File::create(body_tmp)?);
+    let mut cipher = BufWriter::new(SteadyFile::create(body_tmp)?);
     let mut cipher_hash = Context::new(&SHA256);
     let mut cipher_bytes = 0_u64;
     {
@@ -237,7 +237,7 @@ fn write_parts(
         };
         let header_bytes = serde_json::to_vec(&header)?;
         let signature = signer.key.sign(&signing_message(&header_bytes));
-        let mut file = BufWriter::new(File::create(file_tmp)?);
+        let mut file = BufWriter::new(SteadyFile::create(file_tmp)?);
         file.write_all(MAGIC)?;
         file.write_all(&u32::try_from(header_bytes.len())?.to_be_bytes())?;
         file.write_all(&header_bytes)?;

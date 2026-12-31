@@ -575,6 +575,11 @@ fn same_size(v: &serde_json::Value) -> serde_json::Value {
     serde_json::Value::String("x".repeat(chars))
 }
 
+/// Whether `metadata` is what [`root_view`] leaves in an organization's record in place of its own.
+pub(super) fn is_stand_in(metadata: &serde_json::Value) -> bool {
+    metadata.is_string() && *metadata == same_size(metadata)
+}
+
 /// What root's mirror of organization `org` lacks of its tenant's records
 /// (`tenant`), empty when it mirrors them all.
 #[must_use]

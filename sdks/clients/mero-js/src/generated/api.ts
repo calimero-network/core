@@ -1395,7 +1395,7 @@ export interface paths {
         put?: never;
         /**
          * Make an API key
-         * @description Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`; `upgrades` makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with `upgrades`) names confirm call methods of the key's own `apps` that the same passkey approves, each naming the new key: every string argument exactly `key:$key` is written `key:<keyId>` (a follow-up without one is `400 BAD_FOLLOW_UP`), the consent and the system log state each call's arguments only by hash (`argsHash`: SHA-256 of a 16-byte salt, then the arguments as the `412` echoes them, keys sorted by UTF-8 bytes, in compact JSON), the `412` details list them so (`then`), and the retry runs them in order before making the key; the first that fails answers `422 FOLLOW_UP_FAILED` (`details: { index, app, method, error, applied }`) and no key is made. A key write that fails after follow-ups ran adds `applied` and `keyWrite` (`refused`, or `unknown` when it may still land: list the keys and revoke it if unwanted) to its error's `details`. `412` first. The key is shown once.
+         * @description Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`. `package` makes a package key, scoped to an app rather than to some of its instances: it reaches every instance of that package the account reaches, those made later included, and creates more of them (`POST /apps`, unless read-only or scoped to `methods`); with `org`, only in that organization. `package` goes with neither `apps` nor `upgrades`, and `org` only with `package` (`400 BAD_PACKAGE_KEY`); a package the account cannot use and an organization it is not in are `404`; until every node runs a release that keeps the limit it is `409 FEATURE_NOT_ACTIVE`. `upgrades` makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with `upgrades`) names confirm call methods of the key's own `apps` that the same passkey approves, each naming the new key: every string argument exactly `key:$key` is written `key:<keyId>` (a follow-up without one is `400 BAD_FOLLOW_UP`), the consent and the system log state each call's arguments only by hash (`argsHash`: SHA-256 of a 16-byte salt, then the arguments as the `412` echoes them, keys sorted by UTF-8 bytes, in compact JSON), the `412` details list them so (`then`), and the retry runs them in order before making the key; the first that fails answers `422 FOLLOW_UP_FAILED` (`details: { index, app, method, error, applied }`) and no key is made. A key write that fails after follow-ups ran adds `applied` and `keyWrite` (`refused`, or `unknown` when it may still land: list the keys and revoke it if unwanted) to its error's `details`. `412` first. The key is shown once.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -2487,7 +2487,7 @@ export interface paths {
         };
         /**
          * How the last build of an app's state went
-         * @description On the receiving node, never relayed to another: whether it runs, what it built, or the error it ended with. `404 NOT_FOUND` where none was asked for in the last day.
+         * @description On the receiving node, never relayed to another: whether it runs, what it built, or the error it ended with. `404 NOT_FOUND` where none was asked for lately (`restoreFilesKeptHours`).
          *
          *     **Who:** the ops token.
          */
@@ -2495,7 +2495,7 @@ export interface paths {
         put?: never;
         /**
          * Build the state an app had at a minute
-         * @description From the full copies and packs in the receiving node's `--backup-dir`, never relayed to another; `409 NO_BACKUP_DIR` without one, `404 BACKUP_NOT_FOUND` where no such file of the app is there. `minute` is a Unix minute (seconds since the epoch, divided by 60): the state is the one after the last entry of that minute. `founding` names the founding of the cluster it is of, needed where files of more than one are at hand (`409 FOUNDING_NOT_CLEAR`, whose `details` name them). A state the replicas are not known to have agreed on is refused `409 NOT_PROVEN` unless `unproven` is sent. The app runs on meanwhile. Answers once the state is built, and goes on when the caller goes away (`GET` then says how it went); one is built at a time on a node, another is refused `409 BUILD_IN_PROGRESS`. The state is kept on that node for a day, for `POST /ops/apps/{app}/restore { built }`.
+         * @description From the full copies and packs in the receiving node's `--backup-dir`, never relayed to another; `409 NO_BACKUP_DIR` without one, `404 BACKUP_NOT_FOUND` where no such file of the app is there. `minute` is a Unix minute (seconds since the epoch, divided by 60): the state is the one after the last entry of that minute. `founding` names the founding of the cluster it is of, needed where files of more than one are at hand (`409 FOUNDING_NOT_CLEAR`, whose `details` name them). A state the replicas are not known to have agreed on is refused `409 NOT_PROVEN` unless `unproven` is sent. `broughtBack` names a request whose uploaded backups were brought back into `{backup-dir}/.brought-back/{id}/`: the state is built from those alone, once they are all there for this app and minute, else `409 NOT_BROUGHT_BACK`. The app runs on meanwhile. Answers once the state is built, and goes on when the caller goes away (`GET` then says how it went); one is built at a time on a node, another is refused `409 BUILD_IN_PROGRESS`. The state is kept on that node for `restoreFilesKeptHours` (`GET /ops/quotas`; a day by default), for `POST /ops/apps/{app}/restore { built }`.
          *
          *     **Who:** the ops token.
          */
@@ -2539,7 +2539,7 @@ export interface paths {
         put?: never;
         /**
          * Move an app's replicas
-         * @description Signed over `<app> / __set_replicas / { replicas }` (sorted); at least `min(3, nodes)` registered nodes (fewer only where a majority of the app's group confirms that exactly those vote in it now, and not during a restore), each on a release the app's owner approved. The set it already has answers `unchanged: true`. `status` is the app group's Raft status when the move finished (as the leader saw it).
+         * @description Signed over `<app> / __set_replicas / { replicas, org }` (`org`: the organization the app is in, named from the cluster version of `operatorStatements` on; `replicas` sorted); at least `min(3, nodes)` registered nodes, a node being drained not counted (fewer only where a majority of the app's group confirms that exactly those vote in it now, and not during a restore), each on a release the app's owner approved. The set it already has answers `unchanged: true`. `status` is the app group's Raft status when the move finished (as the leader saw it).
          *
          *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
          */
@@ -2561,7 +2561,7 @@ export interface paths {
         put?: never;
         /**
          * Restore an app from its sealed backup
-         * @description Signed over `<app> / __restore_app / { backup, sha256 }`, and for a pinned instance (its record's `lineage`) `bundle` and `computeBundle` too, what the restore runs; with `useBackupSecrets` also `useBackupSecrets: true`. The app keeps the secret values it had when the restore started; where its group does not confirm them, `409 PRESENT_SECRETS_UNREACHABLE` and nothing is restored, unless `useBackupSecrets` takes the backup's (only from the cluster version of `presentSecrets` on: `409 FEATURE_NOT_ACTIVE` below it). An app that waits for its backup in a cluster founded again gets the backup's without it. `built` names a state built on the receiving node (`POST /ops/apps/{app}/build`) instead of a backup, which is kept for a day; one that nothing proves (`-unproven` in its name, and so in what is signed) is refused `409 NOT_PROVEN` unless `unproven` is sent. The bytes of the app's files come from beside the backup, `{app}/segments` of `--backup-dir` or a node that serves them; `409 RECOVERY_SEGMENTS_MISSING` names what is nowhere. The receiving node holds the backup (`backup`, in `{app}/` of its `--backup-dir` or, on the founder of a cluster founded again, of `--restore-from`, first there for an app that waits for its backup; when left out, the one an earlier restore that is not done took, else the newest of the app's present group, or after a founding of the group backed up last) and seeds the restore; answers once every replica holds the restored state: the rows restored, the backup (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app group's Raft status. `recovery` restores from a recovery-disk file instead (in the app's holder's directory under `--recover-from`, else `--recovery-dir`), opened with the data key its holder opened from it (hex); `backup` is then the file's name and `sha256` its body's. A pinned instance (its record's `lineage`) is restored only from a backup whose bundle a release of its own package and publisher ships (`409 OUTSIDE_LINEAGE`), never one older than its `floor` (`409 LINEAGE_OLDER_RELEASE`), whoever signs it, each before the signature is asked for.
+         * @description Signed over `<app> / __restore_app / { org, backup, sha256, index, unproven, group, replicas, bundle, computeBundle, useBackupSecrets }`: the organization the app is in, the backup, the group the app leaves, the nodes and the code it runs on after. Below the cluster version of `operatorStatements`, over `{ backup, sha256 }`, for a pinned instance (its record's `lineage`) `bundle` and `computeBundle` too, and with `useBackupSecrets` also `useBackupSecrets: true`. The app keeps the secret values it had when the restore started; where its group does not confirm them, `409 PRESENT_SECRETS_UNREACHABLE` and nothing is restored, unless `useBackupSecrets` takes the backup's (only from the cluster version of `presentSecrets` on: `409 FEATURE_NOT_ACTIVE` below it). An app that waits for its backup in a cluster founded again gets the backup's without it. `built` names a state built on the receiving node (`POST /ops/apps/{app}/build`) instead of a backup, which is kept for `restoreFilesKeptHours`; one that nothing proves (`-unproven` in its name, and so in what is signed) is refused `409 NOT_PROVEN` unless `unproven` is sent. `group` names the app group the caller expects to replace: `409 APP_GROUP_CHANGED`, and nothing is changed, where the app is in another one by then. An app of an organization a joint account owns is restored only while it waits for its backup in a cluster founded again, until that restore is done (from the cluster version of `jointRestores` on: `409 FEATURE_NOT_ACTIVE` below it), and never from a state that nothing proves; any other is refused `400 REJECTED` before the signature is asked for. The bytes of the app's files come from beside the backup, `{app}/segments` of `--backup-dir` or a node that serves them; `409 RECOVERY_SEGMENTS_MISSING` names what is nowhere. The receiving node holds the backup (`backup`, in `{app}/` of its `--backup-dir` or, on the founder of a cluster founded again, of `--restore-from`, first there for an app that waits for its backup; when left out, the one an earlier restore that is not done took, else the newest of the app's present group, or after a founding of the group backed up last) and seeds the restore; answers once every replica holds the restored state: the rows restored, the backup (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app group's Raft status. `recovery` restores from a recovery-disk file instead (in the app's holder's directory under `--recover-from`, else `--recovery-dir`), opened with the data key its holder opened from it (hex); `backup` is then the file's name and `sha256` its body's. A pinned instance (its record's `lineage`) is restored only from a backup whose bundle a release of its own package and publisher ships (`409 OUTSIDE_LINEAGE`), never one older than its `floor` (`409 LINEAGE_OLDER_RELEASE`), whoever signs it, each before the signature is asked for.
          *
          *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
          */
@@ -2583,7 +2583,7 @@ export interface paths {
         put?: never;
         /**
          * Upgrade an app as the operator
-         * @description To a release the operator installed, where the operator holds app upgrades. A pinned instance (its record's `lineage`) is held to its package, publisher and forward order as for anyone (`409 OUTSIDE_LINEAGE`, `409 LINEAGE_OLDER_RELEASE`). `error` is the app log's error value (`null` when it ran), free-form: the app's own. A restore point is taken first, the week's way back (`POST /apps/{app}/undo`); where none can be, `503 RESTORE_POINT_NOT_TAKEN` and nothing ran, unless `withoutRestorePoint` says to go on without one.
+         * @description Signed over `<app> / __upgrade / { bundle, migrate, org }` (`org`: the organization the app is in, named from the cluster version of `operatorStatements` on). To a release the operator installed, where the operator holds app upgrades. A pinned instance (its record's `lineage`) is held to its package, publisher and forward order as for anyone (`409 OUTSIDE_LINEAGE`, `409 LINEAGE_OLDER_RELEASE`). `error` is the app log's error value (`null` when it ran), free-form: the app's own. A restore point is taken first, the week's way back (`POST /apps/{app}/undo`); where none can be, `503 RESTORE_POINT_NOT_TAKEN` and nothing ran, unless `withoutRestorePoint` says to go on without one.
          *
          *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
          */
@@ -2855,7 +2855,7 @@ export interface paths {
         };
         /**
          * The control-plane groups on this node
-         * @description Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (what its state's rows take here) and `backup` (its newest backup, while this node backs it up). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.
+         * @description Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (what its state's rows take here) and `backup` (its newest backup, while this node backs it up; a session group has none). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.
          *
          *     **Who:** the ops token.
          */
@@ -3007,6 +3007,28 @@ export interface paths {
          *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
          */
         delete: operations["ops_remove_node"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ops/nodes/{id}/drain": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Drain a node before its apps move
+         * @description Marks a node that apps still keep replicas on as on its way out, to leave the cluster fewer than 3 replica nodes: nothing new is placed on it, tenant and session groups move their votes off it, and an app may be moved onto the nodes that stay, however few. Nothing is removed: move the apps, then `DELETE /ops/nodes/{id}`, which refuses as ever while an app is on the node. Signed as the removal is, over `cluster / __remove_node / { id }`, without spending it. Refused `400` where no other replica node stays, `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.21. Again: changes nothing. Registering the node again ends the drain.
+         *
+         *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+         */
+        post: operations["ops_drain_node"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -5243,12 +5265,15 @@ export interface components {
             items: components["schemas"]["ReportApp"][];
             next: string | null;
         };
-        /** @description `GET /ops/apps/{app}/build`: whether the last build of the app's state on this node runs (`running`), whether it still looks through the backup files for what it needs (`searching`), the Unix minute asked for, when it began and ended (Unix seconds), and what it `built` or the `error` it ended with (`NODE_STOPPING`, without `endedAt`: the node stopped before it said how it went). */
+        /** @description `GET /ops/apps/{app}/build`: whether the last build of the app's state on this node runs (`running`), whether it still looks through the backup files for what it needs (`searching`), the Unix minute asked for and the `founding`, `unproven` and `broughtBack` named with it, when it began and ended (Unix seconds), and what it `built` or the `error` it ended with (`NODE_STOPPING`, without `endedAt`: the node stopped before it said how it went). */
         BuildStatus: {
             running: boolean;
             searching?: boolean;
             /** Format: int64 */
             minute: number;
+            founding?: string;
+            unproven?: boolean;
+            broughtBack?: string;
             /** Format: int64 */
             startedAt: number;
             /** Format: int64 */
@@ -5304,7 +5329,7 @@ export interface components {
             moreMissing: number;
             segmentsUnchecked?: boolean;
         };
-        /** @description What `POST /ops/backup` answers: how many backups were written (`written`), the subjects (an app id, `system`, a session or tenant group's subject) whose backup the directory now holds (`backedUp`), the groups it skipped because the node stopped holding or leading them while the backup ran, holds nothing of them yet, or left them to their leader, which answered while this node's copy was behind (`skipped`), and the groups backed up from a snapshot behind what the node applied, or with none, or that no leader confirmed as current (`behind`). Each list is left out when empty, as a node before 1.0.0-rc.43 leaves all three. `filesWaiting`: how many pieces of files the backups on this node still wait for, which its next passes copy; left out while that is not known. */
+        /** @description What `POST /ops/backup` answers: how many backups were written (`written`), the subjects (an app id, `system`, a tenant group's subject) whose backup the directory now holds (`backedUp`), the groups it skipped because the node stopped holding or leading them while the backup ran, holds nothing of them yet, or left them to their leader, which answered while this node's copy was behind (`skipped`), and the groups backed up from a snapshot behind what the node applied, or with none, or that no leader confirmed as current (`behind`). Each list is left out when empty, as a node before 1.0.0-rc.43 leaves all three. `filesWaiting`: how many pieces of files the backups on this node still wait for, which its next passes copy; left out while that is not known. */
         BackupWritten: {
             /** Format: int64 */
             written: number;
@@ -5619,10 +5644,11 @@ export interface components {
         OperatorSecretCleared: {
             name: string;
         };
-        /** @description `GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. `backups` is its `--backup-dir` (left out without one), and an item's `backup` the app's newest backup there, while this node backs the app up. */
+        /** @description `GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. `backups` is its `--backup-dir` (left out without one), and an item's `backup` the app's newest backup there, while this node backs the app up. `foundedAgain` is as in `GET /health`. `foundingError` is there while this node cannot found its cluster (again): a code and why, as `UNKNOWN_BACKUP_FORMAT: a backup is of a format this release does not read`; the node's log names the file. */
         OpsStatus: {
             /** Format: int64 */
             node: number;
+            foundingError?: string;
             system: components["schemas"]["GroupStatus"];
             governance: components["schemas"]["Governance"];
             items: {
@@ -5644,6 +5670,12 @@ export interface components {
                 hosts: number;
             };
             backups?: components["schemas"]["BackupsStatus"];
+            foundedAgain?: {
+                /** Format: int64 */
+                at: number;
+                /** Format: int64 */
+                backupAt: number;
+            };
         };
         /** @description A node's `--backup-dir` as its last backup pass, which ended at `checkedAt` (Unix seconds), found it: the cluster key's copy for this node's release (`keyCopy`), how many groups the pass covered and how many of those have a good newest backup. 0 groups: nothing was checked (the node leads no group). `null` and 0 before the first pass. `pieces`: apps are backed up in pieces, not as whole states. `piecesFault` says why not, or why the pieces are not known to be taken away, and is `null` when all is well: `clusterVersion` (the cluster version does not bring pieces yet), `noUploader` (`--backup-upload-state` or `--backup-upload-url` is not set), `otherUrl` (the state file names another address than `--backup-upload-url`) or `uploaderSilent` (the state file does not read, or says no answer of the bucket in the last 7 days). */
         BackupsStatus: {
@@ -5662,7 +5694,7 @@ export interface components {
             pieces: boolean;
             piecesFault: string | null;
         };
-        /** @description `GET /ops/differences`. `items`: the differences between apps' replicas that wait for the operator's decision; `fresh`: whether this node had caught up with root's log. `recorded`: whether the cluster version records them there (from 1.0.16 on); below it only the node that found one shows it. `notCompared`: the apps this node leads whose state it has not compared with each other voter's since it leads. */
+        /** @description `GET /ops/differences`. `items`: the differences between apps' replicas that wait for the operator's decision; `fresh`: whether this node had caught up with root's log. `recorded`: whether the cluster version records them there (from 1.0.16 on); below it only the node that found one shows it. `notCompared`: the apps this node leads whose last comparison lacked one of their other voters. */
         OpsDifferences: {
             /** Format: int64 */
             node: number;
@@ -5703,7 +5735,7 @@ export interface components {
             }[];
             confirmed: number[];
         };
-        /** @description An app whose leader has not compared its state with each other voter's since it leads, since when (RFC 3339), and the voters that are missing: `noDigests` (down, unreachable or without a whole copy) or `notComparable` (it lags too far, or its release makes digests of another kind). */
+        /** @description An app whose leader's last comparison of its replicas' states lacked one of its other voters, since when (RFC 3339), and the voters that are missing: `noDigests` (down, unreachable or without a whole copy) or `notComparable` (it lags too far, or its release makes digests of another kind). */
         AppNotCompared: {
             app: string;
             /** Format: int64 */
@@ -5716,7 +5748,7 @@ export interface components {
                 why: "noDigests" | "notComparable";
             }[];
         };
-        /** @description A group's newest backup in the node's `--backup-dir`: the log index it is at and when it was written (Unix seconds; both `null` when no backup can be named the newest). `good`: the last pass backed the group up, and the backup's manifest, every frame of its file and the cluster key's copy for this node's release opened. `reason` says why it is not good (`null` when it is): `failed` (the pass could not back it up), `stopped` (the group is stopped on this node), `behind` (backed up behind what the node had applied, or a system, session or organization group no leader confirmed as current), `unreadable`, `files` (some bytes of the app's files are not in the directory yet), `unclear` (the backup written last is not the one at the highest log index), `keyCopy`, or, of an app whose log entries are backed up, `gap` (entries are in no pack, and no full copy is after them), `differs` (its replicas have different states), `notProven` (no majority of its voters confirmed a state for 10 minutes) or `lowDisk` (the disk has no room for more). An idle group's backup stays the newest while `index` is what the group applied. `pieces` is there while the app's log entries are backed up every minute: `index` and `writtenAt` are then its last piece's, `proven` the index of the newest state a majority of its voters confirmed, `copy` the index of the node's newest full copy and `copyWrittenAt` when that was written (Unix seconds). */
+        /** @description A group's newest backup in the node's `--backup-dir`: the log index it is at and when it was written (Unix seconds; both `null` when no backup can be named the newest). `good`: the last pass backed the group up, and the backup's manifest, every frame of its file and the cluster key's copy for this node's release opened. `reason` says why it is not good (`null` when it is): `failed` (the pass could not back it up), `stopped` (the group is stopped on this node), `behind` (backed up behind what the node had applied, or a system or organization group no leader confirmed as current), `unreadable`, `files` (some bytes of the app's files are not in the directory yet), `unclear` (the backup written last is not the one at the highest log index), `keyCopy`, or, of an app whose log entries are backed up, `gap` (entries are in no pack this node wrote, and no full copy of its own is after them; another node's packs may hold them), `differs` (its replicas have different states), `notProven` (no majority of its voters confirmed a state for 10 minutes) or `lowDisk` (the disk has no room for more). An idle group's backup stays the newest while `index` is what the group applied; an organization's is written once what it holds changed, and once a day, so its `index` may be lower. `pieces` is there while the app's log entries are backed up every minute: `index` and `writtenAt` are then its last piece's, `proven` the index of the newest state a majority of its voters confirmed, `copy` the index of the node's newest full copy and `copyWrittenAt` when that was written (Unix seconds). */
         GroupBackup: {
             /** Format: int64 */
             index: number | null;
@@ -5745,7 +5777,7 @@ export interface components {
             replicas: number[];
             moving?: boolean;
         };
-        /** @description A node's zone, role, attested release (`null`: unknown) and how many apps it holds. */
+        /** @description A node's zone, role, attested release (`null`: unknown), how many apps it holds and whether it is being drained for its removal. */
         PlacedNode: {
             /** Format: int64 */
             id: number;
@@ -5754,6 +5786,7 @@ export interface components {
             release: string | null;
             /** Format: int64 */
             apps: number;
+            draining?: boolean;
         };
         /** @description `GET /ops/placement`: where every app's replicas are, and each node's zone, role, attested release and app count; ids and counts only. */
         Placement: {
@@ -6127,7 +6160,7 @@ export interface components {
                 }[];
             };
         };
-        /** @description `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports and the cluster's rollback epoch (`null`: a node without a rollback counter). */
+        /** @description `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports, the cluster's rollback epoch (`null`: a node without a rollback counter) and, in a cluster founded again from its backups or a recovery disk, when that last was (`at`) and when the system state it was founded from was backed up (`backupAt`), both in Unix seconds. */
         Health: {
             ok: boolean;
             /** Format: int64 */
@@ -6138,6 +6171,12 @@ export interface components {
             clusterVersion: string;
             /** Format: int64 */
             rollbackEpoch: number | null;
+            foundedAgain?: {
+                /** Format: int64 */
+                at: number;
+                /** Format: int64 */
+                backupAt: number;
+            };
         };
         /** @description What redeeming an invite answers: the organization joined; for an instance invite, the instance and whether the account is a member of its organization (else a guest). */
         InviteRedeemed: {
@@ -6827,12 +6866,12 @@ export interface components {
                 args: unknown;
             }[];
         };
-        /** @description The operator key's Ed25519 signature (hex) over the statement a `428 OPERATOR_SIGNATURE_REQUIRED` named, with that statement's nonce. */
+        /** @description The operator key's Ed25519 signature (hex) over the statement a `428 OPERATOR_SIGNATURE_REQUIRED` named, with that statement's nonce, or better one of the signer's own in the same form, whose expiry its own clock names. */
         OperatorProof: {
             nonce: string;
             signature: string;
         };
-        /** @description `details` of a `428 OPERATOR_SIGNATURE_REQUIRED`: the statement to sign (`args` is the JSON text of its arguments, as signed) and the exact bytes to sign (`message`, standard base64). */
+        /** @description `details` of a `428 OPERATOR_SIGNATURE_REQUIRED`: the statement to sign (`args` is the JSON text of its arguments, as signed) and the exact bytes to sign (`message`, standard base64). From the cluster version of `operatorStatements` on, `nonce` is base64url of 24 bytes: 16 random ones, then when the statement expires (Unix seconds, big-endian). */
         OperatorSignatureRequired: {
             subject: string;
             method: string;
@@ -7217,7 +7256,7 @@ export interface components {
             /** Format: int64 */
             slots?: number;
         };
-        /** @description The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default). `maxClientConnectionsPerNode` (1 to 12288) and `maxReservedConnectionsPerNode` (1024 to 8192, for the cluster's nodes and the operator) are the connections a node takes, each at most a quarter of the files the node may open; a change applies to the next connection, and a lower one closes only connections that have not asked for anything yet (in the reserve: whose caller has not proven to be a node or the operator), with the same `409`. */
+        /** @description The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default). `maxClientConnectionsPerNode` (1 to 12288) and `maxReservedConnectionsPerNode` (1024 to 8192, for the cluster's nodes and the operator) are the connections a node takes, each at most a quarter of the files the node may open; a change applies to the next connection, and a lower one closes only connections that have not asked for anything yet (in the reserve: whose caller has not proven to be a node or the operator), with the same `409`. `backupKeptDays` and `deletedAppBackupKeptDays` (7 to 30: how long a node keeps every backup it wrote, and those of a deleted app), `restoreFilesKeptHours` (24 to 168: files brought back for a restore, and states built for one), `maxRestoreBuildHours` (1 to 24), and `backupLogBytesPerApp` (64 MiB to 4 GiB) and `backupLogBytesPerNode` (1 GiB to 64 GiB, no less than one app's) are the backup limits: a change applies at a node's next look, build or backup pass, and a shorter time lets go of what is older then; with the same `409`. */
         Quotas: {
             /** Format: int64 */
             maxAppsPerAccount: number;
@@ -7265,8 +7304,20 @@ export interface components {
             maxClientConnectionsPerNode: number;
             /** Format: int64 */
             maxReservedConnectionsPerNode: number;
+            /** Format: int64 */
+            backupKeptDays: number;
+            /** Format: int64 */
+            deletedAppBackupKeptDays: number;
+            /** Format: int64 */
+            restoreFilesKeptHours: number;
+            /** Format: int64 */
+            maxRestoreBuildHours: number;
+            /** Format: int64 */
+            backupLogBytesPerApp: number;
+            /** Format: int64 */
+            backupLogBytesPerNode: number;
         };
-        /** @description One payer's limits in place of the cluster's; a limit left out is the cluster's. `maxOrgs`, read for an `account:{id}` payer, is the organizations that account owns, in place of `maxOrgsPerAccount`. */
+        /** @description One payer's limits in place of the cluster's; a limit left out is the cluster's. `maxOrgs`, read for an `account:{id}` payer, is the organizations that account owns, in place of `maxOrgsPerAccount`. `uncompressedBackups`, read for an organization, keeps the backups of its apps uncompressed. */
         OrgQuotas: {
             /** Format: int64 */
             maxConcurrentRuns?: number;
@@ -7276,6 +7327,7 @@ export interface components {
             maxFileBytes?: number;
             /** Format: int64 */
             maxOrgs?: number;
+            uncompressedBackups?: boolean;
         };
         /** @description `GET /ops/quotas`: the cluster's limits and, under `orgs`, each payer's overrides by payer id. */
         QuotaSettings: {
@@ -7325,6 +7377,18 @@ export interface components {
             maxClientConnectionsPerNode: number;
             /** Format: int64 */
             maxReservedConnectionsPerNode: number;
+            /** Format: int64 */
+            backupKeptDays: number;
+            /** Format: int64 */
+            deletedAppBackupKeptDays: number;
+            /** Format: int64 */
+            restoreFilesKeptHours: number;
+            /** Format: int64 */
+            maxRestoreBuildHours: number;
+            /** Format: int64 */
+            backupLogBytesPerApp: number;
+            /** Format: int64 */
+            backupLogBytesPerNode: number;
             orgs: {
                 [key: string]: components["schemas"]["OrgQuotas"];
             };
@@ -7913,12 +7977,14 @@ export interface components {
                 name: string;
             }[];
         };
-        /** @description An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `upgrades` makes it an upgrade key; `pipelines`, only on a key made on 1.0.0-rc.45 or earlier, holds it to its `methods` (none when `null`). */
+        /** @description An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `package` makes it a package key, held to that package's instances, and `org` to those in one organization; `upgrades` makes it an upgrade key; `pipelines`, only on a key made on 1.0.0-rc.45 or earlier, holds it to its `methods` (none when `null`). */
         ApiKey: {
             keyId: string;
             account: string;
             label: string;
             apps: string[] | null;
+            package?: string;
+            org?: string;
             methods: string[] | null;
             readOnly: boolean;
             allowConfirm: boolean;
@@ -8127,12 +8193,13 @@ export interface components {
             prefixes: string[];
             reviewed: string[];
         };
-        /** @description The scope whose approvals cover an app: its organization. `account` is only `GET /auth/apps`' own scope: the apps the account owns, wherever they are. */
+        /** @description The scope whose approvals cover an app: its organization. `account` is only `GET /auth/apps`' own scope: the apps the account owns, wherever they are. `joint` is only in `GET /ops/apps`: `true` where a joint account owns the organization, whose apps the operator restores none of. */
         AppScope: {
             /** @enum {string} */
             kind: "org";
             org: string;
             personal?: boolean;
+            joint?: boolean;
         } | {
             /** @enum {string} */
             kind: "account";
@@ -8287,7 +8354,7 @@ export interface components {
         ConfirmOnly: {
             confirm?: components["schemas"]["Confirm"];
         };
-        /** @description The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte or connection cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`. */
+        /** @description The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte or connection cap or a backup limit out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`, `uncompressedBackups`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`. */
         QuotaChanges: {
             org?: string;
             operatorProof?: components["schemas"]["OperatorProof"];
@@ -8340,6 +8407,18 @@ export interface components {
             /** Format: int64 */
             maxReservedConnectionsPerNode?: number;
             /** Format: int64 */
+            backupKeptDays?: number;
+            /** Format: int64 */
+            deletedAppBackupKeptDays?: number;
+            /** Format: int64 */
+            restoreFilesKeptHours?: number;
+            /** Format: int64 */
+            maxRestoreBuildHours?: number;
+            /** Format: int64 */
+            backupLogBytesPerApp?: number;
+            /** Format: int64 */
+            backupLogBytesPerNode?: number;
+            /** Format: int64 */
             maxConcurrentRuns?: number | null;
             /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
             computeFuel?: string | null;
@@ -8347,6 +8426,7 @@ export interface components {
             maxFileBytes?: number | null;
             /** Format: int64 */
             maxOrgs?: number | null;
+            uncompressedBackups?: boolean | null;
         };
     };
     responses: never;
@@ -15022,6 +15102,8 @@ export interface operations {
                 "application/json": {
                     label?: string;
                     apps?: string[];
+                    package?: string;
+                    org?: string;
                     methods?: string[];
                     readOnly?: boolean;
                     allowConfirm?: boolean;
@@ -15051,7 +15133,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiKeyMade"];
                 };
             };
-            /** @description `BAD_FOLLOW_UP`; `BAD_REQUEST`: the request is malformed; `BAD_UPGRADE_KEY`; `EXPIRED_CHALLENGE`; `RESERVED_METHOD`; `UNKNOWN_CHALLENGE`; `WRONG_CHALLENGE` */
+            /** @description `BAD_FOLLOW_UP`; `BAD_PACKAGE_KEY`; `BAD_REQUEST`: the request is malformed; `BAD_UPGRADE_KEY`; `EXPIRED_CHALLENGE`; `RESERVED_METHOD`; `UNKNOWN_CHALLENGE`; `WRONG_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -15071,6 +15153,15 @@ export interface operations {
             };
             /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -20014,6 +20105,7 @@ export interface operations {
                     minute: number;
                     founding?: string;
                     unproven?: boolean;
+                    broughtBack?: string;
                 };
             };
         };
@@ -20063,7 +20155,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `APP_BETWEEN_GROUPS`; `BACKUP_FROM_NEWER_RELEASE`; `BACKUP_GAP`; `BUILD_IN_PROGRESS`; `BUILD_TOO_LARGE`; `BUILD_TOO_LONG`; `FOUNDING_NOT_CLEAR`; `MINUTE_NOT_BACKED_UP`; `NOT_PROVEN`; `NO_BACKUP_DIR`; `OTHER_DIGEST_VERSION`. `details` of `APP_BETWEEN_GROUPS`: a `BuildRefused`, `BACKUP_FROM_NEWER_RELEASE`: a `BuildRefused`, `BACKUP_GAP`: a `BuildRefused`, `BUILD_IN_PROGRESS`: a `BuildRefused`, `FOUNDING_NOT_CLEAR`: a `BuildRefused`, `MINUTE_NOT_BACKED_UP`: a `BuildRefused`, `NOT_PROVEN`: a `BuildRefused`, `OTHER_DIGEST_VERSION`: a `BuildRefused`. */
+            /** @description `APP_BETWEEN_GROUPS`; `BACKUP_FROM_NEWER_RELEASE`; `BACKUP_GAP`; `BUILD_IN_PROGRESS`; `BUILD_TOO_LARGE`; `BUILD_TOO_LONG`; `FOUNDING_NOT_CLEAR`; `MINUTE_NOT_BACKED_UP`; `NOT_BROUGHT_BACK`; `NOT_PROVEN`; `NO_BACKUP_DIR`; `OTHER_DIGEST_VERSION`. `details` of `APP_BETWEEN_GROUPS`: a `BuildRefused`, `BACKUP_FROM_NEWER_RELEASE`: a `BuildRefused`, `BACKUP_GAP`: a `BuildRefused`, `BUILD_IN_PROGRESS`: a `BuildRefused`, `FOUNDING_NOT_CLEAR`: a `BuildRefused`, `MINUTE_NOT_BACKED_UP`: a `BuildRefused`, `NOT_PROVEN`: a `BuildRefused`, `OTHER_DIGEST_VERSION`: a `BuildRefused`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -20328,6 +20420,8 @@ export interface operations {
                     useBackupSecrets?: boolean;
                     built?: string;
                     unproven?: boolean;
+                    /** Format: int64 */
+                    group?: number;
                     operatorProof?: components["schemas"]["OperatorProof"];
                 };
             };
@@ -20342,7 +20436,7 @@ export interface operations {
                     "application/json": components["schemas"]["AppRestored"];
                 };
             };
-            /** @description `BAD_BACKUP`; `BAD_RECOVERY_FILE`; `BAD_RECOVERY_KEY`; `BAD_REQUEST`: the request is malformed; `NOT_A_REPLICA_NODE`; `UNATTESTED_RECOVERY_FILE`. `details` of `BAD_BACKUP`: a `BuildRefused`. */
+            /** @description `BAD_BACKUP`; `BAD_RECOVERY_FILE`; `BAD_RECOVERY_KEY`; `BAD_REQUEST`: the request is malformed; `NOT_A_REPLICA_NODE`; `REJECTED`: the system log refused the command when it applied; `message` says why; `UNATTESTED_RECOVERY_FILE`. `details` of `BAD_BACKUP`: a `BuildRefused`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -22006,6 +22100,87 @@ export interface operations {
             };
             /** @description `UNAVAILABLE`: the cluster cannot answer now */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ops_drain_node: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** @description May be absent. */
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ProofOnly"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `BAD_OPERATOR_SIGNATURE`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FEATURE_NOT_ACTIVE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `OPERATOR_SIGNATURE_REQUIRED`: the operator key must sign the decision; `details` names the statement. `details` of `OPERATOR_SIGNATURE_REQUIRED`: a `OperatorSignatureRequired`. */
+            428: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -11,7 +11,7 @@ use std::future::Future;
 
 use calimero_client::Request;
 use calimero_node::node::SYSTEM_GROUP;
-use calimero_node::proof::{OperatorProof, Statement};
+use calimero_node::proof::OperatorProof;
 use calimero_node::system::cluster_version::Feature;
 use calimero_node::system::{MoveStep, SystemCmd};
 
@@ -44,12 +44,14 @@ fn moved<'a>(
 /// The operator's signature over the app's move onto `target`, one per move.
 fn move_proof(f: &Fixture, target: &[usize]) -> OperatorProof {
     let body = json!({ "replicas": ids(target) });
-    let statement = Statement::new(&f.app, "__set_replicas", &body);
+    let body = f.node(0).sys(|s| s.app_statement(&f.app, body));
+    let statement = common::operator_statement(&f.app, "__set_replicas", &body);
     let cluster = (f.node(0)).sys(|s| s.fleet.operator_key.as_ref().unwrap().cluster.clone());
     let signature = hex::encode(common::operator_sign(&statement.operator_message(&cluster)));
     OperatorProof {
         statement,
         signature,
+        at: 0,
     }
 }
 
@@ -975,6 +977,85 @@ async fn an_app_may_stay_on_fewer_nodes_only_where_they_vote_already() {
     assert_eq!(voters(&f, first), ids(&[first]));
 }
 
+/// A cluster goes from three nodes to one: the two that leave are drained, the app moves onto the
+/// one that stays, and only then are they removed. It keeps what it acknowledged and takes writes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cluster_shrinks_to_one_node_once_the_others_are_drained() {
+    let mut f = start_with(Cluster::start_with(3, more_fuel).await).await;
+    let (id, ..) = f.put(150_000, 51).await;
+    let (on, _) = nodes_of(&f);
+    // The app's leader is among those that go.
+    let (stays, go) = (on[2], [on[0], on[1]]);
+    let few = moved(&f, on[0], &[stays]).await.unwrap_err();
+    assert_eq!(few.code(), Some("TOO_FEW"), "{few}");
+    let ops = f.c.client(stays);
+    ops.use_api_key("ops-secret").await;
+    for i in &go {
+        let node = (*i as u64 + 1).to_string();
+        let signer = Some(&common::operator_sign as _);
+        let _drained = ops.ops().drain_node(&node, signer).await.unwrap();
+        // Drained is not removable: once no group votes on it, the app still keeps it.
+        let asked = std::time::Instant::now();
+        loop {
+            let kept = remove_through_any(&f, *i).await.unwrap_err();
+            if kept.contains("keeps a replica") {
+                break;
+            }
+            assert!(
+                asked.elapsed() < Duration::from_secs(60),
+                "node {i}: {kept}"
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+    let _moved = moved_in_the_end(&f, &[stays]).await;
+    f.until("the node that stays leads the app alone", || {
+        f.c.app_leader(&f.app) == Some(stays) && voters(&f, stays) == ids(&[stays])
+    })
+    .await;
+    for i in &go {
+        let asked = std::time::Instant::now();
+        while let Err(e) = remove_through_any(&f, *i).await {
+            assert!(asked.elapsed() < Duration::from_secs(60), "node {i}: {e}");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+    let node = f.node(stays);
+    let status = node.system.status();
+    assert_eq!(
+        (status.voters, status.learners),
+        (vec![stays as u64 + 1], vec![])
+    );
+    assert!(holds_all(&f, stays, &id));
+    for i in go {
+        f.c.stop(i).await;
+    }
+    let (later, ..) = f.put_through(stays, 150_000, 52).await;
+    f.until("it takes writes", || f.mark(stays, &later).is_some())
+        .await;
+}
+
+/// Removes node `i` through whichever node leads the system group; else the last refusal, one that
+/// is not `NOT_LEADER` first.
+async fn remove_through_any(f: &Fixture, i: usize) -> Result<(), String> {
+    let mut refused = String::from("no node answered");
+    for on in 0..f.c.nodes.len() {
+        let ops = f.c.client(on);
+        ops.use_api_key("ops-secret").await;
+        let id = (i as u64 + 1).to_string();
+        match ops
+            .ops()
+            .remove_node(&id, Some(&common::operator_sign))
+            .await
+        {
+            Ok(_) => return Ok(()),
+            Err(e) if e.code() == Some("NOT_LEADER") => {}
+            Err(e) => refused = e.to_string(),
+        }
+    }
+    Err(refused)
+}
+
 /// A node whose own record names other nodes keeps the app until it has read the record fresh, in
 /// root's group and in the organization's: the app may be back on it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1372,6 +1453,31 @@ async fn a_node_the_app_comes_back_to_while_the_dropped_are_taken_out_stays() {
     assert!(holds_all(&f, back, &id));
 }
 
+/// A move whose caller gives up half way, the app on four nodes, runs to its end: another one is
+/// refused until then, and the app is on the three nodes asked for with nothing sent again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_ends_though_its_caller_left() {
+    let f = start_with(Cluster::start_with(4, more_fuel).await).await;
+    let (on, off) = nodes_of(&f);
+    let (leader, target) = (on[0], [on[0], on[1], off[0]]);
+    f.node(leader).stop_move_at(Some("joining"), false);
+    tokio::select! {
+        done = moved(&f, leader, &target) => panic!("it answered while held: {done:?}"),
+        () = until_held(&f, leader, "joining") => {}
+    }
+    assert_eq!(placed(&f, leader).len(), 4);
+    let e = moved(&f, leader, &on).await.unwrap_err();
+    assert_eq!(e.code(), Some("MOVE_IN_PROGRESS"), "{e}");
+    f.node(leader).stop_move_at(None, false);
+    f.until("the move ends", || {
+        placed(&f, leader) == ids(&target) && voters(&f, leader) == ids(&target)
+    })
+    .await;
+    assert!(!moving(&f, leader).await, "it is shown as under way");
+    let (id, ..) = f.put(150_000, 68).await;
+    assert!(holds_all(&f, off[0], &id));
+}
+
 /// A move that fails while it holds the app's writes lets them go on, those that waited too, with
 /// the voters as they were.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1511,11 +1617,16 @@ fn leads_neither(f: &Fixture, on: &[usize]) -> usize {
 /// Hands the lead of the app's group to node `to`, a voter of it.
 async fn led_by(f: &Fixture, to: usize) {
     let asked = std::time::Instant::now();
-    while f.c.app_leader(&f.app) != Some(to) {
+    loop {
         assert!(asked.elapsed() < Duration::from_secs(10), "it never led");
-        if let Some(from) = f.c.app_leader(&f.app) {
-            let g = f.node(from).hosted(&f.app).unwrap();
-            let _asked = g.hand_lead_to(to as u64 + 1).await;
+        if let Some(leader) = f.c.app_leader(&f.app) {
+            let g = f.node(leader).hosted(&f.app).unwrap();
+            if leader != to {
+                let _asked = g.hand_lead_to(to as u64 + 1).await;
+            // Confirmed: it changes no members before the first entry of its term commits.
+            } else if g.read_strong(|_, _| ()).await.is_ok() {
+                return;
+            }
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -1978,11 +2089,13 @@ async fn a_move_a_restore_replaced_is_refused(step: &'static str, version: Optio
         let (bundle, compute_bundle, args, cluster) = f.node(on[0]).sys(|s| {
             let a = &s.apps.records[&f.app];
             let (bundle, compute) = (a.bundle.clone(), a.compute_bundle.clone());
-            let args = s.restore_args(&f.app, &source, (&bundle, compute.as_deref()), false);
+            let onto: Vec<u64> = ids(&target).into_iter().collect();
+            let code = (bundle.as_str(), compute.as_deref());
+            let args = s.restore_args(&f.app, &source, code, (a.group, &onto), false);
             let cluster = s.fleet.operator_key.as_ref().unwrap().cluster.clone();
             (bundle, compute, args, cluster)
         });
-        let statement = Statement::new(&f.app, "__restore_app", &args);
+        let statement = common::operator_statement(&f.app, "__restore_app", &args);
         let signature = hex::encode(common::operator_sign(&statement.operator_message(&cluster)));
         let cmd = SystemCmd::RestoreApp {
             left: None,
@@ -1994,7 +2107,8 @@ async fn a_move_a_restore_replaced_is_refused(step: &'static str, version: Optio
             use_backup_secrets: false,
             proof: json!(OperatorProof {
                 statement,
-                signature
+                signature,
+                at: 0,
             }),
         };
         let _written = f.node(on[0]).sys_write(&cmd).await.unwrap();
@@ -2104,7 +2218,7 @@ async fn a_move_the_record_does_not_show_ends_when_sent_again(gets: Gets) {
             hold_org_moves(dir, 1, true);
         }
         hold(false);
-        raise_between_the_writes(&egress::nodes_of(&f.c)).await;
+        raise_between_the_writes(&egress::nodes_of(&f.c), None).await;
         id
     };
     let (left, id) = tokio::join!(leaves, meanwhile);

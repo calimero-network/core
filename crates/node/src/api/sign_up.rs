@@ -527,6 +527,7 @@ async fn sign_up_invite_list(
     let (limit, after) = (q.limit()?, q.after()?);
     if operator(&node, &headers).is_err() {
         let p = signed_in(&node, &headers).await?;
+        p.unbound()?;
         p.beyond_instance(&node)?;
         let account = p.account()?;
         let _caught_up = node.sys_fresh().await;

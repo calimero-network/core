@@ -18,6 +18,7 @@
 // await a node's own (`common::egress::activate`).
 #![recursion_limit = "256"]
 #![allow(
+    clippy::disallowed_methods,
     clippy::unwrap_used,
     reason = "a test's panic is its report; clippy.toml exempts #[test] fns, not their helpers"
 )]
@@ -79,7 +80,9 @@ mod org_member_security;
 mod org_recovery;
 mod org_rename;
 mod org_standing;
+mod organization_backups;
 mod origin_proof;
+mod package_keys;
 mod package_origins;
 mod package_records;
 mod paging;

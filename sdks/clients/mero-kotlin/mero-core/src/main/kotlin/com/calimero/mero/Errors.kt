@@ -131,8 +131,8 @@ class ConfirmCancelled(
 /**
  * `428 OPERATOR_SIGNATURE_REQUIRED`: an operator decision (`/ops/...`, or a cluster owner's grant)
  * needs the operator key's Ed25519 signature over the statement in [details]: [message] (the exact
- * bytes, base64) and its [nonce]. The generated API answers it itself when given the operator's
- * signer (`CalimeroClient.api(operator = ...)`); it reaches a caller only from a call that was given
+ * bytes, base64) and its [nonce]. The generated API answers it itself, under a nonce of its own, when
+ * given the operator's signer (`CalimeroClient.api(operator = ...)`); it reaches a caller only from a call that was given
  * none.
  */
 class OperatorSignatureRequired(

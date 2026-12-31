@@ -15,18 +15,21 @@ T = TypeVar("T", bound="OrgQuotas")
 class OrgQuotas:
     """One payer's limits in place of the cluster's; a limit left out is the cluster's. `maxOrgs`, read for an
     `account:{id}` payer, is the organizations that account owns, in place of `maxOrgsPerAccount`.
+    `uncompressedBackups`, read for an organization, keeps the backups of its apps uncompressed.
 
         Attributes:
             max_concurrent_runs (Union[Unset, int]):
             compute_fuel (Union[Unset, str]): an unsigned 64-bit integer as a decimal string, exact past 2^53
             max_file_bytes (Union[Unset, int]):
             max_orgs (Union[Unset, int]):
+            uncompressed_backups (Union[Unset, bool]):
     """
 
     max_concurrent_runs: Union[Unset, int] = UNSET
     compute_fuel: Union[Unset, str] = UNSET
     max_file_bytes: Union[Unset, int] = UNSET
     max_orgs: Union[Unset, int] = UNSET
+    uncompressed_backups: Union[Unset, bool] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -37,6 +40,8 @@ class OrgQuotas:
         max_file_bytes = self.max_file_bytes
 
         max_orgs = self.max_orgs
+
+        uncompressed_backups = self.uncompressed_backups
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -49,6 +54,8 @@ class OrgQuotas:
             field_dict["maxFileBytes"] = max_file_bytes
         if max_orgs is not UNSET:
             field_dict["maxOrgs"] = max_orgs
+        if uncompressed_backups is not UNSET:
+            field_dict["uncompressedBackups"] = uncompressed_backups
 
         return field_dict
 
@@ -63,11 +70,14 @@ class OrgQuotas:
 
         max_orgs = d.pop("maxOrgs", UNSET)
 
+        uncompressed_backups = d.pop("uncompressedBackups", UNSET)
+
         org_quotas = cls(
             max_concurrent_runs=max_concurrent_runs,
             compute_fuel=compute_fuel,
             max_file_bytes=max_file_bytes,
             max_orgs=max_orgs,
+            uncompressed_backups=uncompressed_backups,
         )
 
         org_quotas.additional_properties = d

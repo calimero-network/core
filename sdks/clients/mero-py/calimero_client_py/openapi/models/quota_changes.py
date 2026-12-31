@@ -20,14 +20,16 @@ T = TypeVar("T", bound="QuotaChanges")
 @_attrs_define
 class QuotaChanges:
     """The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers,
-    `maxFuelPerDeveloperPerDay` a decimal string; a byte or connection cap out of range is refused `400 BAD_REQUEST`
-    naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`;
-    `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
+    `maxFuelPerDeveloperPerDay` a decimal string; a byte or connection cap or a backup limit out of range is refused
+    `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string,
+    `maxFileBytes`, `maxOrgs`, `uncompressedBackups`; `null` clears one). `orgs` is ignored. Any other property is
+    refused `400 UNKNOWN_QUOTA`.
 
         Attributes:
             org (Union[Unset, str]):
             operator_proof (Union[Unset, OperatorProof]): The operator key's Ed25519 signature (hex) over the statement a
-                `428 OPERATOR_SIGNATURE_REQUIRED` named, with that statement's nonce.
+                `428 OPERATOR_SIGNATURE_REQUIRED` named, with that statement's nonce, or better one of the signer's own in the
+                same form, whose expiry its own clock names.
             orgs (Union[Unset, Any]): Free-form JSON: its shape is not this API's (see the description around it for whose
                 it is).
             max_apps_per_account (Union[Unset, int]):
@@ -54,10 +56,17 @@ class QuotaChanges:
             max_ref_export_streams_per_node (Union[Unset, int]):
             max_client_connections_per_node (Union[Unset, int]):
             max_reserved_connections_per_node (Union[Unset, int]):
+            backup_kept_days (Union[Unset, int]):
+            deleted_app_backup_kept_days (Union[Unset, int]):
+            restore_files_kept_hours (Union[Unset, int]):
+            max_restore_build_hours (Union[Unset, int]):
+            backup_log_bytes_per_app (Union[Unset, int]):
+            backup_log_bytes_per_node (Union[Unset, int]):
             max_concurrent_runs (Union[None, Unset, int]):
             compute_fuel (Union[None, Unset, str]): an unsigned 64-bit integer as a decimal string, exact past 2^53
             max_file_bytes (Union[None, Unset, int]):
             max_orgs (Union[None, Unset, int]):
+            uncompressed_backups (Union[None, Unset, bool]):
     """
 
     org: Union[Unset, str] = UNSET
@@ -86,10 +95,17 @@ class QuotaChanges:
     max_ref_export_streams_per_node: Union[Unset, int] = UNSET
     max_client_connections_per_node: Union[Unset, int] = UNSET
     max_reserved_connections_per_node: Union[Unset, int] = UNSET
+    backup_kept_days: Union[Unset, int] = UNSET
+    deleted_app_backup_kept_days: Union[Unset, int] = UNSET
+    restore_files_kept_hours: Union[Unset, int] = UNSET
+    max_restore_build_hours: Union[Unset, int] = UNSET
+    backup_log_bytes_per_app: Union[Unset, int] = UNSET
+    backup_log_bytes_per_node: Union[Unset, int] = UNSET
     max_concurrent_runs: Union[None, Unset, int] = UNSET
     compute_fuel: Union[None, Unset, str] = UNSET
     max_file_bytes: Union[None, Unset, int] = UNSET
     max_orgs: Union[None, Unset, int] = UNSET
+    uncompressed_backups: Union[None, Unset, bool] = UNSET
 
     def to_dict(self) -> dict[str, Any]:
         from ..models.operator_proof import OperatorProof
@@ -148,6 +164,18 @@ class QuotaChanges:
 
         max_reserved_connections_per_node = self.max_reserved_connections_per_node
 
+        backup_kept_days = self.backup_kept_days
+
+        deleted_app_backup_kept_days = self.deleted_app_backup_kept_days
+
+        restore_files_kept_hours = self.restore_files_kept_hours
+
+        max_restore_build_hours = self.max_restore_build_hours
+
+        backup_log_bytes_per_app = self.backup_log_bytes_per_app
+
+        backup_log_bytes_per_node = self.backup_log_bytes_per_node
+
         max_concurrent_runs: Union[None, Unset, int]
         if isinstance(self.max_concurrent_runs, Unset):
             max_concurrent_runs = UNSET
@@ -171,6 +199,12 @@ class QuotaChanges:
             max_orgs = UNSET
         else:
             max_orgs = self.max_orgs
+
+        uncompressed_backups: Union[None, Unset, bool]
+        if isinstance(self.uncompressed_backups, Unset):
+            uncompressed_backups = UNSET
+        else:
+            uncompressed_backups = self.uncompressed_backups
 
         field_dict: dict[str, Any] = {}
 
@@ -233,6 +267,18 @@ class QuotaChanges:
             field_dict["maxReservedConnectionsPerNode"] = (
                 max_reserved_connections_per_node
             )
+        if backup_kept_days is not UNSET:
+            field_dict["backupKeptDays"] = backup_kept_days
+        if deleted_app_backup_kept_days is not UNSET:
+            field_dict["deletedAppBackupKeptDays"] = deleted_app_backup_kept_days
+        if restore_files_kept_hours is not UNSET:
+            field_dict["restoreFilesKeptHours"] = restore_files_kept_hours
+        if max_restore_build_hours is not UNSET:
+            field_dict["maxRestoreBuildHours"] = max_restore_build_hours
+        if backup_log_bytes_per_app is not UNSET:
+            field_dict["backupLogBytesPerApp"] = backup_log_bytes_per_app
+        if backup_log_bytes_per_node is not UNSET:
+            field_dict["backupLogBytesPerNode"] = backup_log_bytes_per_node
         if max_concurrent_runs is not UNSET:
             field_dict["maxConcurrentRuns"] = max_concurrent_runs
         if compute_fuel is not UNSET:
@@ -241,6 +287,8 @@ class QuotaChanges:
             field_dict["maxFileBytes"] = max_file_bytes
         if max_orgs is not UNSET:
             field_dict["maxOrgs"] = max_orgs
+        if uncompressed_backups is not UNSET:
+            field_dict["uncompressedBackups"] = uncompressed_backups
 
         return field_dict
 
@@ -312,6 +360,18 @@ class QuotaChanges:
             "maxReservedConnectionsPerNode", UNSET
         )
 
+        backup_kept_days = d.pop("backupKeptDays", UNSET)
+
+        deleted_app_backup_kept_days = d.pop("deletedAppBackupKeptDays", UNSET)
+
+        restore_files_kept_hours = d.pop("restoreFilesKeptHours", UNSET)
+
+        max_restore_build_hours = d.pop("maxRestoreBuildHours", UNSET)
+
+        backup_log_bytes_per_app = d.pop("backupLogBytesPerApp", UNSET)
+
+        backup_log_bytes_per_node = d.pop("backupLogBytesPerNode", UNSET)
+
         def _parse_max_concurrent_runs(data: object) -> Union[None, Unset, int]:
             if data is None:
                 return data
@@ -350,6 +410,17 @@ class QuotaChanges:
 
         max_orgs = _parse_max_orgs(d.pop("maxOrgs", UNSET))
 
+        def _parse_uncompressed_backups(data: object) -> Union[None, Unset, bool]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(Union[None, Unset, bool], data)
+
+        uncompressed_backups = _parse_uncompressed_backups(
+            d.pop("uncompressedBackups", UNSET)
+        )
+
         quota_changes = cls(
             org=org,
             operator_proof=operator_proof,
@@ -377,10 +448,17 @@ class QuotaChanges:
             max_ref_export_streams_per_node=max_ref_export_streams_per_node,
             max_client_connections_per_node=max_client_connections_per_node,
             max_reserved_connections_per_node=max_reserved_connections_per_node,
+            backup_kept_days=backup_kept_days,
+            deleted_app_backup_kept_days=deleted_app_backup_kept_days,
+            restore_files_kept_hours=restore_files_kept_hours,
+            max_restore_build_hours=max_restore_build_hours,
+            backup_log_bytes_per_app=backup_log_bytes_per_app,
+            backup_log_bytes_per_node=backup_log_bytes_per_node,
             max_concurrent_runs=max_concurrent_runs,
             compute_fuel=compute_fuel,
             max_file_bytes=max_file_bytes,
             max_orgs=max_orgs,
+            uncompressed_backups=uncompressed_backups,
         )
 
         return quota_changes

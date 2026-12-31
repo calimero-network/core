@@ -63,6 +63,17 @@ pub struct DigestsAsk {
     /// and every group of an earlier release's ask, get the latest digests alone.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub after: BTreeMap<GroupId, u64>,
+    /// How far the asker's packs of the apps it leads reach, of `groups`: an earlier release
+    /// passes it over.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub packed: BTreeMap<GroupId, Packed>,
+}
+
+/// Up to which entry the leader's packs of an app are safe, without a hole.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Packed {
+    pub last: LogId,
+    pub founding: String,
 }
 
 /// The answer: this node's digests of each group it hosts and the caller
@@ -241,6 +252,7 @@ impl Node {
     /// caller is a member of, which holds the same state already.
     pub async fn digests_for(&self, caller: NodeId, ask: &DigestsAsk) -> DigestsAnswer {
         let member = |s: &Status| s.voters.contains(&caller) || s.learners.contains(&caller);
+        self.keep_log_unpacked_by(caller, &ask.packed);
         let heard = |group: GroupId| async move {
             let (status, digests) = self.group_digests(group)?;
             if !member(&status) {
@@ -264,11 +276,19 @@ impl Node {
     /// Compare the digests of every group this node leads (app and system) with each other
     /// replica's, recording what it finds ([`crate::metrics::digest_compared`]).
     pub async fn compare_digests(&self) -> Vec<Compared> {
+        self.compare_digests_of(None).await
+    }
+
+    /// [`Self::compare_digests`] of `only` those groups.
+    pub(super) async fn compare_digests_of(
+        &self,
+        only: Option<&BTreeSet<GroupId>>,
+    ) -> Vec<Compared> {
         let me = self.config.node_id;
         // Each peer, and the groups led here it replicates: (group, our digests).
         let mut asks: BTreeMap<NodeId, Vec<(GroupId, Digests)>> = BTreeMap::new();
         for (id, status, ours) in self.every_groups_digests() {
-            if !status.is_leader {
+            if !status.is_leader || only.is_some_and(|only| !only.contains(&id)) {
                 continue;
             }
             let Some(ours) = ours else { continue };
@@ -278,14 +298,18 @@ impl Node {
                 }
             }
         }
+        let packed = &self.packed();
         let rounds = asks.into_iter().map(|(peer, groups)| async move {
             let mut out = Vec::new();
             let Some(addr) = self.sys(|s| s.fleet.nodes.get(&peer).map(|n| n.addr.clone())) else {
                 return out;
             };
             for chunk in groups.chunks(DIGEST_GROUPS_PER_ASK) {
+                let groups: Vec<GroupId> = chunk.iter().map(|(g, _)| *g).collect();
+                let of = |g: &GroupId| Some((*g, packed.get(g)?.clone()));
                 let ask = DigestsAsk {
-                    groups: chunk.iter().map(|(g, _)| *g).collect(),
+                    packed: groups.iter().filter_map(of).collect(),
+                    groups,
                     ..DigestsAsk::default()
                 };
                 let answer = match tokio::time::timeout(
@@ -347,7 +371,7 @@ impl Node {
                 _ => {}
             }
         }
-        self.tend_differences(&compared).await;
+        self.tend_differences(&compared, only).await;
         compared
     }
 }
@@ -397,8 +421,10 @@ mod tests {
     fn an_earlier_releases_ask_reads_and_its_answer_has_the_shape_it_knows() {
         let ask: DigestsAsk = from_value(json!({ "groups": [7, 8] })).unwrap();
         assert_eq!(ask.groups, [7, 8]);
-        assert!(ask.after.is_empty());
+        assert!(ask.after.is_empty() && ask.packed.is_empty());
         assert_eq!(to_value(&ask).unwrap(), json!({ "groups": [7, 8] }));
+        let later: DigestsAsk = from_value(json!({ "groups": [7], "more": { "7": 1 } })).unwrap();
+        assert_eq!(later.groups, [7], "what a later one adds is passed over");
 
         let answer: DigestsAnswer = from_value(earlier_answer()).unwrap();
         let heard = Heard::only(3, answer.groups[&7].digests.clone());

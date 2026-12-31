@@ -100,11 +100,11 @@ async fn an_export_refused_for_a_replica_that_is_behind_keeps_its_approval() {
     };
     calimero_node::testing::hold_raft(&url, f.group.id(), true);
     let _file = put(&f.leader, &w.app, 70_000, 9).await;
-    assert_eq!(send().await.unwrap().status().as_u16(), 503);
+    answered(send().await.unwrap(), 503).await;
     let before = f.group.applied();
     calimero_node::testing::hold_raft(&url, f.group.id(), false);
     assert!(f.group.wait_applied(before + 1, EVENTUALLY).await);
-    assert_eq!(send().await.unwrap().status().as_u16(), 200);
+    answered(send().await.unwrap(), 200).await;
 }
 
 /// Where no replica can name the newest entry, an export waits for `Config::read_wait` in all.

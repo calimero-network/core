@@ -283,8 +283,8 @@ same index hold the same digest exactly when they hold the same rows.
   moved off it.
 - **What nobody can know yet.** Only a leader compares, so a leader that has not
   compared itself with every other voter since it leads cannot say that there is no
-  difference. `GET /ops/differences` names such apps (`notCompared`), and
-  `calimero_apps_not_compared` counts those that wait for over an hour. A difference
+  difference. `GET /ops/differences` names such apps (`notCompared`), and those whose last
+  comparison lacked a voter again, and `calimero_apps_not_compared` counts those that wait for over an hour. A difference
   that only a node saw which was lost before its report was committed is not known.
 - **Below cluster version 1.0.16** root's log takes no difference: the node that
   found one keeps it in its own store and reports it once the version is raised.
@@ -301,7 +301,7 @@ alike: their state is rows too ([The system group's tables](/protocol/storage/#t
 | Regular snapshot | on the leader, after 1000 applied entries, more for a state over 16 MiB, and once the log since the last takes over twice its budget (`cut::is_long_after`) |
 | Log kept (its budget) | a fifth of the state, from 4 to 256 MiB (`cut::STATE_PER_LOG`, `LOG_BUDGET_MIN`, `LOG_BUDGET_MAX`); on the leader up to the state's size while no newer snapshot is due |
 | Log kept for a follower that needs it | at most twice the budget, so 8 to 512 MiB (`cut::HELD_BUDGETS`) |
-| Log kept for a backup that reads it | up to 256 MiB, or what a follower may have if that is more (`backup_holds::GROUP_MOST`); on a node, 4 GiB or 5 % of its disk if that is less |
+| Log kept for a backup that reads it | up to the quota `backupLogBytesPerApp` (256 MiB by default), or what a follower may have if that is more; on a node, `backupLogBytesPerNode` (4 GiB by default) or 5 % of its disk if that is less ([backup limits](/protocol/limits/#backup-limits)) |
 | Snapshot chunk on the wire | 1 MiB (`SNAPSHOT_CHUNK_BYTES`) |
 | Snapshot install timeout | 10 s per chunk RPC |
 
@@ -406,11 +406,14 @@ Both hold the log only until it takes twice its budget.
 Then the leader cuts it all the same, logs that once with the group and the reason, counts it in `calimero_group_log_holds_broken_total`, and the follower gets a new snapshot.
 Any replica keeps entries longer for a third reason: a backup that reads the log (`Engine::hold_log`) and has not read them yet.
 That hold has limits of its own, and one hold that is broken leaves the others as they are.
-It lasts until the log takes 256 MiB, or what a follower may have if that is more.
-Once a node keeps more than 4 GiB of log for backups alone, or 5 % of its disk if that is less, the groups that keep the most let go first, until less than three quarters of that is left.
-Such a group's log is kept again only once its reader has released it.
+It lasts until the log takes `backupLogBytesPerApp` (256 MiB by default), or what a follower may have if that is more.
+Past half of that its reader is told, so that it can read before the log is cut (`Engine::log_fills`).
+Once a node keeps more than `backupLogBytesPerNode` (4 GiB by default) of log for backups alone, or 5 % of its disk if that is less, the groups that keep the most let go first, until less than three quarters of that is left.
+Each backup pass gives the engine the two quotas as they are then (`Engine::allow_held_logs`).
+Such a group's log is kept again only once its reader has released it or asked for it anew (`Engine::hold_log_anew`).
 While less than 15 % of the disk is free nothing is kept for backups, until 20 % is free again.
 A backup whose entries are gone is told so when it reads them.
+The leader of an app holds its log so for its own packs, and every other replica with a backup directory from the entry the leader's packs reach to ([Pieces](/protocol/operator/#pieces)).
 A follower that is down, or hangs, holds nothing: back soon, it gets the entries it missed; back after a cut, one snapshot and the entries since.
 A log whose size is still being counted (after an upgrade from a release that did not keep it) is cut up to 100 entries behind its last snapshot, as those releases cut it, until the size is known.
 Only what a backup still reads is kept longer, up to the same limits: the size of a log that a backup holds is counted before anything else.
@@ -475,7 +478,7 @@ rest, deleting their data from that node.
 ## Replica moves
 
 `POST /ops/apps/{app}/replicas { replicas }` moves an app to a new replica set
-(at least three when the cluster has three nodes). It runs on the app group's
+(at least three when the cluster has three nodes that are not being drained). It runs on the app group's
 leader; any other replica answers `421 NOT_LEADER` with `details.leaderUrl`
 before writing anything. The leader:
 
@@ -571,6 +574,7 @@ sets without one: two moves of one app sent to two leaders at about the same
 time can still end on the older one's nodes, so send the next move once the one
 before has answered.
 A move under way as the cluster version rises to 1.0.14 is refused `400 REJECTED` at its end, since it began without an id, and keeps every old node: send it again.
+So is one whose app went to another organization below 1.0.14 with its record from before the move, where the version rose to 1.0.23 since: the operator's signature names the organization the app left.
 
 **A move cut short.**
 It answers an error, leaves the voters as they were or already changed, and keeps every old node and its copies.
@@ -636,6 +640,7 @@ their share of the time.
 A group with no majority that answers is left alone, so a cluster of one node stops at once.
 A voter that was asked is given a second to take over; the node does not need to hear of it, since
 the proxy in front of it may have stopped first, and asks no second voter.
+The system group's leader hands it on in the same way once it is removed from the cluster itself.
 Left to an election, as after a crash, are a group whose members are changing, one of which no voter
 holds the leader's log in time, one whose voter does not take the lead it was asked to take, and one
 whose turn did not come within the time for all of them.
@@ -644,9 +649,9 @@ then how long each step of the stop took (`the node stopped`).
 
 ## Upgrading the on-disk format
 
-The store names its format (`calimero_log::STORE_FORMAT`, 1) in the sealed node
-row `store-format`, settled when the engine opens it: an empty store takes it, any other
-format is refused ([Format versions](/protocol/storage/#format-versions)).
+The store names its format (1, or `calimero_log::STORE_FORMAT`, 2, on a node that keeps records in order) in the sealed node
+row `store-format`, settled when the engine opens it: an empty store takes the one the node writes,
+format 1 is read by both, and any other is refused ([Format versions](/protocol/storage/#format-versions)).
 No earlier store is read: a rollout's new nodes start empty and receive their
 data by snapshot.
 
@@ -744,7 +749,10 @@ Tenant and session groups are placed across the fleet once the cluster version b
 - **Removing a node** first drains it: while a tenant or session group still votes on the node or
   is led by it, `DELETE /ops/nodes/{id}` writes `DrainNode` on the removal's signature (unspent;
   refused, as the removal is, while an app keeps a replica there) and answers `503` naming the
-  groups. Each group's leader moves its vote; the same request then removes the node. Placement
+  groups. Each group's leader moves its vote; the same request then removes the node.
+  `POST /ops/nodes/{id}/drain` writes it while apps are still there (`before_moves`, behind
+  `drainBeforeMoves`; refused where no other replica node stays): a move may then leave an app on
+  the nodes that stay, however few, which is how a cluster goes below three nodes. Placement
   never picks a draining node, for these groups or for an app. Registering it again ends the
   drain.
 - **A leader voted out hands leadership on.** When a group's leader removes its own vote, it
@@ -753,6 +761,7 @@ Tenant and session groups are placed across the fleet once the cluster version b
   the old leader's lease so they can vote for it. Without it the group has no leader until an
   election timeout. A node turns it on as it reconciles (`Engine::set_transfer_leader`, from
   `Node::reconcile`).
+  A leader that left the system group is no node of the cluster any more by then: a node that still follows it takes this one message from it and refuses every other (`still_sends`).
 
 Tests: `system_placement::new_groups_vote_on_nodes_across_the_fleet`,
 `system_placement::a_node_is_drained_of_its_votes_before_it_is_removed`,
@@ -810,6 +819,8 @@ tasks, drain the server (2 s), stop the groups, end the messages still on their 
 (`PeerTransport`), then wait (up to `STOP_WAIT`, 10 s) until the store is closed
 (`Engine::store_watch`): a task still running holds the RocksDB lock that `inspect` or a restart in
 the same process needs.
+An action's run is ended for that: it logs no end once the node stops, so the next leader makes it
+again under the same key ([Actions](/protocol/execution/#a-runs-deadline-covers-its-host-calls)).
 
 ### State digests
 
@@ -819,6 +830,7 @@ Every `DIGEST_COMPARE_EVERY` (60 s, `lib.rs`) the leader of each app group asks 
 for its digests (`POST /internal/digests { groups }`, `Node::digests_for`: only groups the caller is
 a voter or learner of, at most `DIGEST_GROUPS_PER_ASK`) and compares them at the latest index both
 recorded (`Node::compare_digests`).
+The same request says how far the leader's packs of each app reach (`packed`), which an earlier release passes over ([Pieces](/protocol/operator/#pieces)).
 A difference logs an error once per (group, peer) and sets `calimero_group_diverged{group,peer}`
 (the index) until a comparison agrees (`metrics::digest_compared`);
 `calimero_group_divergences_total` counts them, and `calimero_group_digest_comparisons_total{group}`

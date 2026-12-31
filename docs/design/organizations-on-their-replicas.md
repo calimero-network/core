@@ -140,6 +140,8 @@ begins is taken from it by whichever node the approval reaches (`internal/challe
 read that reaches no holder tries the next; any other request is sent once, so a write that may
 have applied is never sent twice. A relayed request is marked (`x-calimero-relayed`), and a node
 that receives one for an organization it holds no copy of answers `503` rather than relay it on.
+That refusal carries the same mark when nothing ran yet; the relaying node then reads the holders
+again and asks one it has not asked, a write too, since the app may have moved meanwhile.
 `internal/` and `ops/` routes are never relayed.
 
 Why relay rather than answer `421` naming a holder: the clients follow `421 NOT_LEADER` only for

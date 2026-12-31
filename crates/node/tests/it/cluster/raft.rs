@@ -41,6 +41,7 @@ async fn idle_groups_go_quiet_and_a_write_still_commits() {
     let ask = DigestsAsk {
         groups: vec![app_group],
         after: [(app_group, 0)].into(),
+        ..DigestsAsk::default()
     };
     let leader = led(app_group).unwrap().0;
     harness::poll::eventually(
@@ -415,6 +416,7 @@ async fn a_replica_whose_state_differs_from_its_leaders_is_reported() {
         let ask = DigestsAsk {
             groups: vec![id],
             after,
+            ..DigestsAsk::default()
         };
         assert!(node.digests_for(99, &ask).await.groups.is_empty());
         assert!(!node.digests_for(peer, &ask).await.groups.is_empty());

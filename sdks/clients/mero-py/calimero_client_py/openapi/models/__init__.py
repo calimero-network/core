@@ -390,6 +390,7 @@ from .group_backup_pieces import GroupBackupPieces
 from .group_status import GroupStatus
 from .handover_body import HandoverBody
 from .health import Health
+from .health_founded_again import HealthFoundedAgain
 from .holder_recovered import HolderRecovered
 from .init_failed import InitFailed
 from .instance_cap_view import InstanceCapView
@@ -479,6 +480,7 @@ from .ops_deployment_owner import OpsDeploymentOwner
 from .ops_deployment_owner_kind import OpsDeploymentOwnerKind
 from .ops_differences import OpsDifferences
 from .ops_digest_difference_body import OpsDigestDifferenceBody
+from .ops_drain_node_response_200 import OpsDrainNodeResponse200
 from .ops_groups import OpsGroups
 from .ops_groups_items_item import OpsGroupsItemsItem
 from .ops_instance_cap_set_body import OpsInstanceCapSetBody
@@ -519,6 +521,7 @@ from .ops_set_replicas_body import OpsSetReplicasBody
 from .ops_sign_up_invite_create_body import OpsSignUpInviteCreateBody
 from .ops_sign_up_set_body import OpsSignUpSetBody
 from .ops_status import OpsStatus
+from .ops_status_founded_again import OpsStatusFoundedAgain
 from .ops_status_items_item import OpsStatusItemsItem
 from .ops_status_outbound import OpsStatusOutbound
 from .ops_upgrade_body import OpsUpgradeBody
@@ -1226,6 +1229,7 @@ __all__ = (
     "GroupStatus",
     "HandoverBody",
     "Health",
+    "HealthFoundedAgain",
     "HolderRecovered",
     "InitFailed",
     "InstanceCapView",
@@ -1313,6 +1317,7 @@ __all__ = (
     "OpsDeploymentOwnerKind",
     "OpsDifferences",
     "OpsDigestDifferenceBody",
+    "OpsDrainNodeResponse200",
     "OpsGroups",
     "OpsGroupsItemsItem",
     "OpsInstanceCapSetBody",
@@ -1351,6 +1356,7 @@ __all__ = (
     "OpsSignUpInviteCreateBody",
     "OpsSignUpSetBody",
     "OpsStatus",
+    "OpsStatusFoundedAgain",
     "OpsStatusItemsItem",
     "OpsStatusOutbound",
     "OpsUpgradeBody",

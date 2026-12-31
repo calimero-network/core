@@ -15,6 +15,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use calimero_sealed::client::{SealedRefusal, SealedTransport};
 use futures_util::{Stream, StreamExt};
@@ -55,6 +56,33 @@ pub enum Credential {
     Authorization(HeaderValue),
     /// None.
     Anonymous,
+}
+
+/// What the operator's signature covers before the statement, and how long one is good for.
+const OPERATOR_DOMAIN: &[u8] = b"calimero.operator.v1\0";
+const OPERATOR_STATEMENT: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// `sign`'s `operatorProof` over the statement a `428` states in `details`. The nonce is made here
+/// and not taken from the node: it names the expiry, a day from this device's clock.
+fn operator_proof(details: &Value, sign: &OperatorSigner<'_>) -> Result<Value> {
+    let expires = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_err(eyre::Report::from)?
+        + OPERATOR_STATEMENT;
+    let random = calimero_identity::random::<16>();
+    let expires = expires.as_secs().to_be_bytes();
+    let nonce = calimero_identity::b64url(&[&random[..], &expires].concat());
+    let mut message = OPERATOR_DOMAIN.to_vec();
+    for part in ["cluster", "subject", "method", "args"] {
+        let part = details[part]
+            .as_str()
+            .ok_or_else(|| eyre::eyre!("the node states no `{part}` to sign"))?;
+        message.extend_from_slice(part.as_bytes());
+        message.push(0);
+    }
+    message.extend_from_slice(nonce.as_bytes());
+    message.push(0);
+    Ok(json!({ "nonce": nonce, "signature": hex::encode(sign(&message)) }))
 }
 
 /// One request to a node route.
@@ -415,6 +443,7 @@ impl Transport {
     /// When `base` is not a URL or the HTTP client cannot be built.
     pub fn connect(base: &str, policy: Policy) -> eyre::Result<Self> {
         let http = reqwest::Client::builder()
+            .connect_timeout(crate::CONNECT_TIMEOUT)
             .timeout(std::time::Duration::from_secs(60))
             .build()?;
         Self::with_http(base, policy, http)
@@ -812,7 +841,8 @@ impl Transport {
     /// first: a `412 CONFIRM_REQUIRED` with `passkey`'s assertion over the
     /// node's challenge (`confirm: { challengeId, assertion }`), and a `428
     /// OPERATOR_SIGNATURE_REQUIRED` with `operator`'s signature over the
-    /// statement it names (`operatorProof: { nonce, signature }`), each into
+    /// statement it names, under a nonce made here
+    /// (`operatorProof: { nonce, signature }`), each into
     /// the same JSON body, sent again. Without the one a refusal asks for, the
     /// refusal is returned. Each is answered once: a challenge is single-use.
     ///
@@ -839,15 +869,7 @@ impl Transport {
                 }
                 (Some("OPERATOR_SIGNATURE_REQUIRED"), _, Some(sign)) if !signed => {
                     signed = true;
-                    let message = base64::Engine::decode(
-                        &base64::engine::general_purpose::STANDARD,
-                        details["message"].as_str().unwrap_or_default(),
-                    )
-                    .map_err(eyre::Report::from)?;
-                    (
-                        "operatorProof",
-                        json!({ "nonce": details["nonce"], "signature": hex::encode(sign(&message)) }),
-                    )
+                    ("operatorProof", operator_proof(&details, sign)?)
                 }
                 _ => return Err(e),
             };
@@ -1293,6 +1315,38 @@ mod tests {
         );
         // The new session was handed out before the request was sent again.
         assert_eq!(*told.lock().unwrap(), [("r3".to_owned(), 3)]);
+    }
+
+    /// The operator's signature is over the statement the node states, under a nonce of this
+    /// client's own: it expires a day from this clock, whatever expiry the node's nonce names.
+    #[test]
+    fn an_operator_statement_is_signed_under_a_nonce_of_the_clients_own() {
+        use calimero_node::proof::Statement;
+        let args = json!({ "org": "o", "replicas": [1, 2] });
+        let named = Statement::for_operator("app", "__set_replicas", &args, u64::MAX);
+        let details = json!({
+            "subject": named.subject, "method": named.method, "args": named.args,
+            "nonce": named.nonce, "cluster": "c", "message": "AAEC",
+        });
+        let now = calimero_node::types::now_secs();
+        let proof = super::operator_proof(&details, &<[u8]>::to_vec).unwrap();
+        let signed = Statement {
+            nonce: proof["nonce"].as_str().unwrap().to_owned(),
+            ..named
+        };
+        assert_eq!(
+            proof["signature"],
+            hex::encode(signed.operator_message("c"))
+        );
+        let day = calimero_node::proof::OPERATOR_STATEMENT_SECS;
+        let expires = signed.expires_at().unwrap();
+        assert!((now + day..=now + day + 5).contains(&expires), "{expires}");
+
+        for part in ["cluster", "subject", "method", "args"] {
+            let mut without = details.clone();
+            let _gone = without.as_object_mut().unwrap().remove(part);
+            let _said = super::operator_proof(&without, &<[u8]>::to_vec).expect_err(part);
+        }
     }
 
     #[tokio::test]

@@ -14,7 +14,8 @@ request again with the proof added to its JSON body:
   `confirm: {challengeId, assertion}`, from the passkey the client was made
   with (`Client.api(passkey)`);
 - `428 OPERATOR_SIGNATURE_REQUIRED`: the operator key's Ed25519 signature over
-  `details.message`, as `operatorProof: {nonce, signature}`, with the key
+  the statement `details` name, under a nonce made here, as
+  `operatorProof: {nonce, signature}`, with the key
   `Client.use_operator_key` set (`Client.api(operator_signed=True)`), or the
   proof a signer `Client.use_operator_signer` set makes from `details`.
 
@@ -29,6 +30,8 @@ A passkey is anything with `create(options) -> registration` and
 import asyncio
 import base64
 import json
+import secrets
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
@@ -142,6 +145,23 @@ def _asks(answer: Answer, status: int, code: str) -> Optional[Dict[str, Any]]:
 
 def _b64url(text: str) -> bytes:
     return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def _operator_nonce() -> str:
+    """A nonce made here and not taken from the node: it names when the operator's
+    statement expires, a day from this machine's clock."""
+    expires = int(time.time()) + 24 * 60 * 60
+    nonce = secrets.token_bytes(16) + expires.to_bytes(8, "big")
+    return base64.urlsafe_b64encode(nonce).decode()
+
+
+def _operator_message(details: Dict[str, Any], nonce: str) -> Optional[bytes]:
+    """The bytes the operator signs for the statement a `428`'s `details` name."""
+    stated = [details.get(part) for part in ("cluster", "subject", "method", "args")]
+    if not all(isinstance(part, str) for part in stated):
+        return None
+    parts = ["calimero.operator.v1", *stated, nonce]
+    return "".join(f"{part}\0" for part in parts).encode()
 
 
 def _statement_version(details: Dict[str, Any]) -> Optional[int]:
@@ -277,14 +297,14 @@ class SealedTransport(httpx.BaseTransport):
                 # The caller's own signer (it may check the statement first).
                 proof = self._operator_signer(dict(details))
             else:
-                message = details.get("message")
-                signature = self._native.operator_sign(
-                    base64.b64decode(message if isinstance(message, str) else ""),
-                    self._operator_key,
-                )
+                nonce = _operator_nonce()
+                message = _operator_message(details, nonce)
+                if message is None:
+                    break
+                signature = self._native.operator_sign(message, self._operator_key)
                 if signature is None:
                     break
-                proof = {"nonce": details.get("nonce"), "signature": signature}
+                proof = {"nonce": nonce, "signature": signature}
             again = _with_proof(
                 headers, body, "operatorProof", proof, _statement_version(details)
             )

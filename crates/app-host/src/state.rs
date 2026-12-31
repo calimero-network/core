@@ -22,36 +22,40 @@ pub fn stored_key(generation: u64, key: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Why a [`StateView`] could not answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadFault {
+    /// The read was to be from memory alone, and needs the disk.
+    NotCached,
+    /// The state could not be read, which the [`StateView`] logs.
+    Failed,
+}
+
+/// The entries of a [`StateView::range`]; one that fails is the last.
+pub type Entries<'s> = Box<dyn Iterator<Item = Result<KeyValue, ReadFault>> + 's>;
+
 /// App state at one applied index. Keys are full stored keys, generation included.
+/// A `cached` read answers [`ReadFault::NotCached`] rather than wait for the disk.
 pub trait StateView: Send + Sync {
     /// The value stored under `key`.
-    fn get(&self, key: &[u8]) -> Option<Vec<u8>>;
+    fn get(&self, key: &[u8], cached: bool) -> Result<Option<Vec<u8>>, ReadFault>;
 
     /// Entries in `[start, end)` in key order, or in reverse order when `reverse` is set.
     /// An empty `end` is unbounded. Implementations yield entries lazily.
-    fn range<'s>(
-        &'s self,
-        start: &[u8],
-        end: &[u8],
-        reverse: bool,
-    ) -> Box<dyn Iterator<Item = KeyValue> + 's>;
+    fn range<'s>(&'s self, start: &[u8], end: &[u8], reverse: bool, cached: bool) -> Entries<'s>;
 }
 
 impl StateView for BTreeMap<Vec<u8>, Vec<u8>> {
-    fn get(&self, key: &[u8]) -> Option<Vec<u8>> {
-        BTreeMap::get(self, key).cloned()
+    fn get(&self, key: &[u8], _cached: bool) -> Result<Option<Vec<u8>>, ReadFault> {
+        Ok(BTreeMap::get(self, key).cloned())
     }
 
-    fn range<'s>(
-        &'s self,
-        start: &[u8],
-        end: &[u8],
-        reverse: bool,
-    ) -> Box<dyn Iterator<Item = KeyValue> + 's> {
+    fn range<'s>(&'s self, start: &[u8], end: &[u8], reverse: bool, _cached: bool) -> Entries<'s> {
         let Some(bounds) = bounds(start, end) else {
             return Box::new(std::iter::empty());
         };
-        let iter = BTreeMap::range::<[u8], _>(self, bounds).map(|(k, v)| (k.clone(), v.clone()));
+        let iter =
+            BTreeMap::range::<[u8], _>(self, bounds).map(|(k, v)| Ok((k.clone(), v.clone())));
         if reverse {
             Box::new(iter.rev())
         } else {

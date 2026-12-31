@@ -25,7 +25,7 @@ mod sigstore_verify;
 mod version;
 
 pub use fetch::{
-    fetch_verified_asset, fetch_verified_asset_if_published, ReleaseUnreachable,
+    fetch_verified_asset, fetch_verified_asset_if_published, ReleaseUnreachable, CONNECT_TIMEOUT,
     MERO_TEE_RELEASE_BASE,
 };
 pub use node::{

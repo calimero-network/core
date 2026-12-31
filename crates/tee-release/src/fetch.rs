@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use eyre::{bail, eyre, Result as EyreResult};
 use reqwest::header::{HeaderMap, RETRY_AFTER};
-use reqwest::{Client, StatusCode};
+use reqwest::{Client, ClientBuilder, StatusCode};
 use tracing::warn;
 
 use crate::sigstore_verify::{verify_signed_asset, WorkflowIdentity};
@@ -34,6 +34,8 @@ const FETCH_ATTEMPTS: usize = 3;
 const FETCH_BASE_BACKOFF: Duration = Duration::from_millis(250);
 /// No retry waits longer than this.
 const FETCH_MAX_BACKOFF: Duration = Duration::from_secs(60);
+/// Split across a host's addresses, so a silent one is passed over for the next.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// One request, from connecting to reading the body.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -80,10 +82,15 @@ pub async fn fetch_verified_asset_if_published(
     }
 }
 
-fn http_client() -> EyreResult<Client> {
+fn http_client_builder() -> ClientBuilder {
     Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
         .timeout(REQUEST_TIMEOUT)
         .user_agent("merod/1.0")
+}
+
+fn http_client() -> EyreResult<Client> {
+    http_client_builder()
         .build()
         .map_err(|e| eyre!("Failed to create HTTP client: {e}"))
 }
@@ -206,6 +213,7 @@ impl Answer {
 async fn get_file(client: &Client, url: &str, name: &str) -> Answer {
     let response = match client.get(url).send().await {
         Ok(response) => response,
+        Err(err) if err.is_connect() => return Answer::Transient(cannot_connect(name, &err)),
         Err(err) => return Answer::Transient(format!("Failed to fetch {name}: {err}")),
     };
 
@@ -227,6 +235,24 @@ async fn get_file(client: &Client, url: &str, name: &str) -> Answer {
     } else {
         Answer::Refused(error)
     }
+}
+
+/// What to check when no connection could be made. After a redirect the error
+/// still names the first URL, so the message covers the second host too.
+fn cannot_connect(name: &str, err: &reqwest::Error) -> String {
+    let host = err
+        .url()
+        .and_then(|url| url.host_str())
+        .unwrap_or("the release host");
+    let mut cause: &dyn std::error::Error = err;
+    while let Some(source) = cause.source() {
+        cause = source;
+    }
+    format!(
+        "Failed to fetch {name}: could not connect to {host}, or to the host it redirects \
+         downloads to (GitHub uses *.githubusercontent.com). Check that your network, firewall \
+         and DNS allow both, then try again ({cause})"
+    )
 }
 
 /// Statuses a healthy host answers while busy or rate limiting. GitHub rate

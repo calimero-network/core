@@ -3,28 +3,30 @@
 //!
 //! It takes only what [`super::chain`] accepts, and gives nothing out unless the replay finds every
 //! digest on its way: those the writer recorded, and those a majority of the replicas agreed on.
+//!
+//! Spec: [The state of a minute](https://calimero-network.github.io/core/protocol/operator/#the-state-of-a-minute)
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use calimero_log::digest::DIGEST_EVERY;
 use calimero_log::machine::replay::REPLAY_MEMORY;
 use calimero_log::store::{MemoryBudget, Sealer};
-use calimero_log::types::{Entry, LogId};
+use calimero_log::types::Entry;
 use calimero_log::{DigestAt, NodeId, Replay, ReplayError, StateDigest, DIGEST_VERSION};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
-use super::chain::{Backups, CopyAt, Plan, Refusal, RowAt, Step, Unproven, Want};
+use super::chain::{Backups, CopyAt, Plan, Refusal, RowAt, Step, Want};
 use super::copy::{self, Copy};
 use super::pack::{self, Content, History, Pack, PACK_SUFFIX};
 use super::{
-    file_name, file_sha256, move_backup, open_file, put_file, read_note, stored_id, tag,
-    unproven_id, write_as, BackupError, Manifest, FORMAT,
+    brought_back, file_name, file_sha256, move_backup, open_file, put_file, read_note, stored_id,
+    tag, unproven_id, write_as, BackupError, Manifest, FORMAT,
 };
 use crate::app::AppMachine;
 use crate::log_safe;
@@ -45,8 +47,6 @@ const CACHES: [u64; 3] = [256 * MIB, 128 * MIB, 64 * MIB];
 const NAMED: usize = 20; // files an answer names, of those not used
 /// How many minutes after the one wanted are looked at first, for the proof of its end.
 const PROVEN_WITHIN: u64 = 60;
-/// How long a build may take: no other begins on the node meanwhile.
-pub(crate) const MAX_BUILD_TIME: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// The directory a build of `app` works in.
 pub(crate) fn scratch_of(app: &str) -> String {
@@ -95,9 +95,8 @@ pub enum BuildError {
     #[error("the node stopped before the state was built; ask for it again once it runs")]
     Stopping,
     #[error(
-        "the state was not built within {} hours; build it on a faster node, or a minute sooner after \
-         a full copy",
-        MAX_BUILD_TIME.as_secs() / 3600
+        "the state was not built within the time a build may take (`maxRestoreBuildHours`); build it on \
+         a faster node, or a minute sooner after a full copy"
     )]
     TooLong,
     #[error("a state is not built into the backup directory it is built from")]
@@ -228,8 +227,8 @@ fn not_the_state(index: u64, what: &'static str) -> BuildError {
     }
 }
 
-/// The state that is being built.
-#[derive(Clone, Debug)]
+/// The state that is being built, and what the caller asked for.
+#[derive(Clone, Debug, Default)]
 pub struct Asked {
     pub app: String,
     pub minute: u64,
@@ -237,6 +236,10 @@ pub struct Asked {
     pub since: u64,
     /// Its files are being looked through, and nothing is replayed yet.
     pub searching: bool,
+    pub founding: Option<String>,
+    pub unproven: bool,
+    /// The request whose uploaded backups it is built from.
+    pub brought_back: Option<String>,
 }
 
 /// One state is built at a time on a node: each takes as much memory as the app does.
@@ -365,7 +368,7 @@ pub struct Build<'a> {
     /// A directory of its own, outside `dir`: what is built is no backup of the cluster's.
     pub to: &'a Path,
     pub stopping: &'a CancellationToken,
-    /// When it is given up: `MAX_BUILD_TIME` after it began.
+    /// When it is given up: no other begins on the node meanwhile.
     pub until: Instant,
     /// What the cluster itself knows of differences between the app's replicas.
     pub known: &'a [(History, pack::Doubt)],
@@ -401,28 +404,12 @@ type Whole = BTreeSet<(String, usize, usize)>;
 /// A state that was built.
 #[derive(Clone, Debug)]
 pub struct Built {
-    /// The minute it really is of, and the last entry it holds. Always said, also when they are the
-    /// ones asked for.
-    pub minute: u64,
-    pub of: History,
-    pub end: LogId,
-    /// As [`Plan`] has them.
-    pub end_at: u64,
-    pub as_of: u64,
-    pub later: Option<u64>,
-    /// Why it is not proven, if it is not.
-    pub not_proven: Option<Unproven>,
-    /// Whether the replicas agreed on it; if not, the caller accepted that. It says nothing of
-    /// whether it is the newest there was.
-    pub proven: bool,
+    /// What it was built to. Its minute is the one the state really is of, also when that is the
+    /// one asked for. `proven` says nothing of whether it is the newest there was.
+    pub plan: Plan,
     /// The newest minute of a pack that opened, and the last in which each node's name this log.
     pub newest: u64,
     pub named: BTreeMap<NodeId, u64>,
-    /// Whether later pieces are that none goes on to from `end`.
-    pub hole_after: bool,
-    /// The nodes whose packs of the minute were at hand, and the voters its proof names.
-    pub packs_of: BTreeSet<NodeId>,
-    pub voters: BTreeSet<NodeId>,
     /// Its file below [`Build::to`], as `{app}/{name}`, and that file's SHA-256.
     pub name: String,
     pub sha256: String,
@@ -715,11 +702,13 @@ impl Build<'_> {
         };
         let built = self.build_from(&mut backups, &mut bad, room);
         match built {
-            Ok(built) => Ok(Built {
-                unread: bad.unread,
+            Ok((plan, name, sha256)) => Ok(Built {
                 newest,
-                named: named.remove(&built.of).unwrap_or_default(),
-                ..built
+                named: named.remove(&plan.copy.manifest.of).unwrap_or_default(),
+                plan,
+                name,
+                sha256,
+                unread: bad.unread,
             }),
             Err(e) => {
                 bad.doubted.extend(bad.taken.take());
@@ -736,7 +725,7 @@ impl Build<'_> {
         backups: &mut Backups,
         bad: &mut Bad<'_>,
         room: Room,
-    ) -> Result<Built, BuildError> {
+    ) -> Result<(Plan, String, String), BuildError> {
         let mut whole = Whole::new();
         loop {
             self.go_on()?;
@@ -787,24 +776,7 @@ impl Build<'_> {
             match whole.and_then(|()| self.replay(&plan, memory)) {
                 Ok((name, sha256)) => {
                     bad.built(&plan);
-                    return Ok(Built {
-                        minute: plan.minute,
-                        of: plan.copy.manifest.of,
-                        end: plan.end,
-                        end_at: plan.end_at,
-                        as_of: plan.as_of,
-                        later: plan.later,
-                        not_proven: plan.not_proven,
-                        proven: plan.proven,
-                        newest: plan.newest,
-                        named: BTreeMap::new(),
-                        hole_after: plan.hole_after,
-                        packs_of: plan.packs_of,
-                        voters: plan.voters,
-                        name,
-                        sha256,
-                        unread: Unreads::default(),
-                    });
+                    return Ok((plan, name, sha256));
                 }
                 // An older copy may do.
                 Err(Failed::Copy(why)) => bad.drop_copy(backups, copy, format!("{why:#}")),
@@ -933,35 +905,79 @@ impl Build<'_> {
     }
 
     fn copies(&self) -> Result<Copies, BuildError> {
-        let (mut copies, mut not) = (Vec::new(), Unreads::default());
-        let copied = copy::names(&self.dir.join(self.app)).unwrap_or_else(|e| {
-            not.push(unlisted(self.app, &e));
-            Vec::new()
-        });
-        for name in copied {
-            self.go_on()?;
-            let looked = Copy::look(self.dir, self.cluster_key, self.app, &name, self.own);
-            match looked {
-                Ok(Some(manifest)) => {
-                    let app_dir = self.dir.join(self.app);
-                    let proof = copy::proof_of(&app_dir, self.cluster_key, self.app, &name);
-                    // Without its proof the copy is still good, but proves nothing.
-                    let proof = proof.unwrap_or_else(|e| {
-                        let file = format!("{}/{name}{}", self.app, copy::PROOF_SUFFIX);
-                        not.push(unread(file, &e.into()));
-                        None
-                    });
-                    copies.push(CopyAt {
+        let (mut copies, mut not) = (Vec::<CopyAt>::new(), Unreads::default());
+        let (mut bad, mut bad_proofs) = (Vec::new(), Vec::new());
+        for dir in self.copy_dirs(&mut not) {
+            let app_dir = dir.join(self.app);
+            let copied = copy::names(&app_dir).unwrap_or_else(|e| {
+                not.push(unlisted(self.app, &e));
+                Vec::new()
+            });
+            for name in copied {
+                self.go_on()?;
+                let looked = Copy::look(&dir, self.cluster_key, self.app, &name, self.own);
+                let manifest = match looked {
+                    Ok(Some(manifest)) => manifest,
+                    Ok(None) => continue,
+                    Err(e) => {
+                        bad.push((name, e));
+                        continue;
+                    }
+                };
+                let proof = copy::proof_of(&app_dir, self.cluster_key, self.app, &name);
+                // Without its proof the copy is still good, but proves nothing.
+                let proof = proof.unwrap_or_else(|e| {
+                    bad_proofs.push((name.clone(), e));
+                    None
+                });
+                match copies.iter_mut().find(|c| c.name == name) {
+                    Some(same) => {
+                        let both = same.proof.take().into_iter().chain(proof);
+                        same.proof = both.max_by_key(|p| (p.decided_at, p.at.index));
+                    }
+                    None => copies.push(CopyAt {
                         name,
                         manifest,
                         proof,
-                    });
+                    }),
                 }
-                Ok(None) => {}
-                Err(e) => not.push(unread(format!("{}/{name}", self.app), &e.into())),
             }
         }
+        // What another node's file of that name makes good is not missed.
+        let has = |name: &str| copies.iter().find(|c| c.name == name);
+        bad.retain(|(name, _)| has(name).is_none());
+        bad_proofs.retain(|(name, _)| has(name).is_none_or(|c| c.proof.is_none()));
+        for (name, e) in bad {
+            not.push(unread(format!("{}/{name}", self.app), &e.into()));
+        }
+        for (name, e) in bad_proofs {
+            let file = format!("{}/{name}{}", self.app, copy::PROOF_SUFFIX);
+            not.push(unread(file, &e.into()));
+        }
         Ok((copies, not))
+    }
+
+    fn copy_dirs(&self, not: &mut Unreads) -> Vec<PathBuf> {
+        brought_back::copy_dirs(self.dir).unwrap_or_else(|e| {
+            not.push(unlisted(self.app, &e));
+            Vec::new()
+        })
+    }
+
+    /// The full copy `name`, of the first directory in which its file is the one its manifest says.
+    fn find_copy(&self, name: &str) -> Result<Copy, BackupError> {
+        let mut found = Err(BackupError::NotFound(format!(
+            "of {} named {name}",
+            self.app
+        )));
+        for dir in self.copy_dirs(&mut Unreads::default()) {
+            let read = |p: &Path| self.read(p);
+            found = Copy::find_with(&dir, self.cluster_key, self.app, name, self.own, read);
+            if found.is_ok() {
+                break;
+            }
+        }
+        found
     }
 
     /// `copies` beside the app's rows of the packs `wanted` takes, by the minute in their names.
@@ -1117,9 +1133,7 @@ impl Build<'_> {
     /// Replays `plan` and answers the name and hash of the backup written at its end.
     fn replay(&self, plan: &Plan, memory: MemoryBudget) -> Result<(String, String), Failed> {
         let from = &plan.copy.manifest;
-        let (key, name) = (self.cluster_key, &plan.copy.name);
-        let copy = Copy::find_with(self.dir, key, self.app, name, self.own, |p| self.read(p))
-            .map_err(|e| Failed::Copy(e.into()))?;
+        let copy = (self.find_copy(&plan.copy.name)).map_err(|e| Failed::Copy(e.into()))?;
         std::fs::create_dir_all(self.to).map_err(eyre::Report::from)?;
         let scratch = Scratch(self.to.join(scratch_of(self.app)));
         if scratch.0.exists() {

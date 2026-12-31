@@ -1,5 +1,5 @@
 //! The bytes of apps' files in the backup directory
-//! ([operator](https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/operator.mdx#backups)).
+//! ([operator](https://calimero-network.github.io/core/protocol/operator/#backups)).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::Path;
@@ -28,6 +28,9 @@ const ORPHANED_AFTER: Duration = Duration::from_secs(86_400);
 const MAX_OFFERS: usize = 3;
 /// With less than this share of a disk free, nothing is held on it, or copied to it, for a backup.
 const LOW_DISK_PERCENT: u64 = 15;
+/// With less of its disk free a node deletes uploaded backups of the last days too: above
+/// [`LOW_DISK_PERCENT`], as below that it writes no pack.
+const SHORT_DISK_PERCENT: u64 = 20;
 /// Percent of the disk a full copy leaves free: below [`LOW_DISK_PERCENT`], as a new one lets older
 /// files go.
 const COPY_LEAVES_PERCENT: u64 = 5;
@@ -182,13 +185,22 @@ fn in_turn(waiting: &AllWaiting, last: Option<&str>) -> Vec<(Arc<str>, SegmentHa
 
 /// Whether the disk `at` is on has less than [`LOW_DISK_PERCENT`] free; `false` when it does not say.
 pub(super) fn disk_is_low(at: &Path) -> bool {
-    let low = |(free, all)| u128::from(free) * 100 < u128::from(all) * u128::from(LOW_DISK_PERCENT);
-    space(at).is_some_and(low)
+    has_less_free(at, LOW_DISK_PERCENT)
+}
+
+/// As [`disk_is_low`], for [`SHORT_DISK_PERCENT`].
+pub(super) fn disk_is_short(at: &Path) -> bool {
+    has_less_free(at, SHORT_DISK_PERCENT)
+}
+
+fn has_less_free(at: &Path, percent: u64) -> bool {
+    let less = |(free, all)| u128::from(free) * 100 < u128::from(all) * u128::from(percent);
+    space(at).is_some_and(less)
 }
 
 /// Whether `bytes` more leave [`COPY_LEAVES_PERCENT`] of the disk `at` is on free; `true` when it
 /// does not say.
-fn leaves_room(at: &Path, bytes: u64) -> bool {
+pub(super) fn leaves_room(at: &Path, bytes: u64) -> bool {
     let fits = |(free, all): (u64, u64)| {
         let left = u128::from(free).checked_sub(u128::from(bytes));
         left.is_some_and(|left| left * 100 >= u128::from(all) * u128::from(COPY_LEAVES_PERCENT))
@@ -197,18 +209,14 @@ fn leaves_room(at: &Path, bytes: u64) -> bool {
 }
 
 /// The free and all bytes of the disk `at` is on.
-#[allow(clippy::useless_conversion, reason = "u32 on macOS")]
 fn space(at: &Path) -> Option<(u64, u64)> {
     #[cfg(feature = "testing")]
     if let Some(free) = crate::testing::disk_free_of(at) {
         return free;
     }
-    let found = disk_of(at)?;
-    let bytes = |blocks: u64| blocks.checked_mul(u64::from(found.f_frsize));
-    Some((
-        bytes(u64::from(found.f_bavail))?,
-        bytes(u64::from(found.f_blocks))?,
-    ))
+    let found = rustix::fs::statvfs(at).ok()?;
+    let bytes = |blocks: u64| blocks.checked_mul(found.f_frsize);
+    Some((bytes(found.f_bavail)?, bytes(found.f_blocks)?))
 }
 
 /// No full copy was begun: the disk has no room for it.
@@ -222,32 +230,20 @@ pub(super) fn bytes_free(at: &Path) -> Option<u64> {
 }
 
 /// The bytes that can be written to the disk `at` lies on before it is low ([`LOW_DISK_PERCENT`]).
-#[allow(clippy::useless_conversion, reason = "u32 on macOS")]
 pub(super) fn bytes_until_low(at: &Path) -> Option<u64> {
-    let found = disk_of(at)?;
-    let (free, all) = (u64::from(found.f_bavail), u64::from(found.f_blocks));
+    let found = rustix::fs::statvfs(at).ok()?;
+    let (free, all) = (found.f_bavail, found.f_blocks);
     // As for `disk_is_low`: a test does not depend on how full its machine is.
     let blocks = if cfg!(feature = "testing") {
         free
     } else {
         until_low(free, all)
     };
-    blocks.checked_mul(u64::from(found.f_frsize))
+    blocks.checked_mul(found.f_frsize)
 }
 
 const fn until_low(free: u64, all: u64) -> u64 {
     free.saturating_sub((all / 100).saturating_mul(LOW_DISK_PERCENT))
-}
-
-fn disk_of(at: &Path) -> Option<libc::statvfs> {
-    use std::os::unix::ffi::OsStrExt as _;
-
-    let path = std::ffi::CString::new(at.as_os_str().as_bytes()).ok()?;
-    // SAFETY: `statvfs` is plain numbers, for which all zeroes is a value.
-    let mut found: libc::statvfs = unsafe { std::mem::zeroed() };
-    // SAFETY: `path` ends in NUL and `found` is a valid place for the answer, both for the call.
-    let failed = unsafe { libc::statvfs(path.as_ptr(), &raw mut found) } != 0;
-    (!failed).then_some(found)
 }
 
 impl Node {
@@ -472,7 +468,7 @@ impl Node {
             }
         }
         // Read once a pass: its times and what it names may go back.
-        let uploads = (self.config.backup_upload_state.as_deref()).map(Uploads::read);
+        let uploads = self.uploads();
         self.backup_files.tell_uploads(uploads.as_ref());
         let ahead = uploads.as_ref().and_then(Uploads::looked_ahead);
         (self.backup_files.looked_ahead).store(ahead.unwrap_or(0), Ordering::Relaxed);
@@ -825,7 +821,7 @@ impl Node {
     }
 
     /// [`ORPHANED_AFTER`], or what a test set.
-    fn orphan_age(&self) -> Duration {
+    pub(super) fn orphan_age(&self) -> Duration {
         #[cfg(feature = "testing")]
         if let Some(age) = crate::testing::ORPHANED_AFTER.get(&self.config.data_dir) {
             return age;

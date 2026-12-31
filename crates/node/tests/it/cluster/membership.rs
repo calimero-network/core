@@ -157,6 +157,33 @@ async fn an_app_takes_writes_all_through_a_raise_from_one_replica() {
     }
 }
 
+/// The nodes support a newer cluster version than the logged one: the statement is made for the
+/// version the move is judged at.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_replica_move_that_raises_the_cluster_version_is_signed_for_it() {
+    use calimero_node::testing::advertise_cluster_version;
+    let c = Cluster::start_dense_with(4, |cfg| {
+        advertise_cluster_version(&cfg.public_url, Some("1.0.0"));
+    })
+    .await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let (app, _) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let on = node.sys(|s| s.apps.records[&app].replicas.clone());
+    let new = (1..=4).find(|id| !on.contains(id)).unwrap();
+    let to = vec![on[0], on[1], new];
+    for url in &c.urls {
+        advertise_cluster_version(url, None);
+    }
+    let ops = ops_at(&c, 0).await;
+    let _moved = (ops.ops())
+        .set_replicas(&app, to, Some(&harness::operator_sign))
+        .await
+        .unwrap();
+    let after = node.sys(|s| s.apps.records[&app].replicas.clone());
+    assert!(after.contains(&new), "{after:?}");
+}
+
 /// A replica move sent to a node that holds neither a replica of the app nor a copy of its
 /// organization is relayed to a replica, which makes it on the group's leader: the node it
 /// reached writes nothing itself (a non-replica once recorded the new replica set, answered
@@ -837,4 +864,38 @@ async fn the_cluster_key_goes_only_to_registered_nodes_after_genesis() {
         .await
         .unwrap_err();
     assert!(e.to_string().contains("not a node of this cluster"), "{e}");
+}
+
+/// A new node whose `--peers` names neither the leader nor every voter learns the members from the
+/// one it can reach, and catches up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_new_node_with_outdated_peers_learns_the_members_and_catches_up() {
+    let mut c = Cluster::start_dense(3).await;
+    let leader = (1..=3)
+        .find(|id| {
+            c.nodes[*id as usize - 1]
+                .as_ref()
+                .unwrap()
+                .node
+                .system
+                .status()
+                .is_leader
+        })
+        .unwrap();
+    let known = leader % 3 + 1;
+    let nowhere = format!("http://127.0.0.1:{}/", free_port());
+    let new = c
+        .join_with(|cfg| {
+            let me = cfg.node_id;
+            cfg.peers.retain(|id, _| [me, known, leader].contains(id));
+            let _old = cfg.peers.insert(leader, nowhere.clone());
+        })
+        .await;
+    let joined = &c.nodes[new].as_ref().unwrap().node;
+    harness::poll::until(
+        Duration::from_secs(10),
+        "the new node has the directory",
+        || joined.sys(|s| s.fleet.nodes.len() == 4),
+    )
+    .await;
 }

@@ -672,10 +672,20 @@ impl AppMachine {
             return StorageStats::default();
         }
         let kv = &self.state.component.kv;
+        let (keys, bytes) = match self.records_on_disk().map(GroupState::records_count) {
+            Some(held) => (
+                u64::try_from(held.rows).unwrap_or(0),
+                u64::try_from(held.bytes).unwrap_or(0),
+            ),
+            None => (
+                kv.len() as u64,
+                kv.iter().map(|(k, v)| (k.len() + v.len()) as u64).sum(),
+            ),
+        };
         let blobs = &self.state.component.blobs.records;
         StorageStats {
-            keys: kv.len() as u64,
-            bytes: kv.iter().map(|(k, v)| (k.len() + v.len()) as u64).sum(),
+            keys,
+            bytes,
             files: blobs
                 .iter()
                 .filter_map(|(id, r)| {
@@ -922,7 +932,10 @@ mod tests {
             dir.path(),
             &[3; 32],
             Arc::new(Nowhere),
-            calimero_log::Config::default(),
+            calimero_log::Config {
+                ordered_tags: crate::component::records::as_tested(),
+                ..calimero_log::Config::default()
+            },
         )
         .unwrap();
         let mut m = AppMachine::new("app".into());

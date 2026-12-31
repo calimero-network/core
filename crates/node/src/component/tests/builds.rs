@@ -352,9 +352,7 @@ fn later() -> Instant {
 fn asked() -> Asked {
     Asked {
         app: "app".into(),
-        minute: 0,
-        since: 0,
-        searching: false,
+        ..Asked::default()
     }
 }
 
@@ -412,10 +410,14 @@ fn each_minute_gives_the_rows_the_app_had() {
     for (minute, end) in [(1, 12), (2, 29), (3, 29), (4, 40)] {
         let to = tempfile::tempdir().unwrap();
         let built = build_in(dir.path(), to.path(), minute, Room::default()).unwrap();
-        assert_eq!((built.minute, built.end), (minute, ran.id(end)));
-        assert!(built.proven && built.unread.files.is_empty());
+        assert_eq!((built.plan.minute, built.plan.end), (minute, ran.id(end)));
+        assert!(built.plan.proven && built.unread.files.is_empty());
         assert_eq!(
-            (built.of.clone(), built.end_at, built.newest),
+            (
+                built.plan.copy.manifest.of.clone(),
+                built.plan.end_at,
+                built.newest
+            ),
             (history(), applied(end), 4)
         );
         let found = crate::backup::find(to.path(), &KEY, "app", &built.name).unwrap();
@@ -448,7 +450,7 @@ fn a_state_is_built_over_every_kind_of_entry() {
         for (minute, end) in [(1, last - 1), (2, last)] {
             let to = tempfile::tempdir().unwrap();
             let built = build_in(dir.path(), to.path(), minute, Room::default()).unwrap();
-            assert_eq!((built.end, built.proven), (ran.id(end), true));
+            assert_eq!((built.plan.end, built.plan.proven), (ran.id(end), true));
             let had = &ran.rows[usize::try_from(end).unwrap()];
             assert!(rows_of_built(to.path(), &built) == *had, "log {n}, {end}");
         }
@@ -467,7 +469,7 @@ fn a_state_proven_later_is_still_the_one_of_its_minute() {
     ran.pack_as(dir.path(), 1, Some(5), 12, &says);
     let to = tempfile::tempdir().unwrap();
     let built = build_in(dir.path(), to.path(), 1, Room::default()).unwrap();
-    assert!(built.proven);
+    assert!(built.plan.proven);
     assert!(rows_of_built(to.path(), &built) == ran.rows[12]);
 
     // And that later proof is of another state.
@@ -511,7 +513,7 @@ fn a_minute_that_ends_inside_a_piece_gives_the_state_there() {
     ran.pack(dir.path(), 2, Some(5), 29);
     let to = tempfile::tempdir().unwrap();
     let built = build_in(dir.path(), to.path(), 1, Room::default()).unwrap();
-    assert_eq!((built.end, built.proven), (ran.id(12), true));
+    assert_eq!((built.plan.end, built.plan.proven), (ran.id(12), true));
     assert!(rows_of_built(to.path(), &built) == ran.rows[12]);
 
     // What it calls the end is another entry than the one that stands there.
@@ -566,7 +568,11 @@ fn an_unproven_state_is_compared_with_what_its_writer_recorded() {
             known: &[],
         };
         let built = build.run(&Builds::default().start(asked()).unwrap(), Room::default());
-        assert_eq!(built.as_ref().is_ok_and(|b| !b.proven), good, "{built:?}");
+        assert_eq!(
+            built.as_ref().is_ok_and(|b| !b.plan.proven),
+            good,
+            "{built:?}"
+        );
         if let Ok(b) = &built {
             // Its name says so to whoever signs the restore.
             assert!(b.name.ends_with("-unproven.snap"), "{}", b.name);
@@ -742,7 +748,7 @@ fn a_damaged_proof_costs_the_proof_and_not_the_copy() {
     let built = build
         .run(&Builds::default().start(asked()).unwrap(), Room::default())
         .unwrap();
-    assert!(!built.proven && built.unread.files.len() == 1);
+    assert!(!built.plan.proven && built.unread.files.len() == 1);
     assert!(rows_of_built(to.path(), &built) == ran.rows[40]);
 }
 
@@ -951,7 +957,7 @@ fn a_full_copy_that_does_not_read_is_named_and_an_older_one_taken() {
             "{:?}",
             built.unread
         );
-        assert!(built.proven && rows_of_built(to.path(), &built) == ran.rows[40]);
+        assert!(built.plan.proven && rows_of_built(to.path(), &built) == ran.rows[40]);
         assert_eq!(files(to.path()).len(), 2);
     };
     std::fs::remove_file(&file).unwrap();
@@ -998,7 +1004,7 @@ fn every_digest_at_hand_of_the_way_is_compared() {
     let without = |pack: Option<&str>| {
         let to = tempfile::tempdir().unwrap();
         let built = build_in(dir.path(), to.path(), 1, Room::default()).unwrap();
-        assert!(built.proven && built.end == ran.id(20));
+        assert!(built.plan.proven && built.plan.end == ran.id(20));
         assert!(rows_of_built(to.path(), &built) == ran.rows[20]);
         let named: Vec<_> = built.unread.files.iter().map(|u| u.file.clone()).collect();
         assert_eq!(
@@ -1327,7 +1333,7 @@ fn a_decision_beside_a_proof_without_a_majority_proves_nothing() {
         build(dir.path(), to.path(), 2)
     };
     let strict = |dir: &Path, to: &Path, minute| build_in(dir, to, minute, Room::default());
-    assert!(build(strict).unwrap().proven, "the copy's own proof");
+    assert!(build(strict).unwrap().plan.proven, "the copy's own proof");
 
     let mut proof = ran.proof(20);
     let voters = proof.voters[0].clone();
@@ -1346,7 +1352,10 @@ fn a_decision_beside_a_proof_without_a_majority_proves_nothing() {
         copy::write_proof_file(dir.path(), &KEY, &name, &file);
         assert_eq!(build(strict).unwrap_err().code(), "NOT_PROVEN", "{file}");
         let built = build(build_unproven).unwrap();
-        assert!(!built.proven && built.unread.files.is_empty(), "{file}");
+        assert!(
+            !built.plan.proven && built.unread.files.is_empty(),
+            "{file}"
+        );
     }
 }
 
@@ -1427,7 +1436,7 @@ fn a_damaged_piece_is_taken_from_another_nodes_pack() {
     std::fs::write(&file, bytes).unwrap();
     let to = tempfile::tempdir().unwrap();
     let built = build_in(dir.path(), to.path(), 4, Room::default()).unwrap();
-    assert!(built.proven && rows_of_built(to.path(), &built) == ran.rows[40]);
+    assert!(built.plan.proven && rows_of_built(to.path(), &built) == ran.rows[40]);
     let named = format!("{:?}", built.unread);
     assert!(
         named.contains("pieces/2.2.0000000000000000.pack"),
@@ -1653,7 +1662,7 @@ fn a_replay_from_a_proven_copy_settles_which_writer_is_wrong() {
     }
     let to = tempfile::tempdir().unwrap();
     let built = build_unproven(dir.path(), to.path(), 1).unwrap();
-    assert!(!built.proven && rows_of_built(to.path(), &built) == ran.rows[30]);
+    assert!(!built.plan.proven && rows_of_built(to.path(), &built) == ran.rows[30]);
     let named: Vec<_> = built.unread.files.iter().map(|u| u.file.as_str()).collect();
     assert_eq!(
         named,
@@ -1691,7 +1700,7 @@ fn a_copy_of_the_state_a_wrong_pack_ends_in_is_not_taken() {
     let good = ran.copy_at(dir.path(), 20);
     std::fs::remove_file(dir.path().join("app").join(format!("{good}.proof"))).unwrap();
     let built = build_unproven(dir.path(), to.path(), 2).unwrap();
-    assert!(!built.proven && rows_of_built(to.path(), &built) == ran.rows[20]);
+    assert!(!built.plan.proven && rows_of_built(to.path(), &built) == ran.rows[20]);
 }
 
 /// Node 2 went wrong after 4, which its first pack shows. Its copy at the minute's end is as wrong:
@@ -1763,7 +1772,7 @@ fn a_copy_proven_on_the_way_is_taken_though_its_node_went_wrong_later() {
     }
     let to = tempfile::tempdir().unwrap();
     let built = build_in(dir.path(), to.path(), 1, Room::default()).unwrap();
-    assert!(built.proven && rows_of_built(to.path(), &built) == ran.rows[40]);
+    assert!(built.plan.proven && rows_of_built(to.path(), &built) == ran.rows[40]);
     let named: Vec<_> = built.unread.files.iter().map(|u| u.file.as_str()).collect();
     assert_eq!(named, ["pieces/1.2.0000000000000000.pack"]);
 }
@@ -1796,7 +1805,7 @@ fn lose_a_row(ran: &Ran, lost: usize) -> usize {
             let built = build_unproven(dir.path(), to.path(), ends.len() as u64);
             let built = built.unwrap_or_else(|e| panic!("{ends:?} {agreed_at:?} {lost}: {e}"));
             assert!(rows_of_built(to.path(), &built) == ran.rows[40]);
-            assert_eq!(built.proven, agreed_at.is_none());
+            assert_eq!(built.plan.proven, agreed_at.is_none());
             let files: Vec<_> = built.unread.files.iter().map(|u| u.file.clone()).collect();
             let copy = format!("app/{wrong}");
             assert!(files.iter().all(|f| *f == copy), "{files:?}");
@@ -1855,7 +1864,7 @@ fn a_good_copy_is_not_named_for_a_wrong_pack_before_its_proof() {
         ran.pack(dir.path(), 1, Some(21), 24);
         let to = tempfile::tempdir().unwrap();
         let built = build_in(dir.path(), to.path(), 2, Room::default()).unwrap();
-        assert!(built.proven && rows_of_built(to.path(), &built) == ran.rows[40]);
+        assert!(built.plan.proven && rows_of_built(to.path(), &built) == ran.rows[40]);
         assert_eq!(
             named(&built.unread.files),
             ["pieces/1.2.0000000000000000.pack"],
@@ -1937,7 +1946,7 @@ fn an_unproven_copy_a_state_is_built_from_is_named_once_anything_was_wrong() {
     ran.pack_as(dir.path(), 2, None, 18, &ends(1, None));
     let to = tempfile::tempdir().unwrap();
     let built = build_unproven(dir.path(), to.path(), 2).unwrap();
-    assert!(!built.proven && built.unread.files.is_empty());
+    assert!(!built.plan.proven && built.unread.files.is_empty());
 
     let says = Says {
         digests: vec![DigestAt {
@@ -2295,7 +2304,7 @@ fn a_node_may_have_several_packs_of_one_minute() {
     second(&ran, both.path());
     for (minute, end) in [(1, 20), (2, 29)] {
         let built = build(both.path(), minute).unwrap();
-        assert!(built.unread.files.is_empty() && !built.hole_after);
+        assert!(built.unread.files.is_empty() && !built.plan.hole_after);
         assert!(
             rows_of_built(to.path(), &built) == ran.rows[end],
             "{minute}"
@@ -2306,7 +2315,7 @@ fn a_node_may_have_several_packs_of_one_minute() {
     let only_first = begun();
     first(only_first.path());
     let built = build(only_first.path(), 1).unwrap();
-    assert_eq!((built.end, built.hole_after), (ran.id(12), true));
+    assert_eq!((built.plan.end, built.plan.hole_after), (ran.id(12), true));
     assert_eq!(refused(only_first.path(), 2).code(), "BACKUP_GAP");
     let only_second = begun();
     second(&ran, only_second.path());
@@ -2351,7 +2360,7 @@ fn only_the_packs_near_the_minute_are_opened() {
     assert_eq!(built.newest, 1000);
     // Only the one long after shows that nothing came by then, so every one is opened.
     let built = build_in(dir.path(), to.path(), 500, Room::default()).unwrap();
-    assert_eq!((built.end, built.as_of), (ran.id(40), 501 * 60));
+    assert_eq!((built.plan.end, built.plan.as_of), (ran.id(40), 501 * 60));
     assert_eq!(built.unread.files[0].file, format!("{PIECES}/{far}"));
 
     // The end is proven only by a pack hours later.
@@ -2365,7 +2374,7 @@ fn only_the_packs_near_the_minute_are_opened() {
     assert_eq!(refused(dir.path(), 1).code(), "NOT_PROVEN");
     ran.pack(dir.path(), 400, None, 12);
     let built = build_in(dir.path(), to.path(), 1, Room::default()).unwrap();
-    assert!(built.proven && built.end == ran.id(12));
+    assert!(built.plan.proven && built.plan.end == ran.id(12));
 }
 
 /// The latest word on a difference is in the last packs that name the app's log, however far they
@@ -2422,7 +2431,9 @@ fn a_doubt_in_the_newest_packs_is_found() {
         }
         let to = tempfile::tempdir().unwrap();
         let built = build_in(dir.path(), to.path(), minute, Room::default());
-        built.map_err(|e| e.code().to_owned()).map(|b| b.proven)
+        built
+            .map_err(|e| e.code().to_owned())
+            .map(|b| b.plan.proven)
     };
     let not_proven = || Err("NOT_PROVEN".to_owned());
     for newer in [
@@ -2527,7 +2538,7 @@ fn a_build_says_that_it_searches() {
         while !built.is_finished() {
             said |= searching();
         }
-        assert!(built.join().unwrap().is_ok_and(|b| b.proven));
+        assert!(built.join().unwrap().is_ok_and(|b| b.plan.proven));
         assert!(said && !searching());
     });
 }

@@ -180,6 +180,10 @@ pub const MOVE_ENDED: Rejection = Rejection::new(
 const UNKNOWN_BUNDLE: Rejection = Rejection::new(RejectionKind::Rejected, "unknown bundle");
 /// An app of that id exists already.
 pub(super) const APP_EXISTS: Rejection = Rejection::new(RejectionKind::Rejected, "app exists");
+const BAD_APP_ID: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "an app's id is base64url of 16 bytes and starts with no `-`",
+);
 /// An app from a deployment would run a release the deployment does not offer.
 const NOT_OFFERED: Rejection = Rejection::new(
     RejectionKind::Rejected,
@@ -258,7 +262,7 @@ const RESTORE_REPLICAS_DISTINCT: Rejection = Rejection::new(
     "a restore's replicas are distinct registered nodes",
 );
 /// A restore's end for an app and group that have none under way.
-const NO_RESTORE_UNDER_WAY: Rejection = Rejection::new(
+pub(super) const NO_RESTORE_UNDER_WAY: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "no restore of that app into that group is under way",
 );
@@ -594,7 +598,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             proof,
             ..
         } => {
-            let (statement, used) = proofs.fresh(proofs.operator(proof)?)?;
+            let (statement, used) = proofs.fresh_operator(proof)?;
             let args = differences::difference_args(*group, *index, seen, right.as_deref());
             proofs.states(&statement, app_id, "__digest_difference", &|a| *a == args)?;
             Ok(Some(used))
@@ -606,13 +610,17 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             bundle,
             compute_bundle,
             use_backup_secrets,
-            ..
+            replicas,
+            left,
         } => {
-            let (statement, used) = proofs.fresh(proofs.operator(proof)?)?;
+            let (statement, used) = proofs.fresh_operator(proof)?;
             let code = (bundle.as_str(), compute_bundle.as_deref());
+            let now = proofs.s.apps.records.get(app_id).map(|a| a.group);
+            let group = left.map(|l| l.group).or(now).ok_or(NO_SUCH_APP)?;
+            let place = (group, replicas.as_slice());
             let args = proofs
                 .s
-                .restore_args(app_id, source, code, *use_backup_secrets);
+                .restore_args(app_id, source, code, place, *use_backup_secrets);
             proofs.states(&statement, app_id, "__restore_app", &|a| *a == args)?;
             Ok(Some(used))
         }
@@ -660,7 +668,7 @@ fn authorize_upgrade(
         return Ok(Some(used));
     }
     let (statement, used) = if by_operator {
-        proofs.fresh(proofs.operator(consent)?)?
+        proofs.fresh_operator(consent)?
     } else {
         proofs.fresh(proofs.consent_of(actor, consent)?)?
     };
@@ -672,8 +680,10 @@ fn authorize_upgrade(
     }
     let says_release =
         |a: &Value| whole || (a["release"] == json!(release) && a["compute"] == json!(compute));
+    let org = by_operator.then(|| state.statement_org(app_id)).flatten();
+    let says_org = |a: &Value| org.is_none_or(|org| a["org"] == org);
     proofs.states(&statement, app_id, "__upgrade", &|a| {
-        a["bundle"] == json!(bundle) && says_move(a) && says_release(a)
+        a["bundle"] == json!(bundle) && says_org(a) && says_move(a) && says_release(a)
     })?;
     Ok(Some(used))
 }
@@ -732,7 +742,7 @@ fn authorize_start_upgrade_run(
 ) -> Result<Option<String>, Rejection> {
     let state = proofs.s;
     let (statement, used) = if run.by == OPERATOR {
-        proofs.fresh(proofs.operator(consent)?)?
+        proofs.fresh_operator(consent)?
     } else {
         proofs.fresh(proofs.consent_of(&run.by, consent)?)?
     };
@@ -821,16 +831,16 @@ fn authorize_replicas(
     if step.is_none() && (steps || app.moving.is_some()) {
         return Err(MOVE_NAMES_NO_STEP);
     }
-    let (statement, id) = proofs.operator(proof)?;
+    let (signed, id) = proofs.operator(proof)?;
     // The move under way goes on with the signature it spent; nothing else does.
     let under_way = step.is_some() && app.moving.as_ref() == Some(&id);
     if step == Some(&MoveStep::Finish) && !under_way {
         return Err(MOVE_REPLACED);
     }
     let (statement, used) = if under_way {
-        (statement, id)
+        (signed.statement, id)
     } else {
-        proofs.fresh((statement, id))?
+        proofs.fresh_operator(proof)?
     };
     if let Some(MoveStep::Begin { org, epoch }) = step {
         if !under_way && (app.org != *org || app.replicas_epoch != *epoch) {
@@ -839,8 +849,11 @@ fn authorize_replicas(
     }
     let target: BTreeSet<u64> = serde_json::from_value(statement.args()["replicas"].clone())
         .map_err(|_| CONSENT_FOR_ANOTHER_CHANGE)?;
-    let args = json!({ "replicas": target });
-    proofs.states(&statement, app_id, "__set_replicas", &|a| *a == args)?;
+    let args = state.app_statement(app_id, json!({ "replicas": target }));
+    // The move under way was judged as it began, maybe in another organization.
+    proofs.states(&statement, app_id, "__set_replicas", &|a| {
+        under_way || *a == args
+    })?;
     let wanted: BTreeSet<u64> = replicas.iter().copied().collect();
     if wanted.len() != replicas.len() {
         return Err(NODE_NAMED_TWICE);
@@ -1249,6 +1262,7 @@ fn create_app(
     *state.apps.next_group = state.apps.next_group.max(1) + 1;
     app.group = *state.apps.next_group;
     app.restore = None;
+    app.unrestored = false;
     app.moving = None;
     app.replicas_epoch = 0;
     app.lineage = state.lineage_of(app.release.as_ref(), &app.bundle, app.created_at);
@@ -1397,8 +1411,17 @@ fn check_quota(state: &SystemState, app: &AppRecord) -> Result<(), Rejection> {
     Ok(())
 }
 
-/// No app has the new app's id.
-fn check_new_app_id(state: &SystemState, app: &AppRecord) -> Result<(), Rejection> {
+/// No app has the new app's id, and it has the form a node gives one.
+pub(super) fn check_new_app_id(state: &SystemState, app: &AppRecord) -> Result<(), Rejection> {
+    let given = || {
+        let bytes = calimero_identity::from_b64url(&app.app_id);
+        !app.app_id.starts_with('-')
+            && !app.app_id.contains('=')
+            && bytes.is_ok_and(|b| b.len() == 16)
+    };
+    if state.cluster_brings(cluster_version::Feature::OperatorStatements) && !given() {
+        return Err(BAD_APP_ID);
+    }
     if state.apps.records.contains_key(&app.app_id) {
         return Err(APP_EXISTS);
     }
@@ -2078,7 +2101,7 @@ fn set_replicas(
     proof: &Value,
 ) -> Result<Value, Rejection> {
     let begins = match step {
-        Some(MoveStep::Begin { .. }) => Some(Proofs { s: state }.operator(proof)?.1),
+        Some(MoveStep::Begin { .. }) => Some(Proofs::over(state).operator(proof)?.1),
         Some(MoveStep::Finish) | None => None,
     };
     let counts = state.cluster_brings(cluster_version::Feature::ReplicaMoveSteps);
@@ -2087,6 +2110,21 @@ fn set_replicas(
     app.replicas = replicas;
     app.moving.clone_from(&begins);
     Ok(begins.map_or(Value::Null, |id| json!({ "move": id })))
+}
+
+/// The release of the package `app` runs that ships `bundle`: the one its last upgrade left, else the
+/// one the bundle is recorded from. Never another package's, which would bring its publisher's rules.
+pub(super) fn release_restored(
+    state: &SystemState,
+    app: &AppRecord,
+    bundle: &str,
+) -> Option<PackageRef> {
+    let runs = state.running(app)?;
+    let left = (app.last_upgrade.as_ref()).and_then(|u| u.from_release.as_ref());
+    let recorded = (state.packages.bundles.get(bundle)).and_then(|b| b.package.as_ref());
+    (left.into_iter().chain(recorded))
+        .find(|r| r.package == runs.package && state.release_ships(r, bundle))
+        .cloned()
 }
 
 /// Restore an app from a backup into a new group on the replicas named.
@@ -2113,9 +2151,13 @@ fn restore_app(
         return Err(RESTORE_REPLICAS_DISTINCT);
     }
     let app = state.apps.records.get(&app_id).ok_or(NO_SUCH_APP)?;
-    if state.joint_owns(state.orgs.records.get(&app.org)) {
-        return Err(joint::JOINT_NOT_RESTORED);
+    state.operator_may_restore(app)?;
+    let unproven = restore.source.as_ref().is_some_and(|s| s.is_unproven());
+    if unproven && state.joint_owns(state.orgs.records.get(&app.org)) {
+        return Err(joint::JOINT_NOT_PROVEN);
     }
+    let brought = state.cluster_brings(cluster_version::Feature::JointRestores);
+    let unrestored = brought && app.lacks_its_data();
     state.ships_on_lineage(app, &bundle, compute_bundle.as_deref())?;
     // A pinned store is not rolled back, whoever signs it: an undo is the owner's way back.
     if state.restores_older(app, &bundle, compute_bundle.as_deref()) {
@@ -2125,6 +2167,9 @@ fn restore_app(
         .lineage
         .as_ref()
         .and_then(|l| state.lineage_shipping(l, &bundle, compute_bundle.as_deref()));
+    let named = (state.cluster_brings(cluster_version::Feature::RestoredReleases))
+        .then(|| release_restored(state, app, &bundle))
+        .flatten();
     let group = state.apps.next_group.max(1) + 1;
     *state.apps.next_group = group;
     let counts = state.cluster_brings(cluster_version::Feature::ReplicaMoveSteps);
@@ -2134,8 +2179,8 @@ fn restore_app(
         l.raise_floor(&r);
     }
     if app.bundle != bundle {
-        // Inferred from the bundle again (`report::release_of_bundle`).
-        app.release = None;
+        // `None`: inferred from the bundle again (`report::release_of_bundle`).
+        app.release = named;
     }
     app.egress_epoch += 1;
     app.bundle = bundle;
@@ -2146,23 +2191,28 @@ fn restore_app(
     // The operator's restore replaces the state an undo would go back from.
     app.set_restore_point(None, None);
     app.restore = Some(restore);
+    app.unrestored = unrestored;
     state.forget_moved_app_origins(&app_id);
     Ok(json!({ "group": group }))
 }
 
-/// End an app's restore into `group`, spending an undo's restore point.
+/// End an app's restore into `group`, spending an undo's restore point. An app that waits for its
+/// backup has none to end: it takes the operator's restore first.
 fn finish_restore(
     state: &mut SystemState,
     app_id: AppId,
     (group, secrets_confirmed): (u64, bool),
 ) -> Result<Value, Rejection> {
+    let waits_on = state.cluster_brings(cluster_version::Feature::JointRestores);
     let app = state.apps.records.get_mut(&app_id).ok_or(NO_SUCH_APP)?;
-    if app.group != group || app.restore.is_none() {
+    let began = |r: &crate::types::PendingRestore| !(waits_on && r.awaits_backup());
+    if app.group != group || !app.restore.as_ref().is_some_and(began) {
         return Err(NO_RESTORE_UNDER_WAY);
     }
     // An undo's restore is done: its restore point is spent. Only an app an
     // `UndoUpgrade` reverted has one marked undone, so earlier logs replay alike.
     let restore = app.restore.take();
+    app.unrestored = false;
     if let Some(r) = &restore {
         let unsure = r.secrets_as_of.filter(|_| !secrets_confirmed);
         // One of an earlier restore stays, unless the backup's values took their place.

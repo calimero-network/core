@@ -1254,6 +1254,9 @@ fn operator_and_deployments(scene: &Scene) {
     );
     let both = refused(&["restore", &notes, "--built", name, "--backup", name]);
     assert!(both.contains("cannot be used with"), "{both}");
+    let time = "2026-12-24T18:30:00Z";
+    let none = refused(&["build", &notes, "--minute", time, "--brought-back", "r-1"]);
+    assert!(none.contains("NOT_BROUGHT_BACK"), "{none}");
     let no_time = refused(&["build", &notes, "--minute", "yesterday"]);
     assert!(no_time.contains("RFC 3339"), "{no_time}");
 

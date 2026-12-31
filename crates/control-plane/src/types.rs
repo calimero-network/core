@@ -591,6 +591,11 @@ pub struct AppRecord {
     /// dropped with it ([`Self::set_restore_point`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved_with: Option<UnitMove>,
+    /// The restore under way began while the app waited for its backup after a founding, so it
+    /// has not run since and nothing living is replaced ([`Self::lacks_its_data`]). Set only once
+    /// the cluster version brings `JointRestores`, and left out when unset.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unrestored: bool,
     /// The instance's own egress switch, off: no outbound request leaves the cluster for
     /// it, whatever its release declares and whatever its organization approved
     /// (`SystemCmd::SetEgress` naming the app; [`Org::egress_off`] turns off every app of
@@ -626,6 +631,12 @@ pub struct AppRecord {
 }
 
 impl AppRecord {
+    /// Whether a founding left the app without its data, and no restore of it is done since.
+    #[must_use]
+    pub fn lacks_its_data(&self) -> bool {
+        (self.restore.as_ref()).is_some_and(|r| r.awaits_backup() || self.unrestored)
+    }
+
     /// Replace the app's one undo and, with it, the unit its upgrade was for.
     pub fn set_restore_point(&mut self, point: Option<RestorePoint>, unit: Option<UnitMove>) {
         self.moved_with = unit.filter(|_| point.is_some());
@@ -694,6 +705,19 @@ pub struct RestoreSource {
     pub name: String,
     pub sha256: String,
     pub index: u64,
+}
+
+/// What the snapshot id of a state that nothing proves ends with, so that its name says it to
+/// whoever signs a restore of it.
+pub const UNPROVEN: &str = "-unproven";
+
+impl RestoreSource {
+    /// Whether it is a state built from backups that nothing proves, as its name says.
+    #[must_use]
+    pub fn is_unproven(&self) -> bool {
+        let id = self.name.strip_suffix(".snap");
+        id.is_some_and(|id| id.ends_with(UNPROVEN))
+    }
 }
 
 /// A restore under way: `seed` (the first of the app's replicas) holds the
@@ -1293,9 +1317,16 @@ pub struct ApiKeyRecord {
     pub key_id: String,
     pub account: AccountId,
     pub label: String,
-    /// `None` = every app the account can reach.
+    /// `None` = every app the account can reach, within [`Self::package`] and [`Self::org`].
     #[serde(default)]
     pub apps: Option<Vec<AppId>>,
+    /// A package key: every instance of this package the account reaches, those made later
+    /// included, and the making of more of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+    /// A package key's organization: only the package's instances in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org: Option<OrgId>,
     /// `None` = every method, or no method on a key with [`Self::legacy_pipelines`].
     #[serde(default)]
     pub methods: Option<Vec<String>>,
@@ -1326,6 +1357,19 @@ impl ApiKeyRecord {
         })
     }
 
+    /// Whether the key's app limits go together: an organization only narrows a package, and
+    /// a package is not mixed with a list of apps or an upgrade scope.
+    ///
+    /// # Errors
+    /// They do not, so one of them would be ignored.
+    pub const fn app_limits_fit(&self) -> Result<(), &'static str> {
+        app_limits_fit(
+            self.package.is_some(),
+            self.org.is_some(),
+            self.apps.is_some() || self.upgrades.is_some(),
+        )
+    }
+
     /// Whether the key carries a pipeline scope ([`Self::legacy_pipelines`]): it reaches
     /// an app's calls of its `methods` and nothing else.
     #[must_use]
@@ -1338,6 +1382,25 @@ impl ApiKeyRecord {
     #[must_use]
     pub const fn method_scoped(&self) -> bool {
         self.methods.is_some() || self.pipeline_scoped()
+    }
+}
+
+/// [`ApiKeyRecord::app_limits_fit`], of the limits a key would have: whether it names a
+/// `package`, an `org`, and `apps` or `upgrades`.
+///
+/// # Errors
+/// The limits do not go together, so one of them would be ignored.
+pub const fn app_limits_fit(
+    package: bool,
+    org: bool,
+    apps_or_upgrades: bool,
+) -> Result<(), &'static str> {
+    match (package, org) {
+        (false, true) => Err("an API key held to an organization names its app's `package`"),
+        (true, _) if apps_or_upgrades => {
+            Err("an API key held to a `package` takes neither `apps` nor `upgrades`")
+        }
+        _ => Ok(()),
     }
 }
 

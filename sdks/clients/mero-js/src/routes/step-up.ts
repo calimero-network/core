@@ -17,7 +17,7 @@
 import type { Middleware } from 'openapi-fetch';
 
 import type { components } from '../generated/api.js';
-import type { ConfirmCallback, ConfirmChallenge } from '../runtime/passkey.js';
+import { b64url, type ConfirmCallback, type ConfirmChallenge } from '../runtime/passkey.js';
 import { refusalFields } from '../runtime/refusal.js';
 
 /** `details` of a `428 OPERATOR_SIGNATURE_REQUIRED`: the statement and its exact bytes (`message`, base64). */
@@ -26,7 +26,7 @@ export type OperatorStatement = components['schemas']['OperatorSignatureRequired
 /** The operator key's proof the retry carries: its Ed25519 signature (hex) over `message`, with the statement's nonce. */
 export type OperatorProof = components['schemas']['OperatorProof'];
 
-/** What a `428` is answered with: the operator key's signature over the statement. */
+/** What a `428` is answered with: the operator key's signature over the statement's `message`, and its `nonce`. */
 export type OperatorProofCallback = (statement: OperatorStatement, context: { request: Request }) => Promise<OperatorProof>;
 
 /**
@@ -93,13 +93,28 @@ export function stepUp(confirm: ConfirmCallback): Middleware {
 }
 
 /**
+ * The statement with a nonce made here and not taken from the node: it names
+ * the expiry, a day from this device's clock. `message` is made to match.
+ */
+function underOwnNonce(statement: OperatorStatement): OperatorStatement {
+  const bytes = crypto.getRandomValues(new Uint8Array(24));
+  const expires = Math.floor(Date.now() / 1000) + 24 * 60 * 60;
+  new DataView(bytes.buffer).setBigUint64(16, BigInt(expires));
+  const nonce = b64url(bytes);
+  const { cluster, subject, method, args } = statement;
+  const text = ['calimero.operator.v1', cluster, subject, method, args, nonce].map((part) => `${part}\0`).join('');
+  const message = btoa(Array.from(new TextEncoder().encode(text), (b) => String.fromCharCode(b)).join(''));
+  return { ...statement, nonce, message };
+}
+
+/**
  * The `428 OPERATOR_SIGNATURE_REQUIRED` operator signature: `sign` signs the
  * statement's `message` with the operator key and the same body goes again
- * with `operatorProof: { nonce, signature }`.
+ * with `operatorProof: { nonce, signature }`. The nonce is this client's own.
  */
 export function operatorSignature(sign: OperatorProofCallback): Middleware {
   return challengeAnswer<OperatorStatement>(428, 'OPERATOR_SIGNATURE_REQUIRED', async (statement, request) => ({
-    operatorProof: await sign(statement, { request }),
+    operatorProof: await sign(underOwnNonce(statement), { request }),
     ...(await statementVersion(statement, request)),
   }));
 }

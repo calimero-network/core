@@ -111,17 +111,19 @@ async fn ops_status(
         })
         .collect();
     let (groups, next) = report::page_of(groups, after.as_deref(), limit, |g| g.app.clone());
-    let (nodes, apps, accounts) = node.sys(|s| {
+    let (nodes, apps, accounts, founded_again) = node.sys(|s| {
         (
             s.fleet.nodes.values().cloned().collect::<Vec<_>>(),
             s.apps.records.len(),
             s.accounts.records.len(),
+            *s.founded_again,
         )
     });
     // Counts and ids only: the Ops API never returns app state, names or
     // credentials (`/ops/placement` is the same: ids, zones, releases, counts).
     Ok(Json(OpsStatus {
         node: node.config.node_id,
+        founding_error: node.founding_error(),
         system: node.system_status(),
         governance: node.sys(crate::system::SystemState::governance),
         items: groups,
@@ -146,6 +148,7 @@ async fn ops_status(
             pieces_fault: node.pieces_fault().map(str::to_owned),
             ..checked.map_or_else(BackupsStatus::default, |c| BackupsStatus::of(&c))
         }),
+        founded_again,
     }))
 }
 
@@ -172,7 +175,7 @@ async fn ops_placement(
                 moving: a.moving.is_some(),
             })
             .collect();
-        let nodes: Vec<(u64, String, NodeRole, usize)> = s
+        let nodes: Vec<(u64, String, NodeRole, usize, bool)> = s
             .fleet
             .nodes
             .values()
@@ -183,7 +186,8 @@ async fn ops_placement(
                     .values()
                     .filter(|a| a.replicas.contains(&n.id))
                     .count();
-                (n.id, n.zone.clone(), n.role, hosted)
+                let draining = s.fleet.draining_nodes.contains(&n.id);
+                (n.id, n.zone.clone(), n.role, hosted, draining)
             })
             .collect();
         (apps, nodes)
@@ -196,12 +200,13 @@ async fn ops_placement(
     let nodes: Vec<PlacedNode> = nodes
         .into_iter()
         .zip(releases)
-        .map(|((id, zone, role, hosted), release)| PlacedNode {
+        .map(|((id, zone, role, hosted, draining), release)| PlacedNode {
             id,
             zone,
             role,
             release: release.ok().flatten(),
             apps: hosted as u64,
+            draining,
         })
         .collect();
     // The logged cluster version (`null` until the system leader logs one):
@@ -515,6 +520,7 @@ async fn ops_remove_node(
             let _drained = node
                 .sys_write(&SystemCmd::DrainNode {
                     id,
+                    before_moves: false,
                     proof: proof.clone(),
                 })
                 .await?;
@@ -588,6 +594,36 @@ async fn ops_remove_node(
     Ok(Json(json!(NodeRemoved {
         status: node.system_status(),
     })))
+}
+
+/// Drain a node that apps still keep replicas on: nothing new is placed on it, and an app may be
+/// moved onto the nodes that stay, however few. The way to a cluster of fewer than 3 nodes: drain
+/// those that go, move the apps, then remove them (`DELETE /ops/nodes/{id}` refuses as ever while
+/// an app is on the node). On any node; signed as the removal is, and registering the node again
+/// ends the drain.
+async fn ops_drain_node(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(id): Path<u64>,
+    body: axum::body::Bytes,
+) -> ApiResult {
+    operator(&node, &headers)?;
+    let given = ops_proof_body::<OpsProofBody>(&body)?.operator_proof;
+    let proof = operator_proof(
+        &node,
+        "cluster",
+        "__remove_node",
+        &json!({ "id": id }),
+        given,
+    )?;
+    let _drained = node
+        .sys_write(&SystemCmd::DrainNode {
+            id,
+            before_moves: true,
+            proof,
+        })
+        .await?;
+    Ok(Json(json!({})))
 }
 
 /// Tenant or session groups (`voting`) vote on node `id` still. Names the nodes that a vote may
@@ -676,15 +712,20 @@ fn membership_err(e: &calimero_log::WriteError) -> ApiError {
     }
 }
 
-/// Whether `target` is fewer nodes than an app is kept on.
+/// Whether `target` is fewer nodes than an app is kept on: 3, or as many as there are. A node
+/// being drained counts on neither side, so the apps of a cluster that shrinks can follow it.
 fn too_few(node: &Node, target: &std::collections::BTreeSet<u64>) -> bool {
-    target.len() < 3.min(node.sys(|s| s.replica_nodes().count()))
+    node.sys(|s| {
+        let staying: std::collections::BTreeSet<u64> = s.staying_nodes().collect();
+        target.len() < 3.min(s.replica_nodes().count())
+            && target.intersection(&staying).count() < staying.len().clamp(1, 3)
+    })
 }
 
 fn too_few_err() -> ApiError {
     ApiError::bad_request(
         "TOO_FEW",
-        "an app keeps at least 3 replicas: fewer are taken only where a majority of its group confirms that exactly those nodes vote now",
+        "an app keeps at least 3 replicas, or one on each node that is not being drained: fewer are taken only where a majority of its group confirms that exactly those nodes vote now",
     )
 }
 
@@ -927,11 +968,12 @@ async fn ops_set_replicas(
     // One signature over the target covers both of the move's writes
     // (`system::authorize`); asked for before the leader redirect, so the
     // signed retry goes to the leader as it is.
+    settle_app_statements(&node).await;
     let proof = operator_proof(
         &node,
         &app_id,
         "__set_replicas",
-        &json!({ "replicas": target }),
+        &node.sys(|s| s.app_statement(&app_id, json!({ "replicas": target }))),
         b.operator_proof,
     )?;
     let app = node.app(&app_id).await?;
@@ -1583,6 +1625,7 @@ async fn ops_org_quotas_set(
             "computeFuel",
             "maxFileBytes",
             "maxOrgs",
+            "uncompressedBackups",
         ]
         .contains(&k.as_str())
         {
@@ -1658,6 +1701,7 @@ async fn ops_quotas_set(
     quotas
         .check_byte_caps()
         .and_then(|()| quotas.check_connection_caps())
+        .and_then(|()| quotas.check_backup_limits())
         .map_err(|why| ApiError::bad_request("BAD_REQUEST", &why))?;
     // A fuel cap is written only once every node runs a release that knows it: an
     // older node drops the field, and its snapshots would bring the cap back to 0.
@@ -1672,6 +1716,9 @@ async fn ops_quotas_set(
     // An earlier release drops these too, and could not check the operator's signature over them.
     if !quotas.connection_caps_are_default() {
         node.require_current_release("connection caps").await?;
+    }
+    if !quotas.backup_limits_are_default() {
+        node.require_current_release("backup limits").await?;
     }
     // Signed over the whole merged limits (`cluster / __set_quotas /
     // { quotas }`, 428 first), so a change made in between is not signed
@@ -2133,6 +2180,7 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/ops/groups", get(ops_groups))
         .route("/ops/nodes", post(ops_register_node))
         .route("/ops/nodes/{id}", delete(ops_remove_node))
+        .route("/ops/nodes/{id}/drain", post(ops_drain_node))
         .route(
             "/ops/job-nodes/{id}/attestation",
             get(ops_job_node_attestation),
@@ -2199,11 +2247,15 @@ pub(super) enum JobNodeVerdict {
 
 /// `GET /ops/status`: this node's view of the cluster: its system group, governance, the app
 /// groups it hosts (a page, by app id), the registered nodes, counts, its rollback counter (`null`: unprotected)
-/// and its outbound service (absent on a node of an earlier release), and its backups (absent
-/// without `--backup-dir` too).
+/// and its outbound service (absent on a node of an earlier release), its backups (absent
+/// without `--backup-dir` too), and when the cluster was last founded again (absent: never).
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct OpsStatus {
     node: u64,
+    /// Why this node cannot found its cluster yet; left out once it is founded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    founding_error: Option<String>,
     system: calimero_log::Status,
     governance: crate::system::Governance,
     items: Vec<HostedGroup>,
@@ -2217,6 +2269,12 @@ pub(super) struct OpsStatus {
     outbound: Option<OutboundStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     backups: Option<BackupsStatus>,
+    #[serde(
+        rename = "foundedAgain",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    founded_again: Option<crate::system::FoundedAgain>,
 }
 
 /// This node's `--backup-dir` as its last backup pass found it (`null` before the first).
@@ -2429,6 +2487,9 @@ pub(super) struct PlacedNode {
     role: NodeRole,
     release: Option<String>,
     apps: u64,
+    /// It is on its way out: nothing new is placed on it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    draining: bool,
 }
 
 /// `GET /ops/apps`: a page of what every app runs, for the operator.
