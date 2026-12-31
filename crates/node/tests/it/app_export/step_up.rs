@@ -1,6 +1,7 @@
 //! The whole export answers a passkey step-up bound to it.
 
 use super::*;
+use crate::harness::poll::{self, EVENTUALLY};
 
 /// The whole app leaves only with its owner or an organization admin who answers a passkey
 /// step-up bound to this export: without it, or with one already spent, nothing is sent.
@@ -36,9 +37,8 @@ async fn the_owner_and_an_admin_export_the_whole_app_with_a_fresh_passkey_step_u
         let req = Request::new(Method::POST, path.clone()).json(json!({ "confirm": confirm }));
         w.alice.transport().send(req)
     };
-    let first = send(confirm.clone()).await.unwrap();
-    assert_eq!(first.status().as_u16(), 200, "the signed challenge, once");
-    drop(first);
+    // The signed challenge, once.
+    answered(send(confirm.clone()).await.unwrap(), 200).await;
     // `BUSY` until the node notices that the first was dropped.
     let mut tries = 0;
     let replay = loop {
@@ -73,6 +73,12 @@ async fn a_step_up_signed_for_another_app_or_the_egress_switch_opens_no_whole_ex
         .await
         .map(wire)
         .unwrap()["appId"]);
+    // The create answers once any replica started the app; a whole export needs this node's copy.
+    let node = &w.c.nodes[0].as_ref().unwrap().node;
+    poll::until(EVENTUALLY, "node 1 holds the new app", || {
+        node.hosted(&other).is_some()
+    })
+    .await;
     let theirs = step_up(&w.alice, &mut w.alice_pk, &format!("apps/{other}/export")).await;
     let switch = step_up_for(
         &w.alice,
@@ -88,7 +94,8 @@ async fn a_step_up_signed_for_another_app_or_the_egress_switch_opens_no_whole_ex
     ] {
         let req = Request::new(Method::POST, path.clone()).json(json!({ "confirm": confirm }));
         let resp = w.alice.transport().send(req).await.unwrap();
-        assert!(resp.status().is_client_error(), "{what}: {}", resp.status());
+        let (status, body) = (resp.status(), resp.text().await.unwrap());
+        assert!(status.is_client_error(), "{what}: {status} {body}");
     }
     assert_eq!(export_rows(&w.alice, &w.app).await, 0, "no row written");
     let dir = tempfile::tempdir().unwrap();
