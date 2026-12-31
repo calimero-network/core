@@ -854,8 +854,8 @@ mod tests {
     const V1_0: &str = "1.0.0";
     const V1_1: &str = "1.1.0";
     const V1_2: &str = "1.2.0";
-    const NEWEST_RELEASE: &str = "1.0.0-rc.49";
-    const NEWEST_SHIPPED: &str = "1.0.18"; // what it advertises as `clusterVersion`
+    const NEWEST_RELEASE: &str = "1.0.0-rc.50";
+    const NEWEST_SHIPPED: &str = "1.0.24"; // what it advertises as `clusterVersion`
     const BEFORE_1_0_2: &str = "1.0.1"; // refuses the features 1.0.2 brings
     const BEFORE_1_0_13: &str = "1.0.12"; // refuses the features 1.0.13 brings
     const BEFORE_1_0_14: &str = "1.0.13"; // refuses the features 1.0.14 brings
@@ -1606,7 +1606,7 @@ mod tests {
     /// otherwise.
     #[test]
     fn features_outside_the_shipped_list_need_more_than_it_advertises() {
-        const SHIPPED: [&str; 40] = [
+        const SHIPPED: [&str; 46] = [
             "clusterVersion",
             "foundingUntilVoters",
             "operatorSecretLimits",
@@ -1647,6 +1647,12 @@ mod tests {
             "provenHistory",
             "backupPieces",
             "expiredSignIns",
+            "packageKeys",
+            "compressedSystemBackups",
+            "drainBeforeMoves",
+            "restoredReleases",
+            "operatorStatements",
+            "jointRestores",
         ];
         for &f in FEATURES {
             let above = check(Some(NEWEST_SHIPPED), &[f]).is_err();
