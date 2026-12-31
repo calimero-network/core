@@ -894,7 +894,7 @@ impl SystemState {
     /// owners have.
     ///
     /// # Errors
-    /// [`JOINT_NOT_RESTORED`].
+    /// `JOINT_NOT_RESTORED`.
     pub fn operator_may_restore(&self, app: &AppRecord) -> Result<(), Rejection> {
         let gone = self.cluster_brings(super::cluster_version::Feature::JointRestores)
             && app.lacks_its_data();
