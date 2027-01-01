@@ -280,7 +280,9 @@ the key is shown once. A key may be scoped:
 
 - `apps`: only these app instances (default: every app the account reaches);
 - `package`, with an optional `org`: a [package key](#package-keys);
-- `methods`: only these methods (`*` for any);
+- `methods`: only these methods (`*` for any), and nothing else of the account or its organizations: `GET /auth/me`
+  answers the account's id and name alone, and reads of an organization, of the account's apps, usage, aliases and
+  deployments answer `403`;
 - `readOnly`: views, events and reads only;
 - `allowConfirm`: may carry the account holder's passkey assertion for a confirm
   method (it can never produce one);

@@ -1840,6 +1840,7 @@ async fn org_apps(
     Query(q): Query<PageQuery>,
 ) -> ApiResult {
     let p = signed_in(&node, &headers).await?;
+    p.beyond_methods()?;
     p.within_org(&org)?;
     let account = p.account()?;
     let (limit, after) = (q.limit()?, q.after()?);

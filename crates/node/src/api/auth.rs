@@ -2229,31 +2229,35 @@ fn activity_entry(e: &crate::types::ActivityEntry) -> ActivityView {
 async fn me(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult<Json<AccountView>> {
     let p = signed_in(&node, &headers).await?;
     let account = p.account()?;
-    // An instance's own site learns the account's name and that instance's organization alone.
-    let (acc, orgs, (recovery, pending), site, changes) = node.sys(|s| {
+    // An instance's own site learns the account's name and that instance's organization alone;
+    // a key held to some methods the name.
+    let methods_only = p.methods_only();
+    let (acc, orgs, (recovery, pending), whole, changes) = node.sys(|s| {
         let acc = s.accounts.records.get(&account);
         let site = p
             .site_instance(s)
             .map(|app| s.apps.records.get(&app).map(|a| a.org.clone()));
+        let whole = site.is_none() && !methods_only;
         let changes = s
             .accounts
             .changes
             .get(&account)
-            .filter(|_| site.is_none())
+            .filter(|_| whole)
             .cloned()
             .unwrap_or_default();
         let recovery = (
-            site.is_none() && s.recovery.codes.values().any(|a| *a == account),
+            whole && s.recovery.codes.values().any(|a| *a == account),
             s.recovery
                 .pending
                 .get(&account)
-                .filter(|_| site.is_none())
+                .filter(|_| whole)
                 .map(|p| p.view(&account)),
         );
         let orgs: Vec<AccountOrg> = s
             .orgs
             .records
             .values()
+            .filter(|_| !methods_only)
             .filter(|o| {
                 site.as_ref()
                     .is_none_or(|org| org.as_ref() == Some(&o.org_id))
@@ -2268,7 +2272,7 @@ async fn me(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult<Json
                 })
             })
             .collect();
-        (acc, orgs, recovery, site, changes)
+        (acc, orgs, recovery, whole, changes)
     });
     let acc = acc.ok_or_else(|| ApiError::not_found("account"))?;
     Ok(Json(AccountView {
@@ -2277,7 +2281,7 @@ async fn me(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult<Json
         passkeys: acc
             .passkeys
             .iter()
-            .filter(|_| site.is_none())
+            .filter(|_| whole)
             .map(|c| {
                 let times = acc.passkey_times.get(&c.id);
                 AccountPasskey {
@@ -3208,6 +3212,7 @@ async fn account_apps(
     Query(q): Query<PageQuery>,
 ) -> ApiResult {
     let p = signed_in(&node, &headers).await?;
+    p.beyond_methods()?;
     let account = p.account()?;
     let (limit, after) = (q.limit()?, q.after()?);
     Ok(Json(json!(

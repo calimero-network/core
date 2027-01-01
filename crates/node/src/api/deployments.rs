@@ -1049,6 +1049,7 @@ async fn deployment_list(
     let (limit, after) = (q.limit()?, q.after()?);
     let p = signed_in(&node, &headers).await?;
     p.unbound()?;
+    p.beyond_methods()?;
     let account = p.account()?;
     let _caught_up = node.sys_fresh_from(p.sys_index).await;
     let now = command_time(&node);

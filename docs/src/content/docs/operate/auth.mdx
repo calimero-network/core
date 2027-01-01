@@ -301,7 +301,7 @@ key never creates another.
 | `apps` | Only these apps. Absent: every app the account reaches. |
 | `package` | A **package key**: only this app, by its package. It reaches every instance of it the account reaches, those created later included, and creates more of them. Not with `apps` or `upgrades`. |
 | `org` | With `package`: only its instances in this organization, and new ones go there. |
-| `methods` | Only these methods (`*` for any). |
+| `methods` | Only these methods (`*` for any). The key then reads nothing else of the account or its organizations: `GET /auth/me` answers the account's id and name alone, and the organization routes, `/auth/apps`, `/auth/usage`, `/auth/aliases` and `/deployments` answer `403`. |
 | `readOnly` | Refuse writes. |
 | `allowConfirm` | May call confirm methods; each call still needs the account holder's passkey assertion. Without it such calls answer `403`. |
 | `ttlSecs` | Lifetime; at most and by default 365 days. |
