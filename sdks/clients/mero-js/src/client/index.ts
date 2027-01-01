@@ -220,3 +220,5 @@ export {
   workspaceSwitchUrl,
 } from './open-app.js';
 export type { OpenAppInstance, OpenAppOptions, OpenAppResult } from './open-app.js';
+export { shrinkImage } from './shrink-image.js';
+export type { ShrinkImageOptions } from './shrink-image.js';

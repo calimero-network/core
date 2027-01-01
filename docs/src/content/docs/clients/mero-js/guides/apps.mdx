@@ -188,6 +188,18 @@ A `503` is sent again with the same idempotency key, which you may pass as `{ id
 So is a `429` that carries a `Retry-After` of at most 30 seconds (the node's cap on open bodies or streams), after that wait and up to 4 sends in all; a `429` without one (a quota such as `TOO_MANY_UNUSED_BODIES`) throws at once.
 `viewStream` does the same before its first byte.
 
+In a browser, make a picked photo smaller before you send it, so the app does not store a camera original:
+
+```ts
+import { shrinkImage } from '@calimero-network/mero-js';
+
+const photo = await shrinkImage(file, { maxSide: 2048, quality: 0.85 }); // both optional
+```
+
+The result is a PNG when the picture has transparency, else a JPEG, so send `photo.type` and not `file.type`.
+It carries no metadata, such as the place a photo was taken.
+You get `file` itself back, metadata included, when the result would not be smaller, for a GIF, an SVG or anything that is not an image, and when the browser cannot decode it.
+
 A view that answers byte parts is read with `viewStream`:
 
 ```ts
