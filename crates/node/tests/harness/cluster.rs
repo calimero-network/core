@@ -309,6 +309,30 @@ pub async fn session_groups_led(nodes: &[&Running]) {
     .await;
 }
 
+/// Whether root, as `node` applied it, has every session and tenant group the node hosts as formed
+/// and with its voters. Each group's leader records both after the group has a leader, and after
+/// the request that made it is answered: until then root's log grows by itself
+/// ([Removing nodes](https://calimero-network.github.io/core/protocol/replication/#removing-nodes),
+/// "Recorded on root").
+pub fn root_records_groups(node: &calimero_node::node::Node) -> bool {
+    use calimero_node::system::shard::session_group;
+    let sessions = node.session_voters().into_iter();
+    let sessions = sessions.map(|(k, voters)| (session_group(k), Some(voters)));
+    let tenants = node.sys(|s| s.tenant_groups.clone());
+    let tenants = tenants
+        .iter()
+        .map(|(org, g)| (*g, node.tenant_voters(org.as_str())));
+    let groups: Vec<(u64, Option<Vec<u64>>)> = sessions.chain(tenants).collect();
+    !groups.is_empty()
+        && groups.iter().all(|(g, voters)| {
+            node.sys(|s| {
+                s.formed_groups.contains(g)
+                    && voters.is_some()
+                    && s.group_voters.get(g) == voters.as_ref()
+            })
+        })
+}
+
 /// Whether this process starts its clusters sparse ([`SPARSE_ENV`]).
 pub fn sparse() -> bool {
     std::env::var(SPARSE_ENV).is_ok_and(|v| !v.is_empty() && v != "0")
