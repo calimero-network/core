@@ -14,7 +14,7 @@ frozen: null
 platform:
   core: "1.0.0-rc.50"
   build: "rc.50"
-  mero_tee: "2.3.178"
+  mero_tee: "2.3.179"
 rings:
   candidate: platform
   production-line: production
