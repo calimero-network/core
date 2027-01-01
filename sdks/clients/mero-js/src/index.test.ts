@@ -56,6 +56,7 @@ describe('the package root', () => {
       'Calimero',
       'KvClient',
       'Kv',
+      'shrinkImage',
     ]) {
       expect(root, name).toHaveProperty(name);
     }
