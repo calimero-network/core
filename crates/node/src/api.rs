@@ -1029,9 +1029,29 @@ impl Principal {
         }
     }
 
-    /// Refuse a session opened on one instance's own site: it reaches that
-    /// instance, nothing of the organization's or the account's past it.
+    /// Whether this principal is an API key held to some methods: it calls those, and reads
+    /// nothing else of its account or of an organization.
+    pub(crate) fn methods_only(&self) -> bool {
+        self.api_key
+            .as_ref()
+            .is_some_and(ApiKeyRecord::method_scoped)
+    }
+
+    /// Refuse an API key held to some methods ([`Self::methods_only`]) where an account's or an
+    /// organization's own records are read.
+    pub(crate) fn beyond_methods(&self) -> Result<(), ApiError> {
+        if self.methods_only() {
+            return Err(ApiError::forbidden(
+                "this API key is scoped to methods: it calls those, and reads nothing of the account or its organizations",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Refuse a session opened on one instance's own site, and a key held to some methods: each
+    /// reaches what it was made for, nothing of the organization's or the account's past it.
     pub(crate) fn beyond_instance(&self, node: &Node) -> Result<(), ApiError> {
+        self.beyond_methods()?;
         if node.sys(|s| self.origin_admits(s, None)) {
             return Ok(());
         }

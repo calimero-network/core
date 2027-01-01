@@ -123,8 +123,15 @@ async fn the_status_says_whether_the_backups_and_the_key_copy_open() {
     );
 }
 
-/// Backs up every group of `node` until it holds something of each and a pass writes nothing.
+/// Backs up every group of `node` until it holds something of each and a pass writes nothing,
+/// once the system group is done recording the groups formed at the start.
 async fn back_up_until_idle(node: &calimero_node::Node) {
+    harness::poll::until(
+        harness::poll::EVENTUALLY,
+        "root records every system-family group's voters",
+        || harness::root_records_groups(node),
+    )
+    .await;
     loop {
         let report = node.backup_everything().await.unwrap();
         if report.written == 0 && report.skipped.is_empty() {

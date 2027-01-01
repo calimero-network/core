@@ -98,6 +98,13 @@ async fn make(client: &Client, body: Value) -> Result<String, Error> {
     client.apps().create(typed(body)).await.map(|a| a.app_id)
 }
 
+async fn read(client: &Client, path: &str) -> Result<Value, Error> {
+    client
+        .transport()
+        .json(Request::new(Method::GET, path))
+        .await
+}
+
 async fn set(client: &Client, app: &str) -> Result<(), Error> {
     let args = json!({ "key": "k", "value": "v" });
     let called = client.apps().call(app, "set", Some(args), None, None, None);
@@ -494,6 +501,38 @@ async fn a_package_key_keeps_its_other_limits() {
         "FORBIDDEN",
         "a key of some methods makes one",
     );
+}
+
+/// A key of some methods calls them and learns whose it is; the account's and the organization's
+/// own records, which no method names, are not its to read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_key_of_some_methods_reads_no_account_or_organization() {
+    let mut w = World::start().await;
+    set(&w.alice, &w.chat).await.unwrap();
+    let whole = w.key(json!({ "apps": [w.chat] })).await;
+    let narrow = w.key(json!({ "apps": [w.chat], "methods": ["get"] })).await;
+    let _read = get(&narrow, &w.chat).await.unwrap();
+
+    let me: Value = read(&narrow, "auth/me").await.unwrap();
+    assert_eq!(me["name"], json!("alice"), "{me}");
+    for field in ["passkeys", "orgs"] {
+        assert_eq!(me[field], json!([]), "{field}: {me}");
+    }
+    assert_eq!(me["recoveryCode"], json!(false), "{me}");
+
+    let home = &w.home;
+    for path in [
+        format!("orgs/{home}"),
+        format!("orgs/{home}/apps"),
+        format!("orgs/{home}/app-teams"),
+        format!("orgs/{home}/invites"),
+        "auth/apps".to_owned(),
+        "auth/usage".to_owned(),
+        "auth/aliases".to_owned(),
+    ] {
+        refused(read(&narrow, &path).await, "FORBIDDEN", &path);
+        let _read: Value = read(&whole, &path).await.unwrap();
+    }
 }
 
 /// A scope that names nothing the account can use, or two limits of which one would be ignored,
