@@ -117,7 +117,7 @@ The full walk-through, with the JavaScript and Python clients, is the
 
 | Stage | Commands |
 |-------|----------|
-| Start | `app new DIR [--template T]` |
+| Start | `app new DIR` |
 | Build | `app build`, `app codegen --lang ts\|python\|swift\|kotlin\|openapi`, `app abi show\|diff` |
 | Ship | `app signer new`, `app pack [--key K] [--previous OLD]`, `app sign`, `app inspect`, `app publish [--org ORG]` |
 | Run locally | `local up\|down\|status [--local]` (Docker by default), `local dev`, `local test`, `local compute run` |
