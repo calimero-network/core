@@ -45,9 +45,6 @@ const MAX_SERVICE_NAME: usize = 64;
 pub struct NewArgs {
     /// The directory to create (it must not exist, or be empty).
     pub dir: PathBuf,
-    /// The app under `apps/` to start from.
-    #[arg(long, default_value = "kv-store")]
-    pub template: String,
     /// The branch or tag of the apps repository.
     #[arg(long = "ref", default_value = "main")]
     pub git_ref: String,
@@ -365,7 +362,7 @@ pub fn check_newer<'v>(
 
 /// `app new`, as `dev new` always did.
 pub fn new(a: &NewArgs) -> eyre::Result<Value> {
-    crate::dev::new(&a.dir, &a.template, &a.git_ref, &a.repo, !a.no_git)
+    crate::dev::new(&a.dir, &a.git_ref, &a.repo, !a.no_git)
 }
 
 /// `app build`: the app component (and the compute component when there is one).

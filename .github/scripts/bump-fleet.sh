@@ -814,10 +814,11 @@ pending() {
 }
 
 # Every component app with a committed ABI, as its crate directory
-# (apps/<app>/logic, holding a Cargo.toml and a tracked res/abi.json).
+# (apps/<app>/logic, or apps/hyperfeed/products/<app>/logic for Hyperfeed's
+# products, holding a Cargo.toml and a tracked res/abi.json).
 abi_dirs() {
   local f d
-  ( cd "$DIR" && git ls-files -- ':(glob)apps/*/logic/res/abi.json' ) | while IFS= read -r f; do
+  ( cd "$DIR" && git ls-files -- ':(glob)apps/**/logic/res/abi.json' ) | while IFS= read -r f; do
     d=${f%/res/abi.json}
     [ -f "$DIR/$d/Cargo.toml" ] && printf '%s\n' "$d"
   done
@@ -833,7 +834,7 @@ has_abis() {
 regenerate_commands() {
   local cmd="$APP_BUILD_INSTALLER"
   has_abis \
-    && cmd="$cmd && git ls-files ':(glob)apps/*/logic/res/abi.json' | sed 's#/res/abi.json\$##' | xargs -n1 scripts/component-build.sh"
+    && cmd="$cmd && git ls-files ':(glob)apps/**/logic/res/abi.json' | sed 's#/res/abi.json\$##' | xargs -n1 scripts/component-build.sh"
   cmd="$cmd && pnpm -r --if-present run codegen"
   [ -f "$DIR/scripts/mobile-codegen.sh" ] && cmd="$cmd && scripts/mobile-codegen.sh"
   printf '%s' "$cmd"
@@ -2212,7 +2213,7 @@ MOVED
   # the candidate on purpose, so neither is a leftover.
   UNCLAIMED_SKIP='^pins/'
   [ "$MODE" = promotion ] \
-    || UNCLAIMED_SKIP='^(pins/|Cargo\.toml$|apps/[^/]+/logic/Cargo\.toml$|\.github/actions/install-cargo-mero/|scripts/install-meroctl\.sh$|pnpm-workspace\.yaml$)'
+    || UNCLAIMED_SKIP='^(pins/|Cargo\.toml$|apps/.+/logic/Cargo\.toml$|\.github/actions/install-cargo-mero/|scripts/install-meroctl\.sh$|pnpm-workspace\.yaml$)'
   report_unclaimed
   if [ -s "$TMPDIR_RUN/fleet-pins.unclaimed" ] && [ -n "${UNCLAIMED_OUT:-}" ]; then
     { cat "$TMPDIR_RUN/fleet-pins.unclaimed"; [ -s "$UNCLAIMED_OUT" ] && { echo; cat "$UNCLAIMED_OUT"; }; } > "$TMPDIR_RUN/unclaimed.all"

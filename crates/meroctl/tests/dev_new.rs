@@ -59,7 +59,7 @@ fn apps_repo(root: &Path) -> String {
 }
 
 /// `meroctl` with a git identity of its own, whatever the machine has (CI has
-/// none): `dev new` commits what the template gave.
+/// none): `dev new` commits what the example gave.
 fn meroctl(cwd: &Path, args: &[&str]) -> std::process::Output {
     meroctl_with(
         cwd,
@@ -89,7 +89,7 @@ fn meroctl_with(cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> std::process
 }
 
 #[test]
-fn dev_new_starts_a_project_from_an_app_of_the_apps_repo() {
+fn dev_new_starts_a_project_from_kv_store() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = apps_repo(&tmp.path().join("apps-repo"));
 
@@ -134,7 +134,7 @@ fn dev_new_starts_a_project_from_an_app_of_the_apps_repo() {
         std::fs::read_to_string(p.join("CLAUDE.md")).unwrap(),
         "@AGENTS.md\n"
     );
-    // One commit holds what the template gave, so the project's own changes
+    // One commit holds what the example gave, so the project's own changes
     // show as changes, and it names where it came from.
     let log = Command::new("git")
         .current_dir(&p)
@@ -161,13 +161,16 @@ fn dev_new_starts_a_project_from_an_app_of_the_apps_repo() {
     assert!(String::from_utf8_lossy(&again.stderr).contains("not empty"));
     assert!(p.join("apps/kv-store").exists());
 
-    // An app the repository does not have is refused, and leaves nothing behind.
-    let missing = meroctl(
-        tmp.path(),
-        &["app", "new", "other", "--repo", &repo, "--template", "nope"],
-    );
+    // A repository without the app is refused, and leaves nothing behind.
+    let bare = tmp.path().join("bare-repo");
+    write(&bare, "package.json", "{}");
+    git(&bare, &["init", "--quiet"]);
+    git(&bare, &["add", "-A"]);
+    git(&bare, &["commit", "--quiet", "-m", "no apps"]);
+    let bare = format!("file://{}", bare.display());
+    let missing = meroctl(tmp.path(), &["app", "new", "other", "--repo", &bare]);
     assert!(!missing.status.success());
-    assert!(String::from_utf8_lossy(&missing.stderr).contains("has no app apps/nope"));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("has no app apps/kv-store"));
     assert!(!tmp.path().join("other").exists());
 }
 

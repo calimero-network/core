@@ -381,7 +381,7 @@ class ChatService(
         }
 
     companion object {
-        /** mero-chat (`apps/mero-chat`), as the app registry publishes it. Invite links name it too. */
+        /** mero-chat (`apps/hyperfeed/products/mero-chat`), as the app registry publishes it. Invite links name it too. */
         const val PACKAGE_NAME = "com.calimero.chat"
         private const val MESSAGE_PAGE = 50
         private const val MILLIS_PER_SECOND = 1000
