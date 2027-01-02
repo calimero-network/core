@@ -27,6 +27,10 @@ pub const APPS_REPO: &str = "https://github.com/calimero-network/apps";
 /// they do upstream.
 const SHARED: [&str; 2] = ["packages", "scripts"];
 
+/// The folders of the apps repository that hold apps: Hyperfeed's products are
+/// a level deeper than the rest.
+const APP_HOMES: [&str; 2] = ["apps", "apps/hyperfeed/products"];
+
 #[derive(Debug, Subcommand)]
 pub enum DevCmd {
     /// Install a build (`.mpk`, or a development `.wasm`), create an instance
@@ -101,7 +105,8 @@ pub async fn run(cmd: DevCmd, env: &Env) -> eyre::Result<()> {
 }
 
 /// `meroctl app new`: a sparse, shallow clone of `repo` at `git_ref` holding
-/// `apps/<template>`, [`SHARED`] and the root files, with its history dropped.
+/// the app `template` (from one of [`APP_HOMES`]), [`SHARED`] and the root files,
+/// with its history dropped.
 /// Nothing is rewritten, so the project builds and runs with the commands the
 /// app's README gives (`pnpm install`, `pnpm dev:local <template>`).
 pub fn new(
@@ -149,7 +154,6 @@ fn scaffold(
     repo: &str,
     git_init: bool,
 ) -> eyre::Result<Value> {
-    let app = format!("apps/{template}");
     let dir_s = dir
         .to_str()
         .ok_or_else(|| eyre::eyre!("DIR must be UTF-8"))?;
@@ -169,21 +173,24 @@ fn scaffold(
         ],
     )
     .wrap_err_with(|| format!("cloning {repo} at {git_ref}"))?;
+    let Some(app) = app_dir(dir, template)? else {
+        bail!(
+            "{repo} at {git_ref} has no app {template} (no {template}/logic/Cargo.toml under {})",
+            APP_HOMES.join(" or ")
+        );
+    };
     let mut set = vec!["sparse-checkout", "set", "--cone", app.as_str()];
     set.extend(SHARED);
     git(Some(dir), &set)?;
-    if !dir.join(&app).join("logic/Cargo.toml").is_file() {
-        bail!("{repo} at {git_ref} has no app {app} (no {app}/logic/Cargo.toml)");
-    }
     let commit = git_output(dir, &["rev-parse", "HEAD"])?;
     std::fs::remove_dir_all(dir.join(".git"))?;
     std::fs::write(
         dir.join("README.md"),
-        readme(template, repo, git_ref, &commit),
+        readme(template, &app, repo, git_ref, &commit),
     )?;
     // What a coding agent reads first: the loop and the rules, in the project
     // itself. CLAUDE.md imports AGENTS.md, so one file serves every agent.
-    std::fs::write(dir.join("AGENTS.md"), agents_md(template))?;
+    std::fs::write(dir.join("AGENTS.md"), agents_md(template, &app))?;
     std::fs::write(dir.join("CLAUDE.md"), "@AGENTS.md\n")?;
     if git_init {
         git(Some(dir), &["init", "--quiet"])?;
@@ -219,25 +226,38 @@ fn scaffold(
     }))
 }
 
+/// Where the clone at `dir` keeps the app `template`, or `None` when it has no
+/// such app. Reads the commit's trees alone: nothing is checked out yet.
+fn app_dir(dir: &Path, template: &str) -> eyre::Result<Option<String>> {
+    for home in APP_HOMES {
+        let app = format!("{home}/{template}");
+        let manifest = format!("{app}/logic/Cargo.toml");
+        if !git_output(dir, &["ls-tree", "--name-only", "HEAD", &manifest])?.is_empty() {
+            return Ok(Some(app));
+        }
+    }
+    Ok(None)
+}
+
 /// The project's `AGENTS.md`: what a coding agent needs to build on it, from
 /// the commands this meroctl has. The Calimero skills
 /// (`@calimero-network/agent-skills`) and the docs carry the rest.
-fn agents_md(t: &str) -> String {
+fn agents_md(t: &str, app: &str) -> String {
     format!(
         r#"# Agent guide
 
-A Calimero app, started from `apps/{t}` with `meroctl app new`. Calimero runs each app
+A Calimero app, started from `{app}` with `meroctl app new`. Calimero runs each app
 instance on its own replicated log on attested nodes; clients reach it through a sealed,
 attested channel. Read this before changing anything.
 
 ## Layout
 
-- `apps/{t}/logic/`: the app, a Rust crate on `calimero-sdk`, built into a `calimero:app`
+- `{app}/logic/`: the app, a Rust crate on `calimero-sdk`, built into a `calimero:app`
   WebAssembly component (`wasm32-wasip2`). `src/lib.rs` holds the state (`#[app::state]`),
   methods (`#[app::logic]`), events and errors. `res/abi.json` is its ABI, committed.
-- `apps/{t}/logic/scenarios/*.json`: end-to-end tests as scenario files (with `*.org.json`
+- `{app}/logic/scenarios/*.json`: end-to-end tests as scenario files (with `*.org.json`
   for the organization they need); `tests/` runs them on the real engine.
-- `apps/{t}/app/`: the frontend, Vite + React on mero-js `CalimeroClient`.
+- `{app}/app/`: the frontend, Vite + React on mero-js `CalimeroClient`.
   `src/generated/` is the typed client made from the ABI: regenerate it, never edit it.
 - `packages/`, `scripts/` and the root `Cargo.toml`, `package.json`, `pnpm-*` pin shared
   versions; leave them unless a change needs them.
@@ -245,9 +265,9 @@ attested channel. Read this before changing anything.
 ## The loop
 
 ```bash
-meroctl local test apps/{t}/logic            # the app's tests and scenarios, no node needed
-meroctl app build apps/{t}/logic             # writes apps/{t}/logic/app.component.wasm
-meroctl local dev apps/{t}                   # local cluster, build, deploy, frontend on :5173, rebuild on save
+meroctl local test {app}/logic            # the app's tests and scenarios, no node needed
+meroctl app build {app}/logic             # writes {app}/logic/app.component.wasm
+meroctl local dev {app}                   # local cluster, build, deploy, frontend on :5173, rebuild on save
 pnpm -F {t} test                             # the frontend's tests
 ```
 
@@ -255,8 +275,8 @@ After changing a method's name, arguments, result, events or errors, refresh the
 typed client, and commit both:
 
 ```bash
-meroctl app build apps/{t}/logic
-meroctl app abi show apps/{t}/logic/app.component.wasm > apps/{t}/logic/res/abi.json
+meroctl app build {app}/logic
+meroctl app abi show {app}/logic/app.component.wasm > {app}/logic/res/abi.json
 pnpm -F {t} codegen
 ```
 
@@ -287,24 +307,24 @@ registry key), and deploying on Calimero Cloud. Stop and ask before any of these
 - Skills for coding agents: `npx @calimero-network/agent-skills --list`.
 - Docs: https://docs.calimero.network/ (the guide) and
   https://calimero-network.github.io/core/ (the reference).
-- `apps/{t}/README.md`: this app's own notes.
+- `{app}/README.md`: this app's own notes.
 "#
     )
 }
 
-fn readme(template: &str, repo: &str, git_ref: &str, commit: &str) -> String {
+fn readme(template: &str, app: &str, repo: &str, git_ref: &str, commit: &str) -> String {
     format!(
         "# {template}\n\n\
-         Started with `meroctl app new` from [`apps/{template}`]({repo}/tree/{commit}/apps/{template}) \
+         Started with `meroctl app new` from [`{app}`]({repo}/tree/{commit}/{app}) \
          ({git_ref}, {commit}).\n\n\
-         The app is in `apps/{template}`: its contract in `logic/`, its frontend in `app/`; \
+         The app is in `{app}`: its contract in `logic/`, its frontend in `app/`; \
          its README says how to run and test it. `packages/` holds the shared frontend \
          packages it uses, `scripts/component-build.sh` builds the contract and writes its \
          `res/abi.json`, and the root `pnpm-workspace.yaml` and `Cargo.toml` pin the \
          versions, as in the apps repository.\n\n\
          ```bash\n\
          rustup target add wasm32-wasip2\n\
-         meroctl local dev apps/{template}\n\
+         meroctl local dev {app}\n\
          ```\n"
     )
 }

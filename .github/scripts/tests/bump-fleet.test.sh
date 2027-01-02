@@ -933,13 +933,17 @@ mkworld() {
   mkmeroctl "$d" 0.11.0-rc.1
   mkdir -p "$d/apps/kv/logic/res" "$d/apps/kv/mobile/android/generated"
   printf '{"abiVersion":1,"methods":{},"world":"calimero:app@0.5.7"}\n' > "$d/apps/kv/logic/res/abi.json"
+  # A Hyperfeed product, a folder deeper than the other apps.
+  mkdir -p "$d/apps/hyperfeed/products/chat/logic/res"
+  cp "$d/apps/kv/logic/Cargo.toml" "$d/apps/hyperfeed/products/chat/logic/Cargo.toml"
+  cp "$d/apps/kv/logic/res/abi.json" "$d/apps/hyperfeed/products/chat/logic/res/abi.json"
   printf '// from calimero:app@0.5.7\n' > "$d/apps/kv/app/src/generated/client.ts"
   printf '// from calimero:app@0.5.7\n' > "$d/apps/kv/mobile/android/generated/KvClient.kt"
   printf '#!/usr/bin/env bash\nset -euo pipefail\nmeroctl app build "$1" --out "$1/res/kv.wasm" --target-dir "${CARGO_TARGET_DIR:-$1/target}" >&2\nmeroctl app abi show "$1/res/kv.wasm" > "$1/res/abi.json"\n' \
     > "$d/scripts/component-build.sh"
   printf '#!/usr/bin/env bash\nset -euo pipefail\nmeroctl app codegen --abi apps/kv/logic/res/abi.json --lang kotlin -o apps/kv/mobile/android/generated\n' \
     > "$d/scripts/mobile-codegen.sh"
-  printf 'apps/*/logic/res/*.wasm\n' > "$d/.gitignore"
+  printf 'apps/**/logic/res/*.wasm\n' > "$d/.gitignore"
   chmod +x "$d/scripts/component-build.sh" "$d/scripts/mobile-codegen.sh"
 }
 mkdir -p "$STUBS/pnpm-world" "$STUBS/meroctl-world" "$STUBS/meroctl-nobuild"
@@ -979,6 +983,8 @@ expect_exit 0 "a release that moves the WIT world rebuilds the ABIs, then the cl
   CHANGED_FILES_OUT="$CH" UNCLAIMED_OUT="$UNCLAIMED" \
   bash "$BUMP" --surface cargo --version 0.11.0-rc.2 --dir "$D" --no-lock
 expect_file "$D/apps/kv/logic/res/abi.json" '"world":"calimero:app@0.5.8"' "  the committed ABI names the release's world"
+expect_file "$D/apps/hyperfeed/products/chat/logic/res/abi.json" '"world":"calimero:app@0.5.8"' "  ...and so does a Hyperfeed product's"
+expect_file "$CH" 'apps/hyperfeed/products/chat/logic/res/abi.json' "  ...which is staged too"
 expect_file "$D/apps/kv/app/src/generated/client.ts" '// from calimero:app@0.5.8' "  the web client is generated from the rebuilt ABI"
 expect_file "$D/apps/kv/mobile/android/generated/KvClient.kt" '// from calimero:app@0.5.8' "  ...and so is the mobile client"
 expect_file "$CH" 'apps/kv/logic/res/abi.json' "  the ABI is staged with the bump"
@@ -995,7 +1001,7 @@ expect_exit 0 "an ABI that cannot be rebuilt still opens the pull request" \
 expect_file "$D/scripts/install-meroctl.sh" ':-0.11.0-rc.2}' "  the pin is the release"
 expect_file "$D/apps/kv/logic/res/abi.json" '"world":"calimero:app@0.5.7"' "  the ABI is left as it was, not emptied"
 expect_file "$UNCLAIMED" 'NOT REGENERATED' "  ...the report says so"
-expect_file "$UNCLAIMED" 'the ABIs of apps/kv/logic' "  ...names the app"
+expect_file "$UNCLAIMED" 'the ABIs of apps/hyperfeed/products/chat/logic apps/kv/logic' "  ...names the apps"
 expect_file "$UNCLAIMED" 'xargs -n1 scripts/component-build.sh' "  ...and the step to run"
 
 D=$(mkfixture world-no-codegen); mkworld "$D"; commit "$D"

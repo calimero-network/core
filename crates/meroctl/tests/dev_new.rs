@@ -39,13 +39,20 @@ fn apps_repo(root: &Path) -> String {
         ("package.json", "{}"),
         (
             "pnpm-workspace.yaml",
-            "packages: [\"apps/*/app\", \"packages/*\"]",
+            "packages: [\"apps/*/app\", \"apps/hyperfeed/products/*/app\", \"packages/*\"]",
         ),
         ("Cargo.toml", "[workspace]"),
         ("README.md", "the monorepo"),
         ("apps/kv-store/logic/Cargo.toml", "[package]"),
         ("apps/kv-store/app/package.json", "{}"),
-        ("apps/mero-chat/logic/Cargo.toml", "[package]"),
+        (
+            "apps/hyperfeed/products/mero-chat/logic/Cargo.toml",
+            "[package]",
+        ),
+        (
+            "apps/hyperfeed/products/mero-docs/logic/Cargo.toml",
+            "[package]",
+        ),
         ("packages/connect/package.json", "{}"),
         ("scripts/component-build.sh", "#!/bin/sh"),
         ("docs/COMPONENT-APPS.md", "docs"),
@@ -115,7 +122,7 @@ fn dev_new_starts_a_project_from_an_app_of_the_apps_repo() {
         assert!(p.join(kept).is_file(), "{kept} missing");
     }
     // No other app, nothing outside the cone, and not the monorepo's history.
-    assert!(!p.join("apps/mero-chat").exists());
+    assert!(!p.join("apps/hyperfeed").exists());
     assert!(!p.join("docs").exists());
     let readme = std::fs::read_to_string(p.join("README.md")).unwrap();
     assert!(readme.starts_with("# kv-store"), "{readme}");
@@ -167,8 +174,58 @@ fn dev_new_starts_a_project_from_an_app_of_the_apps_repo() {
         &["app", "new", "other", "--repo", &repo, "--template", "nope"],
     );
     assert!(!missing.status.success());
-    assert!(String::from_utf8_lossy(&missing.stderr).contains("has no app apps/nope"));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("has no app nope"));
     assert!(!tmp.path().join("other").exists());
+}
+
+// Hyperfeed's products are a folder deeper than the other apps: the name alone
+// finds them, and every path the project is given is the real one.
+#[test]
+fn dev_new_starts_a_project_from_a_hyperfeed_product() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = apps_repo(&tmp.path().join("apps-repo"));
+
+    let out = meroctl(
+        tmp.path(),
+        &[
+            "app",
+            "new",
+            "my-chat",
+            "--repo",
+            &repo,
+            "--template",
+            "mero-chat",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let app = "apps/hyperfeed/products/mero-chat";
+    let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(answer["app"], app);
+
+    let p = tmp.path().join("my-chat");
+    assert!(p.join(app).join("logic/Cargo.toml").is_file());
+    assert!(!p.join("apps/hyperfeed/products/mero-docs").exists());
+    assert!(!p.join("apps/kv-store").exists());
+    let agents = std::fs::read_to_string(p.join("AGENTS.md")).unwrap();
+    for line in [
+        format!("meroctl app build {app}/logic"),
+        "pnpm -F mero-chat codegen".to_owned(),
+    ] {
+        assert!(
+            agents.contains(&line),
+            "AGENTS.md lacks `{line}`:\n{agents}"
+        );
+    }
+    let readme = std::fs::read_to_string(p.join("README.md")).unwrap();
+    assert!(readme.starts_with("# mero-chat"), "{readme}");
+    assert!(
+        readme.contains(&format!("meroctl local dev {app}")),
+        "{readme}"
+    );
 }
 
 // With no git identity there is no one to commit as: the project is still made,

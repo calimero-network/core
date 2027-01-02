@@ -103,7 +103,7 @@ enum SpacesLoad {
 /// MeroKit's app layer (`MeroInstanceBackend`), the same calls the native apps make.
 @MainActor
 final class ChatService: ObservableObject {
-    /// mero-chat (`apps/mero-chat`), as the app registry publishes it.
+    /// mero-chat (`apps/hyperfeed/products/mero-chat`), as the app registry publishes it.
     nonisolated static let packageName = "com.calimero.chat"
 
     /// The package channels run. On 1.0 a channel's app instance installs it
